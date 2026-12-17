@@ -1,0 +1,241 @@
+using System.Buffers.Binary;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace AiLocalShare.Core.Network;
+
+public enum FrameType : byte
+{
+    Hello = 1,
+    HelloAck = 2,
+    Ping = 3,
+    Pong = 4,
+    DisconnectNotice = 5,
+    TextMessage = 10,
+    MessageAck = 11,
+    Typing = 12,
+    FileOffer = 20,
+    FileAccept = 21,
+    FileReject = 22,
+    FileChunk = 23,
+    FileDone = 24,
+    FileCancel = 25,
+    FileDoneAck = 26,
+    TrustPrompt = 30,
+    TrustResponse = 31,
+    ErrorNotice = 99
+}
+
+[Flags]
+public enum FrameFlags : byte
+{
+    None = 0,
+    Encrypted = 1 << 0,
+    HighPriority = 1 << 1
+}
+
+public sealed record ProtocolFrame(FrameType Type, FrameFlags Flags, byte[] Payload);
+
+public static class FrameCodec
+{
+    public const byte Magic0 = (byte)'A';
+    public const byte Magic1 = (byte)'L';
+    public const int HeaderSize = 8; // Magic(2) + Type(1) + Flags(1) + Length(4)
+    public const int MaxPayloadSize = 16 * 1024 * 1024; // 16 MB safety cap
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+
+    public static byte[] SerializeFrame(FrameType type, FrameFlags flags, ReadOnlySpan<byte> payload)
+    {
+        var buffer = new byte[HeaderSize + payload.Length];
+        buffer[0] = Magic0;
+        buffer[1] = Magic1;
+        buffer[2] = (byte)type;
+        buffer[3] = (byte)flags;
+        BinaryPrimitives.WriteInt32BigEndian(buffer.AsSpan(4, 4), payload.Length);
+        payload.CopyTo(buffer.AsSpan(HeaderSize));
+        return buffer;
+    }
+
+    public static byte[] SerializeJson<T>(T value) =>
+        JsonSerializer.SerializeToUtf8Bytes(value, JsonOptions);
+
+    public static T? DeserializeJson<T>(ReadOnlySpan<byte> utf8) =>
+        JsonSerializer.Deserialize<T>(utf8, JsonOptions);
+
+    public static async Task<ProtocolFrame?> ReadFrameAsync(Stream stream, CancellationToken ct)
+    {
+        var header = new byte[HeaderSize];
+        int read = await ReadExactAsync(stream, header, ct).ConfigureAwait(false);
+        if (read == 0)
+            return null; // Clean EOF
+        if (read < HeaderSize)
+            throw new EndOfStreamException("Incomplete frame header.");
+
+        if (header[0] != Magic0 || header[1] != Magic1)
+            throw new InvalidDataException($"Invalid frame magic: {header[0]:X2} {header[1]:X2}");
+
+        var type = (FrameType)header[2];
+        var flags = (FrameFlags)header[3];
+        int length = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(4, 4));
+        if (length < 0 || length > MaxPayloadSize)
+            throw new InvalidDataException($"Invalid frame payload length: {length}");
+
+        var payload = new byte[length];
+        if (length > 0)
+        {
+            int bodyRead = await ReadExactAsync(stream, payload, ct).ConfigureAwait(false);
+            if (bodyRead < length)
+                throw new EndOfStreamException("Incomplete frame payload.");
+        }
+
+        return new ProtocolFrame(type, flags, payload);
+    }
+
+    private static async Task<int> ReadExactAsync(Stream stream, byte[] buffer, CancellationToken ct)
+    {
+        int total = 0;
+        while (total < buffer.Length)
+        {
+            int n = await stream.ReadAsync(buffer.AsMemory(total, buffer.Length - total), ct).ConfigureAwait(false);
+            if (n == 0)
+                return total;
+            total += n;
+        }
+        return total;
+    }
+}
+
+public sealed class DiscoveryPacket
+{
+    public string Magic { get; set; } = "AILS_DISC_V1";
+    public string PacketType { get; set; } = "ANNOUNCE"; // ANNOUNCE | BYE | REV_TCP_REQ | UDP_PUNCH_REQ
+    public string DeviceId { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+    public string MachineName { get; set; } = string.Empty;
+    public int TcpPort { get; set; }
+    public int UdpTransportPort { get; set; }
+    public bool SupportsEncryption { get; set; } = true;
+    public bool PrefersEncryption { get; set; } = true;
+    public string? TargetDeviceId { get; set; }
+    public int TargetTcpPort { get; set; }
+    public int TargetUdpPort { get; set; }
+    public long TimestampUnixMs { get; set; }
+}
+
+public sealed class HelloPayload
+{
+    public string DeviceId { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+    public string MachineName { get; set; } = string.Empty;
+    public int TcpPort { get; set; }
+    public int UdpTransportPort { get; set; }
+    public bool SupportsEncryption { get; set; } = true;
+    public bool EnableEncryption { get; set; } = true;
+    public string SessionSalt { get; set; } = string.Empty;
+    public string? PublicKeySpkiBase64 { get; set; }
+    public string? PairingPin { get; set; }
+}
+
+public sealed class TextMessagePayload
+{
+    public string MessageId { get; set; } = string.Empty;
+    public string Text { get; set; } = string.Empty;
+    public long TimestampUnixMs { get; set; }
+}
+
+public sealed class MessageAckPayload
+{
+    public string MessageId { get; set; } = string.Empty;
+}
+
+public sealed class TypingPayload
+{
+    public bool IsTyping { get; set; }
+}
+
+public sealed class FileOfferPayload
+{
+    public string TransferId { get; set; } = string.Empty;
+    public string? BatchId { get; set; }
+    public string FileName { get; set; } = string.Empty;
+    public string RelativePath { get; set; } = string.Empty;
+    public string? RootFolderName { get; set; }
+    public long FileSize { get; set; }
+    public string? Sha256 { get; set; }
+    public bool IsImage { get; set; }
+    public int ChunkSize { get; set; } = 65536;
+}
+
+public sealed class FileAcceptPayload
+{
+    public string TransferId { get; set; } = string.Empty;
+    public long ResumeOffset { get; set; }
+}
+
+public sealed class FileRejectPayload
+{
+    public string TransferId { get; set; } = string.Empty;
+    public string Reason { get; set; } = "Rejected";
+}
+
+public sealed class FileDonePayload
+{
+    public string TransferId { get; set; } = string.Empty;
+    public string Sha256 { get; set; } = string.Empty;
+    public long TotalBytes { get; set; }
+}
+
+public sealed class FileDoneAckPayload
+{
+    public string TransferId { get; set; } = string.Empty;
+    public bool Verified { get; set; }
+    public string? ErrorMessage { get; set; }
+}
+
+public sealed class FileCancelPayload
+{
+    public string TransferId { get; set; } = string.Empty;
+    public string Reason { get; set; } = "Cancelled";
+}
+
+public sealed class ErrorNoticePayload
+{
+    public string Code { get; set; } = string.Empty;
+    public string Message { get; set; } = string.Empty;
+}
+
+public static class FileChunkCodec
+{
+    // [16B TransferId UTF-8/32B hex][8B Offset][raw data...]
+    // Using 32-byte ASCII hex of GUID (N format) + 8-byte int64 offset = 40 bytes fixed header
+    public const int HeaderSize = 40;
+
+    public static byte[] Encode(string transferId, long offset, ReadOnlySpan<byte> data)
+    {
+        var idNormalized = transferId.Length >= 32
+            ? transferId[..32]
+            : transferId.PadRight(32, '\0');
+
+        var buffer = new byte[HeaderSize + data.Length];
+        Encoding.ASCII.GetBytes(idNormalized, buffer.AsSpan(0, 32));
+        BinaryPrimitives.WriteInt64BigEndian(buffer.AsSpan(32, 8), offset);
+        data.CopyTo(buffer.AsSpan(HeaderSize));
+        return buffer;
+    }
+
+    public static (string TransferId, long Offset, ReadOnlyMemory<byte> Data) Decode(byte[] payload)
+    {
+        if (payload.Length < HeaderSize)
+            throw new InvalidDataException("FileChunk payload too short.");
+
+        string id = Encoding.ASCII.GetString(payload, 0, 32).TrimEnd('\0');
+        long offset = BinaryPrimitives.ReadInt64BigEndian(payload.AsSpan(32, 8));
+        return (id, offset, payload.AsMemory(HeaderSize));
+    }
+}

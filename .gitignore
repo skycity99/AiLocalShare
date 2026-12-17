@@ -1,0 +1,46 @@
+# Build outputs
+bin/
+obj/
+dist/
+out/
+publish/
+
+# Visual Studio / Rider / VS Code
+.vs/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+
+# .NET / NuGet
+*.nupkg
+*.snupkg
+*.swp
+project.lock.json
+project.fragment.lock.json
+artifacts/
+
+# Runtime data & local databases
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.ailspart
+data/
+logs/
+*.log
+
+# OS files
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.DS_Store

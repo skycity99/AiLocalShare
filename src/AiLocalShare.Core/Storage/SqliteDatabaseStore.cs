@@ -1,0 +1,533 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using AiLocalShare.Core.Models;
+using Microsoft.Data.Sqlite;
+
+namespace AiLocalShare.Core.Storage;
+
+public sealed class SqliteDatabaseStore : IDisposable
+{
+    private static readonly JsonSerializerOptions LegacyJsonOptions = new()
+    {
+        Converters = { new JsonStringEnumConverter() }
+    };
+
+    private readonly string _connectionString;
+    private readonly object _dbLock = new();
+    private bool _disposed;
+
+    public string DatabasePath { get; }
+
+    public SqliteDatabaseStore(string dataDirectory)
+    {
+        Directory.CreateDirectory(dataDirectory);
+        DatabasePath = Path.Combine(dataDirectory, "ailocalshare.db");
+        _connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = DatabasePath,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            Cache = SqliteCacheMode.Shared
+        }.ToString();
+
+        InitializeSchema();
+        MigrateLegacyJsonHistory(Path.Combine(dataDirectory, "history"));
+    }
+
+    private SqliteConnection OpenConnection()
+    {
+        var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var pragma = conn.CreateCommand();
+        pragma.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;";
+        pragma.ExecuteNonQuery();
+        return conn;
+    }
+
+    private void InitializeSchema()
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                CREATE TABLE IF NOT EXISTS peers (
+                    device_id TEXT PRIMARY KEY,
+                    display_name TEXT NOT NULL,
+                    machine_name TEXT NOT NULL,
+                    last_ip TEXT NOT NULL,
+                    tcp_port INTEGER NOT NULL,
+                    udp_port INTEGER NOT NULL,
+                    last_seen_utc INTEGER NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS messages (
+                    id TEXT PRIMARY KEY,
+                    peer_device_id TEXT NOT NULL,
+                    is_outgoing INTEGER NOT NULL,
+                    timestamp_utc INTEGER NOT NULL,
+                    kind TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    delivery_state TEXT NOT NULL,
+                    transfer_id TEXT,
+                    batch_id TEXT,
+                    file_name TEXT,
+                    relative_path TEXT,
+                    root_folder_name TEXT,
+                    file_size INTEGER NOT NULL,
+                    local_file_path TEXT,
+                    transfer_state TEXT,
+                    progress_percent REAL NOT NULL,
+                    transfer_error TEXT
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_messages_peer_time
+                    ON messages(peer_device_id, timestamp_utc);
+
+                CREATE INDEX IF NOT EXISTS idx_messages_transfer_id
+                    ON messages(transfer_id);
+
+                CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts
+                    USING fts5(id UNINDEXED, peer_device_id UNINDEXED, text, file_name);
+
+                CREATE TABLE IF NOT EXISTS transfers (
+                    transfer_id TEXT PRIMARY KEY,
+                    batch_id TEXT,
+                    peer_device_id TEXT NOT NULL,
+                    peer_name TEXT NOT NULL,
+                    is_outgoing INTEGER NOT NULL,
+                    file_name TEXT NOT NULL,
+                    relative_path TEXT NOT NULL,
+                    root_folder_name TEXT,
+                    total_bytes INTEGER NOT NULL,
+                    transferred_bytes INTEGER NOT NULL,
+                    sha256 TEXT,
+                    local_path TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    error_message TEXT,
+                    created_utc INTEGER NOT NULL,
+                    completed_utc INTEGER,
+                    is_image INTEGER NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_transfers_created
+                    ON transfers(created_utc DESC);
+                """;
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public void UpsertPeer(PeerInfo peer)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO peers (device_id, display_name, machine_name, last_ip, tcp_port, udp_port, last_seen_utc)
+                VALUES ($id, $dn, $mn, $ip, $tcp, $udp, $seen)
+                ON CONFLICT(device_id) DO UPDATE SET
+                    display_name = excluded.display_name,
+                    machine_name = excluded.machine_name,
+                    last_ip = excluded.last_ip,
+                    tcp_port = excluded.tcp_port,
+                    udp_port = excluded.udp_port,
+                    last_seen_utc = excluded.last_seen_utc;
+                """;
+            cmd.Parameters.AddWithValue("$id", peer.DeviceId);
+            cmd.Parameters.AddWithValue("$dn", peer.DisplayName);
+            cmd.Parameters.AddWithValue("$mn", peer.MachineName);
+            cmd.Parameters.AddWithValue("$ip", peer.IpAddress);
+            cmd.Parameters.AddWithValue("$tcp", peer.TcpPort);
+            cmd.Parameters.AddWithValue("$udp", peer.UdpTransportPort);
+            cmd.Parameters.AddWithValue("$seen", new DateTimeOffset(peer.LastSeenUtc).ToUnixTimeMilliseconds());
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public List<PeerInfo> LoadCachedPeers()
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT device_id, display_name, machine_name, last_ip, tcp_port, udp_port, last_seen_utc FROM peers;";
+            var list = new List<PeerInfo>();
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                list.Add(new PeerInfo
+                {
+                    DeviceId = reader.GetString(0),
+                    DisplayName = reader.GetString(1),
+                    MachineName = reader.GetString(2),
+                    IpAddress = reader.GetString(3),
+                    TcpPort = reader.GetInt32(4),
+                    UdpTransportPort = reader.GetInt32(5),
+                    LastSeenUtc = DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(6)).UtcDateTime,
+                    IsOnline = false
+                });
+            }
+            return list;
+        }
+    }
+
+    public void UpsertMessage(ChatMessage msg)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var tx = conn.BeginTransaction();
+            UpsertMessageInternal(conn, tx, msg);
+            tx.Commit();
+        }
+    }
+
+    private static void UpsertMessageInternal(SqliteConnection conn, SqliteTransaction tx, ChatMessage msg)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO messages (
+                id, peer_device_id, is_outgoing, timestamp_utc, kind, text, delivery_state,
+                transfer_id, batch_id, file_name, relative_path, root_folder_name,
+                file_size, local_file_path, transfer_state, progress_percent, transfer_error)
+            VALUES (
+                $id, $peer, $out, $ts, $kind, $text, $deliv,
+                $tid, $bid, $fn, $rel, $root,
+                $size, $path, $tstate, $prog, $err)
+            ON CONFLICT(id) DO UPDATE SET
+                delivery_state = excluded.delivery_state,
+                local_file_path = excluded.local_file_path,
+                transfer_state = excluded.transfer_state,
+                progress_percent = excluded.progress_percent,
+                transfer_error = excluded.transfer_error;
+            """;
+
+        cmd.Parameters.AddWithValue("$id", msg.Id);
+        cmd.Parameters.AddWithValue("$peer", msg.PeerDeviceId);
+        cmd.Parameters.AddWithValue("$out", msg.IsOutgoing ? 1 : 0);
+        cmd.Parameters.AddWithValue("$ts", new DateTimeOffset(msg.TimestampUtc).ToUnixTimeMilliseconds());
+        cmd.Parameters.AddWithValue("$kind", msg.Kind.ToString());
+        cmd.Parameters.AddWithValue("$text", msg.Text);
+        cmd.Parameters.AddWithValue("$deliv", msg.DeliveryState.ToString());
+        cmd.Parameters.AddWithValue("$tid", (object?)msg.TransferId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$bid", (object?)msg.BatchId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$fn", (object?)msg.FileName ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$rel", (object?)msg.RelativePath ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$root", (object?)msg.RootFolderName ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$size", msg.FileSize);
+        cmd.Parameters.AddWithValue("$path", (object?)msg.LocalFilePath ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$tstate", msg.TransferState?.ToString() ?? (object)DBNull.Value);
+        cmd.Parameters.AddWithValue("$prog", msg.ProgressPercent);
+        cmd.Parameters.AddWithValue("$err", (object?)msg.TransferError ?? DBNull.Value);
+        cmd.ExecuteNonQuery();
+
+        using var ftsDel = conn.CreateCommand();
+        ftsDel.Transaction = tx;
+        ftsDel.CommandText = "DELETE FROM messages_fts WHERE id = $id;";
+        ftsDel.Parameters.AddWithValue("$id", msg.Id);
+        ftsDel.ExecuteNonQuery();
+
+        using var ftsIns = conn.CreateCommand();
+        ftsIns.Transaction = tx;
+        ftsIns.CommandText = "INSERT INTO messages_fts (id, peer_device_id, text, file_name) VALUES ($id, $peer, $text, $fn);";
+        ftsIns.Parameters.AddWithValue("$id", msg.Id);
+        ftsIns.Parameters.AddWithValue("$peer", msg.PeerDeviceId);
+        ftsIns.Parameters.AddWithValue("$text", msg.Text);
+        ftsIns.Parameters.AddWithValue("$fn", msg.FileName ?? string.Empty);
+        ftsIns.ExecuteNonQuery();
+    }
+
+    public void UpdateMessageDelivery(string messageId, MessageDeliveryState state)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE messages SET delivery_state = $state WHERE id = $id;";
+            cmd.Parameters.AddWithValue("$state", state.ToString());
+            cmd.Parameters.AddWithValue("$id", messageId);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public List<ChatMessage> LoadMessages(string peerDeviceId, int limit = 250)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT id, peer_device_id, is_outgoing, timestamp_utc, kind, text, delivery_state,
+                       transfer_id, batch_id, file_name, relative_path, root_folder_name,
+                       file_size, local_file_path, transfer_state, progress_percent, transfer_error
+                FROM (
+                    SELECT * FROM messages
+                    WHERE peer_device_id = $peer
+                    ORDER BY timestamp_utc DESC
+                    LIMIT $limit
+                ) sub
+                ORDER BY timestamp_utc ASC;
+                """;
+            cmd.Parameters.AddWithValue("$peer", peerDeviceId);
+            cmd.Parameters.AddWithValue("$limit", limit);
+            return ReadMessages(cmd);
+        }
+    }
+
+    public List<ChatMessage> SearchMessages(string peerDeviceId, string query, int limit = 250)
+    {
+        string trimmed = query.Trim();
+        if (string.IsNullOrEmpty(trimmed))
+            return LoadMessages(peerDeviceId, limit);
+
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            // Combine LIKE substring matching (great for CJK/symbols) ordered chronologically
+            cmd.CommandText = """
+                SELECT id, peer_device_id, is_outgoing, timestamp_utc, kind, text, delivery_state,
+                       transfer_id, batch_id, file_name, relative_path, root_folder_name,
+                       file_size, local_file_path, transfer_state, progress_percent, transfer_error
+                FROM messages
+                WHERE peer_device_id = $peer
+                  AND (text LIKE $pat OR COALESCE(file_name, '') LIKE $pat OR COALESCE(relative_path, '') LIKE $pat)
+                ORDER BY timestamp_utc ASC
+                LIMIT $limit;
+                """;
+            cmd.Parameters.AddWithValue("$peer", peerDeviceId);
+            cmd.Parameters.AddWithValue("$pat", $"%{trimmed}%");
+            cmd.Parameters.AddWithValue("$limit", limit);
+            return ReadMessages(cmd);
+        }
+    }
+
+    public List<ChatMessage> SearchAllPeersFts(string keyword, int limit = 100)
+    {
+        string trimmed = keyword.Trim();
+        if (string.IsNullOrEmpty(trimmed)) return [];
+
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            string safePhrase = $"\"{trimmed.Replace("\"", "\"\"")}\"";
+            cmd.CommandText = """
+                SELECT m.id, m.peer_device_id, m.is_outgoing, m.timestamp_utc, m.kind, m.text, m.delivery_state,
+                       m.transfer_id, m.batch_id, m.file_name, m.relative_path, m.root_folder_name,
+                       m.file_size, m.local_file_path, m.transfer_state, m.progress_percent, m.transfer_error
+                FROM messages m
+                INNER JOIN messages_fts f ON m.id = f.id
+                WHERE messages_fts MATCH $q
+                ORDER BY m.timestamp_utc DESC
+                LIMIT $limit;
+                """;
+            cmd.Parameters.AddWithValue("$q", safePhrase);
+            cmd.Parameters.AddWithValue("$limit", limit);
+            try
+            {
+                return ReadMessages(cmd);
+            }
+            catch
+            {
+                return [];
+            }
+        }
+    }
+
+    public void ClearPeerMessages(string peerDeviceId)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var tx = conn.BeginTransaction();
+            using (var c1 = conn.CreateCommand())
+            {
+                c1.Transaction = tx;
+                c1.CommandText = "DELETE FROM messages WHERE peer_device_id = $peer;";
+                c1.Parameters.AddWithValue("$peer", peerDeviceId);
+                c1.ExecuteNonQuery();
+            }
+            using (var c2 = conn.CreateCommand())
+            {
+                c2.Transaction = tx;
+                c2.CommandText = "DELETE FROM messages_fts WHERE peer_device_id = $peer;";
+                c2.Parameters.AddWithValue("$peer", peerDeviceId);
+                c2.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
+    }
+
+    public void UpsertTransfer(FileTransferItem item)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO transfers (
+                    transfer_id, batch_id, peer_device_id, peer_name, is_outgoing,
+                    file_name, relative_path, root_folder_name, total_bytes, transferred_bytes,
+                    sha256, local_path, state, error_message, created_utc, completed_utc, is_image)
+                VALUES (
+                    $id, $bid, $peer, $pname, $out,
+                    $fn, $rel, $root, $tot, $txb,
+                    $sha, $path, $state, $err, $created, $comp, $img)
+                ON CONFLICT(transfer_id) DO UPDATE SET
+                    transferred_bytes = excluded.transferred_bytes,
+                    sha256 = excluded.sha256,
+                    local_path = excluded.local_path,
+                    state = excluded.state,
+                    error_message = excluded.error_message,
+                    completed_utc = excluded.completed_utc;
+                """;
+            cmd.Parameters.AddWithValue("$id", item.TransferId);
+            cmd.Parameters.AddWithValue("$bid", (object?)item.BatchId ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$peer", item.PeerDeviceId);
+            cmd.Parameters.AddWithValue("$pname", item.PeerName);
+            cmd.Parameters.AddWithValue("$out", item.IsOutgoing ? 1 : 0);
+            cmd.Parameters.AddWithValue("$fn", item.FileName);
+            cmd.Parameters.AddWithValue("$rel", item.RelativePath);
+            cmd.Parameters.AddWithValue("$root", (object?)item.RootFolderName ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$tot", item.TotalBytes);
+            cmd.Parameters.AddWithValue("$txb", item.TransferredBytes);
+            cmd.Parameters.AddWithValue("$sha", (object?)item.Sha256 ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$path", item.LocalPath);
+            cmd.Parameters.AddWithValue("$state", item.State.ToString());
+            cmd.Parameters.AddWithValue("$err", (object?)item.ErrorMessage ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$created", new DateTimeOffset(item.CreatedUtc).ToUnixTimeMilliseconds());
+            cmd.Parameters.AddWithValue("$comp", item.CompletedUtc.HasValue
+                ? new DateTimeOffset(item.CompletedUtc.Value).ToUnixTimeMilliseconds()
+                : DBNull.Value);
+            cmd.Parameters.AddWithValue("$img", item.IsImage ? 1 : 0);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public List<FileTransferItem> LoadRecentTransfers(int limit = 200)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT transfer_id, batch_id, peer_device_id, peer_name, is_outgoing,
+                       file_name, relative_path, root_folder_name, total_bytes, transferred_bytes,
+                       sha256, local_path, state, error_message, created_utc, completed_utc, is_image
+                FROM transfers
+                ORDER BY created_utc DESC
+                LIMIT $limit;
+                """;
+            cmd.Parameters.AddWithValue("$limit", limit);
+            var list = new List<FileTransferItem>();
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                _ = Enum.TryParse<TransferState>(r.GetString(12), out var state);
+                list.Add(new FileTransferItem
+                {
+                    TransferId = r.GetString(0),
+                    BatchId = r.IsDBNull(1) ? null : r.GetString(1),
+                    PeerDeviceId = r.GetString(2),
+                    PeerName = r.GetString(3),
+                    IsOutgoing = r.GetInt32(4) == 1,
+                    FileName = r.GetString(5),
+                    RelativePath = r.GetString(6),
+                    RootFolderName = r.IsDBNull(7) ? null : r.GetString(7),
+                    TotalBytes = r.GetInt64(8),
+                    TransferredBytes = r.GetInt64(9),
+                    Sha256 = r.IsDBNull(10) ? null : r.GetString(10),
+                    LocalPath = r.GetString(11),
+                    State = state,
+                    ErrorMessage = r.IsDBNull(13) ? null : r.GetString(13),
+                    CreatedUtc = DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(14)).UtcDateTime,
+                    CompletedUtc = r.IsDBNull(15) ? null : DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(15)).UtcDateTime,
+                    IsImage = r.GetInt32(16) == 1
+                });
+            }
+            return list;
+        }
+    }
+
+    private void MigrateLegacyJsonHistory(string legacyHistoryDir)
+    {
+        if (!Directory.Exists(legacyHistoryDir)) return;
+        string marker = Path.Combine(legacyHistoryDir, ".migrated_to_sqlite");
+        if (File.Exists(marker)) return;
+
+        var files = Directory.GetFiles(legacyHistoryDir, "*.json");
+        if (files.Length == 0)
+        {
+            File.WriteAllText(marker, DateTime.UtcNow.ToString("O"));
+            return;
+        }
+
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var tx = conn.BeginTransaction();
+            foreach (string file in files)
+            {
+                try
+                {
+                    string json = File.ReadAllText(file);
+                    var msgs = JsonSerializer.Deserialize<List<ChatMessage>>(json, LegacyJsonOptions);
+                    if (msgs is null) continue;
+                    foreach (var m in msgs)
+                        UpsertMessageInternal(conn, tx, m);
+                }
+                catch
+                {
+                    // Skip malformed legacy files
+                }
+            }
+            tx.Commit();
+            File.WriteAllText(marker, DateTime.UtcNow.ToString("O"));
+        }
+    }
+
+    private static List<ChatMessage> ReadMessages(SqliteCommand cmd)
+    {
+        var list = new List<ChatMessage>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            _ = Enum.TryParse<ChatMessageKind>(r.GetString(4), out var kind);
+            _ = Enum.TryParse<MessageDeliveryState>(r.GetString(6), out var deliv);
+            TransferState? tstate = r.IsDBNull(14)
+                ? null
+                : Enum.TryParse<TransferState>(r.GetString(14), out var parsed) ? parsed : null;
+
+            list.Add(new ChatMessage
+            {
+                Id = r.GetString(0),
+                PeerDeviceId = r.GetString(1),
+                IsOutgoing = r.GetInt32(2) == 1,
+                TimestampUtc = DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(3)).UtcDateTime,
+                Kind = kind,
+                Text = r.GetString(5),
+                DeliveryState = deliv,
+                TransferId = r.IsDBNull(7) ? null : r.GetString(7),
+                BatchId = r.IsDBNull(8) ? null : r.GetString(8),
+                FileName = r.IsDBNull(9) ? null : r.GetString(9),
+                RelativePath = r.IsDBNull(10) ? null : r.GetString(10),
+                RootFolderName = r.IsDBNull(11) ? null : r.GetString(11),
+                FileSize = r.GetInt64(12),
+                LocalFilePath = r.IsDBNull(13) ? null : r.GetString(13),
+                TransferState = tstate,
+                ProgressPercent = r.GetDouble(15),
+                TransferError = r.IsDBNull(16) ? null : r.GetString(16)
+            });
+        }
+        return list;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        SqliteConnection.ClearAllPools();
+    }
+}

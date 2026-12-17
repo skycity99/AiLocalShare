@@ -1,0 +1,411 @@
+<UserControl x:Class="AiLocalShare.App.Views.ChatRoomControl"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:AiLocalShare.App.ViewModels"
+             xmlns:loc="clr-namespace:AiLocalShare.App.Localization"
+             AllowDrop="True"
+             PreviewDragEnter="OnChatDragEnter"
+             PreviewDragOver="OnChatDragOver"
+             PreviewDragLeave="OnChatDragLeave"
+             Drop="OnChatDrop"
+             PreviewKeyDown="OnControlPreviewKeyDown">
+
+    <Grid>
+        <DockPanel>
+            <!-- Chat Top Header (Zero-overlap 2-row responsive layout) -->
+            <Border DockPanel.Dock="Top" Background="{DynamicResource BgSecondaryBrush}"
+                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="18,10">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+
+                    <!-- Row 0: Avatar + Name + Connection Badges (Left) | Action Buttons (Right) -->
+                    <Grid Grid.Row="0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+
+                        <Grid Grid.Column="0" ClipToBounds="True" VerticalAlignment="Center" Margin="0,0,12,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*" MinWidth="60"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+
+                            <Border Grid.Column="0" Width="36" Height="36" CornerRadius="18" Background="{DynamicResource AccentBrush}" Margin="0,0,10,0">
+                                <TextBlock Text="{Binding Peer.Initials}" Foreground="White" FontWeight="Bold"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+
+                            <TextBlock Grid.Column="1" Text="{Binding Peer.EffectiveName}" FontSize="15.5" FontWeight="Bold"
+                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+
+                            <Button Grid.Column="2" Command="{Binding ToggleConnectionDetailsCommand}"
+                                    ToolTip="{Binding [Chat.ConnectionDetailsToolTip], Source={x:Static loc:LocalizationService.Instance}}"
+                                    Cursor="Hand" Margin="10,0,0,0" VerticalAlignment="Center">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="5" Padding="8,2.5">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Ellipse Width="7" Height="7" Fill="{Binding Peer.ConnectionStateBrush}" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                                <TextBlock Text="{Binding Peer.ConnectionStateLabel}" FontSize="11.5" FontWeight="Bold"
+                                                           Foreground="{DynamicResource TextPrimaryBrush}"/>
+                                                <TextBlock Text=" · " FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}"/>
+                                                <TextBlock Text="{Binding Peer.TransportLabel}" FontSize="11.5" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource AccentBrush}"/>
+                                                <TextBlock Text=" · " FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}"/>
+                                                <TextBlock Text="{Binding Peer.RttLabel}" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </ControlTemplate>
+                                </Button.Template>
+                            </Button>
+
+                            <Border Grid.Column="3" Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                                    CornerRadius="5" Padding="7,2.5" Margin="6,0,0,0" VerticalAlignment="Center"
+                                    Visibility="{Binding Peer.IsEncrypted, Converter={StaticResource BoolToVis}}">
+                                <TextBlock Text="🔒 AES-256-GCM" FontSize="11" Foreground="{DynamicResource SuccessBrush}"/>
+                            </Border>
+                        </Grid>
+
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Content="{Binding [Peers.Connect], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource PrimaryButtonStyle}"
+                                    Command="{Binding ConnectCommand}" Margin="0,0,4,0" Padding="10,5"
+                                    Visibility="{Binding Peer.IsDisconnected, Converter={StaticResource BoolToVis}}"
+                                    ToolTip="{Binding [Chat.ConnectToolTip], Source={x:Static loc:LocalizationService.Instance}}"/>
+                            <Button Content="{Binding [Peers.Connecting], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource SecondaryButtonStyle}"
+                                    IsEnabled="False" Margin="0,0,4,0" Padding="10,5"
+                                    Visibility="{Binding Peer.IsConnecting, Converter={StaticResource BoolToVis}}"/>
+                            <Button Content="{Binding [Peers.Disconnect], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource SecondaryButtonStyle}"
+                                    Command="{Binding DisconnectCommand}" Margin="0,0,4,0" Padding="10,5"
+                                    Visibility="{Binding Peer.IsConnected, Converter={StaticResource BoolToVis}}"
+                                    ToolTip="{Binding [Chat.DisconnectToolTip], Source={x:Static loc:LocalizationService.Instance}}"/>
+                            <Button Content="{Binding [Chat.Reconnect], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource GhostButtonStyle}"
+                                    Command="{Binding ConnectCommand}" Margin="0,0,4,0" Padding="8,5"
+                                    Visibility="{Binding Peer.IsConnected, Converter={StaticResource BoolToVis}}"
+                                    ToolTip="{Binding [Chat.ReconnectToolTip], Source={x:Static loc:LocalizationService.Instance}}"/>
+                            <Button x:Name="PopOutBtn" Content="{Binding [Chat.PopOut], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource SecondaryButtonStyle}"
+                                    Command="{Binding PopOutCommand}" Margin="0,0,4,0" Padding="10,5"
+                                    ToolTip="{Binding [Chat.PopOutToolTip], Source={x:Static loc:LocalizationService.Instance}}"/>
+                            <Button Content="📌" Style="{StaticResource GhostButtonStyle}"
+                                    Command="{Binding TogglePinCommand}" ToolTip="{Binding [Chat.PinToolTip], Source={x:Static loc:LocalizationService.Instance}}"/>
+                            <Button Content="📝" Style="{StaticResource GhostButtonStyle}"
+                                    Click="OnRenamePeerClicked" ToolTip="{Binding [Chat.RenameToolTip], Source={x:Static loc:LocalizationService.Instance}}"/>
+                            <Button Content="🗑" Style="{StaticResource GhostButtonStyle}"
+                                    Command="{Binding ClearHistoryCommand}" ToolTip="{Binding [Chat.ClearHistoryToolTip], Source={x:Static loc:LocalizationService.Instance}}"/>
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- Row 1: IP + Heartbeat (Left) | Zoom Reset + Search Box (Right) -->
+                    <Grid Grid.Row="1" Margin="46,6,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+
+                        <TextBlock Grid.Column="0" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}"
+                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
+                            <Run Text="IP: "/><Run Text="{Binding Peer.IpAddress, Mode=OneWay}"/>
+                            <Run Text="{Binding [Chat.KeepAliveLabel], Source={x:Static loc:LocalizationService.Instance}, Mode=OneWay}"/><Run Text="{Binding Peer.LastHeartbeatLabel, Mode=OneWay}"/>
+                        </TextBlock>
+
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Command="{Binding Host.ResetChatFontSizeCommand}"
+                                    Visibility="{Binding Host.IsCustomZoom, Converter={StaticResource BoolToVis}}"
+                                    ToolTip="{Binding [Chat.ZoomResetToolTip], Source={x:Static loc:LocalizationService.Instance}}"
+                                    Style="{StaticResource SecondaryButtonStyle}"
+                                    Padding="8,3" Margin="0,0,8,0" FontSize="11">
+                                <TextBlock Text="{Binding Host.ChatZoomButtonText}"/>
+                            </Button>
+
+                            <Grid>
+                                <TextBox Style="{StaticResource ModernTextBoxStyle}" Width="170" FontSize="12" Padding="8,4"
+                                         Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
+                                         ToolTip="{Binding [Chat.SearchToolTip], Source={x:Static loc:LocalizationService.Instance}}"/>
+                                <TextBlock Text="{Binding [Chat.SearchPlaceholder], Source={x:Static loc:LocalizationService.Instance}}" IsHitTestVisible="False"
+                                           Foreground="{DynamicResource TextMutedBrush}" FontSize="11.5"
+                                           Margin="10,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding SearchText}" Value="">
+                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </Grid>
+                        </StackPanel>
+                    </Grid>
+                </Grid>
+            </Border>
+
+            <!-- Connection Details Drawer -->
+            <Border DockPanel.Dock="Top" Background="{DynamicResource BgCardBrush}"
+                    BorderBrush="{DynamicResource AccentBrush}" BorderThickness="0,0,0,1"
+                    Padding="18,10"
+                    Visibility="{Binding ShowConnectionDetails, Converter={StaticResource BoolToVis}}">
+                <Grid>
+                    <StackPanel>
+                        <TextBlock FontSize="12.5" FontWeight="SemiBold">
+                            <Run Text="{Binding [Chat.ChannelDetailsPrefix], Source={x:Static loc:LocalizationService.Instance}, Mode=OneWay}"/>
+                            <Run Text="{Binding Peer.CipherName, Mode=OneWay}" Foreground="{DynamicResource SuccessBrush}"/>
+                        </TextBlock>
+                        <TextBlock Text="{Binding Peer.RudpTelemetryText}" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,3,0,0"/>
+                    </StackPanel>
+                    <Button Content="{Binding [Chat.Collapse], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource GhostButtonStyle}" Command="{Binding ToggleConnectionDetailsCommand}"
+                            HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="12"/>
+                </Grid>
+            </Border>
+
+            <!-- Status Banner -->
+            <Border DockPanel.Dock="Top" Background="{DynamicResource AccentSoftBrush}" Padding="14,6"
+                    Visibility="{Binding StatusBanner, Converter={StaticResource NotEmptyToVis}}">
+                <TextBlock Text="{Binding StatusBanner}" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}"/>
+            </Border>
+
+            <!-- Compose Input Area -->
+            <Border DockPanel.Dock="Bottom" Background="{DynamicResource BgSecondaryBrush}"
+                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="16,12">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+
+                    <Grid Grid.Row="0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+
+                        <Button Grid.Column="0" Style="{StaticResource GhostButtonStyle}" Command="{Binding PickAndSendFilesCommand}"
+                                ToolTip="{Binding [Chat.PickFilesToolTip], Source={x:Static loc:LocalizationService.Instance}}" VerticalAlignment="Bottom" Margin="0,0,4,2">
+                            <TextBlock Text="📎" FontSize="17"/>
+                        </Button>
+                        <Button Grid.Column="1" Style="{StaticResource GhostButtonStyle}" Command="{Binding PickAndSendFolderCommand}"
+                                ToolTip="{Binding [Chat.PickFolderToolTip], Source={x:Static loc:LocalizationService.Instance}}" VerticalAlignment="Bottom" Margin="0,0,8,2">
+                            <TextBlock Text="📁" FontSize="17"/>
+                        </Button>
+
+                        <TextBox x:Name="ComposeBox" Grid.Column="2"
+                                 Style="{StaticResource ModernTextBoxStyle}"
+                                 Text="{Binding DraftText, UpdateSourceTrigger=PropertyChanged}"
+                                 AcceptsReturn="True" TextWrapping="Wrap"
+                                 MinHeight="40" MaxHeight="130"
+                                 VerticalScrollBarVisibility="Auto"
+                                 FontSize="13.5"
+                                 PreviewKeyDown="OnComposePreviewKeyDown"
+                                 CommandManager.PreviewExecuted="OnComposePreviewExecuted"/>
+
+                        <Button Grid.Column="3" Content="{Binding [Chat.Send], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource PrimaryButtonStyle}"
+                                Command="{Binding SendTextCommand}"
+                                VerticalAlignment="Bottom" Margin="10,0,0,2" Padding="18,9"/>
+                    </Grid>
+
+                    <TextBlock Grid.Row="1" Text="{Binding [Chat.ComposeHint], Source={x:Static loc:LocalizationService.Instance}}"
+                               FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="76,6,0,0"/>
+                </Grid>
+            </Border>
+
+            <!-- Messages List -->
+            <ScrollViewer x:Name="ChatScrollViewer" VerticalScrollBarVisibility="Auto" Padding="18,14"
+                          PreviewMouseWheel="OnChatPreviewMouseWheel">
+                <ItemsControl ItemsSource="{Binding Messages}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="{x:Type vm:ChatMessageViewModel}">
+                            <StackPanel>
+                                <!-- Date Separator Pill -->
+                                <Border HorizontalAlignment="Center" Background="{DynamicResource BgCardBrush}"
+                                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                                        CornerRadius="12" Padding="12,3" Margin="0,10,0,8"
+                                        Visibility="{Binding ShowDateHeader, Converter={StaticResource BoolToVis}}">
+                                    <TextBlock Text="{Binding DateHeaderText}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}"/>
+                                </Border>
+
+                                <!-- Message Bubble -->
+                                <Grid Margin="0,4">
+                                    <Border x:Name="BubbleCard" MaxWidth="580" CornerRadius="10" Padding="13,10"
+                                            BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+                                        <Border.Style>
+                                            <Style TargetType="Border">
+                                                <Setter Property="HorizontalAlignment" Value="Left"/>
+                                                <Setter Property="Background" Value="{DynamicResource BubbleIncomingBrush}"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsOutgoing}" Value="True">
+                                                        <Setter Property="HorizontalAlignment" Value="Right"/>
+                                                        <Setter Property="Background" Value="{DynamicResource BubbleOutgoingBrush}"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Border.Style>
+
+                                        <StackPanel>
+                                            <!-- Text Message + Hover Copy Action -->
+                                            <Grid Visibility="{Binding IsText, Converter={StaticResource BoolToVis}}">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBox Style="{StaticResource ChatSelectableTextStyle}"
+                                                         FontSize="{Binding DataContext.Host.ChatFontSize, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                         Text="{Binding Text, Mode=OneWay}"/>
+                                                <Button Grid.Column="1" Content="📋"
+                                                        Command="{Binding DataContext.Host.CopyMessageTextCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        CommandParameter="{Binding}"
+                                                        ToolTip="{Binding [Chat.CopyTextToolTip], Source={x:Static loc:LocalizationService.Instance}}" FontSize="12" Padding="5,2" Margin="8,0,0,0" VerticalAlignment="Top">
+                                                    <Button.Style>
+                                                        <Style TargetType="Button" BasedOn="{StaticResource GhostButtonStyle}">
+                                                            <Setter Property="Opacity" Value="0"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsMouseOver, ElementName=BubbleCard}" Value="True">
+                                                                    <Setter Property="Opacity" Value="1"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Button.Style>
+                                                </Button>
+                                            </Grid>
+
+                                            <!-- Compact Clickable Image Thumbnail -> Lightbox -->
+                                            <Border Visibility="{Binding IsImage, Converter={StaticResource BoolToVis}}"
+                                                    CornerRadius="8" ClipToBounds="True" Cursor="Hand"
+                                                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                                                    Background="{DynamicResource BgPrimaryBrush}"
+                                                    HorizontalAlignment="Left" Margin="0,0,0,6"
+                                                    MouseLeftButtonUp="OnImageCardClicked"
+                                                    ToolTip="{Binding [Chat.ZoomImageToolTip], Source={x:Static loc:LocalizationService.Instance}}">
+                                                <Grid>
+                                                    <Image Source="{Binding Thumbnail}" MaxWidth="200" MaxHeight="120" Stretch="Uniform"/>
+                                                    <Border Background="#99000000" CornerRadius="4" Padding="5,2"
+                                                            HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="5">
+                                                        <TextBlock Text="🔍" FontSize="10.5" Foreground="White"/>
+                                                    </Border>
+                                                </Grid>
+                                            </Border>
+
+                                            <!-- Clickable File / Folder Card -->
+                                            <Border Visibility="{Binding IsFileOrImage, Converter={StaticResource BoolToVis}}"
+                                                    MinWidth="230" Background="{DynamicResource BgSecondaryBrush}"
+                                                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                                                    CornerRadius="8" Padding="9,7" Cursor="Hand"
+                                                    MouseLeftButtonUp="OnFileCardClicked"
+                                                    ToolTip="{Binding [Chat.FileCardToolTip], Source={x:Static loc:LocalizationService.Instance}}">
+                                                <Border.ContextMenu>
+                                                    <ContextMenu>
+                                                        <MenuItem Header="{Binding [Chat.MenuOpenFile], Source={x:Static loc:LocalizationService.Instance}}"
+                                                                  Command="{Binding PlacementTarget.Tag.Host.OpenFileCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                                  CommandParameter="{Binding}"/>
+                                                        <MenuItem Header="{Binding [Chat.MenuOpenFolder], Source={x:Static loc:LocalizationService.Instance}}"
+                                                                  Command="{Binding PlacementTarget.Tag.Host.OpenContainingFolderCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                                  CommandParameter="{Binding}"/>
+                                                        <Separator/>
+                                                        <MenuItem Header="{Binding [Chat.MenuCopyFile], Source={x:Static loc:LocalizationService.Instance}}"
+                                                                  Command="{Binding PlacementTarget.Tag.Host.CopyFileToClipboardCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                                  CommandParameter="{Binding}"/>
+                                                        <MenuItem Header="{Binding [Chat.MenuCopyPath], Source={x:Static loc:LocalizationService.Instance}}"
+                                                                  Command="{Binding PlacementTarget.Tag.Host.CopyFilePathCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                                  CommandParameter="{Binding}"/>
+                                                    </ContextMenu>
+                                                </Border.ContextMenu>
+                                                <Border.Tag>
+                                                    <Binding Path="DataContext" RelativeSource="{RelativeSource AncestorType=UserControl}"/>
+                                                </Border.Tag>
+
+                                                <StackPanel>
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+
+                                                        <Border Width="40" Height="40" CornerRadius="8"
+                                                                Background="{Binding FileTypeBadgeBrush}" Margin="0,0,10,0" VerticalAlignment="Center"
+                                                                Visibility="{Binding IsImage, Converter={StaticResource InvBoolToVis}}">
+                                                            <TextBlock Text="{Binding FileTypeBadge}" Foreground="White" FontWeight="Bold"
+                                                                       FontSize="11" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                        </Border>
+
+                                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding FileTitle}" FontWeight="SemiBold"
+                                                                       FontSize="{Binding DataContext.Host.ChatFontSize, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                                       TextTrimming="CharacterEllipsis" MaxWidth="320"/>
+                                                            <TextBlock FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0">
+                                                                <Run Text="{Binding FileSizeText, Mode=OneWay}"/>
+                                                                <Run Text=" · "/>
+                                                                <Run Text="{Binding TransferStatusText, Mode=OneWay}"/>
+                                                            </TextBlock>
+                                                        </StackPanel>
+
+                                                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                                                            <Button Content="{Binding [Transfers.Cancel], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource SecondaryButtonStyle}" FontSize="11.5" Padding="8,4"
+                                                                    Visibility="{Binding IsTransferActive, Converter={StaticResource BoolToVis}}"
+                                                                    Command="{Binding DataContext.Host.CancelTransferCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                                    CommandParameter="{Binding}"/>
+                                                            <Button Content="{Binding [Transfers.Resend], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource PrimaryButtonStyle}" FontSize="11.5" Padding="10,4"
+                                                                    Visibility="{Binding CanResend, Converter={StaticResource BoolToVis}}"
+                                                                    Command="{Binding DataContext.Host.RetryTransferCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                                    CommandParameter="{Binding}" ToolTip="{Binding [Chat.ResendToolTip], Source={x:Static loc:LocalizationService.Instance}}"/>
+                                                            <Button Content="{Binding [Chat.Accept], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource PrimaryButtonStyle}" FontSize="11.5" Padding="8,4"
+                                                                    Visibility="{Binding NeedsManualApproval, Converter={StaticResource BoolToVis}}"
+                                                                    Command="{Binding DataContext.Host.ApproveTransferCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                                    CommandParameter="{Binding}" Margin="0,0,4,0"/>
+                                                            <Button Content="{Binding [Chat.Reject], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource SecondaryButtonStyle}" FontSize="11.5" Padding="8,4"
+                                                                    Visibility="{Binding NeedsManualApproval, Converter={StaticResource BoolToVis}}"
+                                                                    Command="{Binding DataContext.Host.RejectTransferCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                                    CommandParameter="{Binding}"/>
+                                                            <Button Content="↗" Style="{StaticResource GhostButtonStyle}" FontSize="14" Padding="6,4"
+                                                                    ToolTip="{Binding [Chat.MenuOpenFile], Source={x:Static loc:LocalizationService.Instance}}"
+                                                                    Visibility="{Binding IsTransferCompleted, Converter={StaticResource BoolToVis}}"
+                                                                    Command="{Binding DataContext.Host.OpenFileCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                                    CommandParameter="{Binding}"/>
+                                                            <Button Content="📂" Style="{StaticResource GhostButtonStyle}" FontSize="14" Padding="6,4"
+                                                                    ToolTip="{Binding [ImagePreview.OpenFolder], Source={x:Static loc:LocalizationService.Instance}}"
+                                                                    Visibility="{Binding IsTransferCompleted, Converter={StaticResource BoolToVis}}"
+                                                                    Command="{Binding DataContext.Host.OpenContainingFolderCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                                    CommandParameter="{Binding}"/>
+                                                        </StackPanel>
+                                                    </Grid>
+
+                                                    <ProgressBar Value="{Binding ProgressPercent, Mode=OneWay}" Maximum="100" Height="6"
+                                                                 Foreground="{DynamicResource AccentBrush}" Background="{DynamicResource BgPrimaryBrush}"
+                                                                 BorderThickness="0"
+                                                                 Visibility="{Binding IsTransferActive, Converter={StaticResource BoolToVis}}" Margin="0,8,0,0"/>
+                                                </StackPanel>
+                                            </Border>
+
+                                            <!-- Footer Timestamp & Delivery -->
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,4,0,0">
+                                                <TextBlock Text="{Binding TimestampText}" ToolTip="{Binding FullTimestampText}"
+                                                           FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}"/>
+                                                <TextBlock Text="{Binding DeliveryText}" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" Margin="8,0,0,0"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+        </DockPanel>
+
+        <!-- Drag-and-Drop Overlay -->
+        <Border Background="#CC161822" Visibility="{Binding IsDragOver, Converter={StaticResource BoolToVis}}"
+                BorderBrush="{DynamicResource AccentBrush}" BorderThickness="3" CornerRadius="12" Margin="14" IsHitTestVisible="False">
+            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                <TextBlock Text="{Binding [Chat.DropTitle], Source={x:Static loc:LocalizationService.Instance}}" FontSize="22" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center"/>
+                <TextBlock Text="{Binding [Chat.DropSubtitle], Source={x:Static loc:LocalizationService.Instance}}" FontSize="14" Foreground="#D1D5DB" Margin="0,8,0,0" HorizontalAlignment="Center"/>
+            </StackPanel>
+        </Border>
+    </Grid>
+</UserControl>

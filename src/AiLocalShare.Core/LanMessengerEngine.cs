@@ -1,0 +1,849 @@
+using System.Collections.Concurrent;
+using AiLocalShare.Core.Models;
+using AiLocalShare.Core.Network;
+using AiLocalShare.Core.Storage;
+using AiLocalShare.Core.Transfers;
+
+namespace AiLocalShare.Core;
+
+public sealed class LanMessengerEngine : IDisposable
+{
+    private readonly SettingsService _settingsService;
+    private readonly UdpDiscoveryService _discovery;
+    private readonly ReliableUdpTransport _rudp;
+    private readonly PeerConnectionManager _connManager;
+    private readonly FileTransferManager _transfers;
+    private readonly SqliteDatabaseStore _db;
+
+    private readonly ConcurrentDictionary<string, PeerInfo> _peers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, List<ChatMessage>> _chatCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte> _autoReconnectPeers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte> _manuallyDisconnectedPeers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentQueue<DiagnosticEvent> _diagnostics = new();
+    private readonly Timer _offlineSweepTimer;
+    private bool _disposed;
+
+    public AppSettings Settings { get; }
+    public string DatabasePath => _db.DatabasePath;
+
+    public bool IsUdpDiscoveryListening => _discovery.IsListening;
+    public bool IsTcpListening => _connManager.IsTcpListening;
+    public int BoundTcpPort => _connManager.BoundTcpPort;
+    public int BoundUdpTransportPort => _rudp.BoundPort;
+    public string? DiscoveryError => _discovery.LastBindError;
+    public string? TcpListenError => _connManager.LastTcpListenError;
+
+    public event Action<PeerInfo>? PeerUpdated;
+    public event Action<string, string>? PeerMerged; // oldManualId, realDeviceId
+    public event Action<ChatMessage>? MessageReceived;
+    public event Action<string, string>? MessageDelivered; // peerId, messageId
+    public event Action<string, bool>? PeerTypingChanged;
+    public event Action<FileTransferItem>? TransferAdded;
+    public event Action<FileTransferItem>? TransferUpdated;
+    public event Action<FileTransferItem>? IncomingApprovalRequired;
+    public event Action<DiagnosticEvent>? DiagnosticLogged;
+
+    public LanMessengerEngine(SettingsService? settingsService = null)
+    {
+        _settingsService = settingsService ?? new SettingsService();
+        Settings = _settingsService.Load();
+
+        _db = new SqliteDatabaseStore(_settingsService.DataDirectory);
+        _discovery = new UdpDiscoveryService(Settings, LogDiagnostic);
+        _rudp = new ReliableUdpTransport(Settings.UdpTransportPort, LogDiagnostic);
+        _connManager = new PeerConnectionManager(Settings, _discovery, _rudp, LogDiagnostic);
+        _transfers = new FileTransferManager(Settings, LogDiagnostic);
+
+        _discovery.PeerDiscovered += OnPeerDiscovered;
+        _discovery.PeerOfflineSignaled += OnPeerOfflineSignaled;
+        _discovery.PeerDisconnectNotified += OnRemoteDisconnectNotified;
+        _connManager.SessionEstablished += OnSessionEstablished;
+        _connManager.SessionStatsUpdated += OnSessionStatsUpdated;
+        _connManager.SessionClosed += OnSessionClosed;
+        _connManager.FrameReceived += OnFrameReceived;
+        _transfers.TransferAdded += OnTransferAdded;
+        _transfers.TransferUpdated += OnTransferUpdated;
+        _transfers.IncomingApprovalRequired += item => IncomingApprovalRequired?.Invoke(item);
+
+        // Load previously known peers from SQLite (offline until discovered)
+        foreach (var cached in _db.LoadCachedPeers())
+        {
+            ApplySavedPeerPreferences(cached);
+            _peers[cached.DeviceId] = cached;
+            _connManager.RegisterOrUpdatePeer(cached);
+        }
+
+        foreach (string manual in Settings.ManualPeers)
+            AddOrUpdateManualPeerInternal(manual);
+
+        _offlineSweepTimer = new Timer(_ => SweepStalePeers(), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+    }
+
+    public void Start()
+    {
+        _rudp.Start();
+        Settings.UdpTransportPort = _rudp.BoundPort;
+        _connManager.Start();
+        _discovery.Start();
+        LogDiagnostic("SYS", $"Engine started. DeviceId={Settings.DeviceId}, Name={Settings.DisplayName}, DB={_db.DatabasePath}");
+    }
+
+    public void Stop()
+    {
+        _discovery.Stop();
+        _connManager.Stop();
+        _rudp.Stop();
+    }
+
+    public void SaveSettings() => _settingsService.Save(Settings);
+
+    public async Task ApplyTransportPreferenceChangeAsync()
+    {
+        SaveSettings();
+        var activePeerIds = _peers.Values
+            .Where(p => p.TransportMode is TransportMode.TcpOutbound or TransportMode.TcpInbound or TransportMode.UdpReliable)
+            .Select(p => p.DeviceId)
+            .ToList();
+
+        foreach (string id in activePeerIds)
+        {
+            await _connManager.DisconnectPeerAsync(id).ConfigureAwait(false);
+            _connManager.SetPeerManuallyDisconnected(id, false);
+            if (_peers.TryGetValue(id, out var p))
+                p.IsManuallyDisconnected = false;
+
+            _ = Task.Run(async () =>
+            {
+                try { await ConnectPeerAsync(id).ConfigureAwait(false); } catch { }
+            });
+        }
+    }
+
+    public IReadOnlyCollection<PeerInfo> GetPeers() => _peers.Values.ToList();
+
+    public IReadOnlyCollection<DiagnosticEvent> GetDiagnostics() => _diagnostics.ToArray();
+
+    public List<FileTransferItem> GetRecentTransfers() => _db.LoadRecentTransfers();
+
+    public List<ChatMessage> GetChatHistory(string peerDeviceId)
+    {
+        return _chatCache.GetOrAdd(peerDeviceId, id =>
+            Settings.SaveChatHistory ? _db.LoadMessages(id) : []);
+    }
+
+    public List<ChatMessage> SearchChatMessages(string peerDeviceId, string query)
+    {
+        if (!Settings.SaveChatHistory)
+        {
+            var list = GetChatHistory(peerDeviceId);
+            return list.Where(m => m.Text.Contains(query, StringComparison.OrdinalIgnoreCase)
+                                || (m.FileName?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false)).ToList();
+        }
+        return _db.SearchMessages(peerDeviceId, query);
+    }
+
+    public List<ChatMessage> SearchAllChatsFts(string keyword) => _db.SearchAllPeersFts(keyword);
+
+    public void ClearChatHistory(string peerDeviceId)
+    {
+        _chatCache[peerDeviceId] = [];
+        _db.ClearPeerMessages(peerDeviceId);
+    }
+
+    public Task RescanAsync() => _discovery.AnnounceNowAsync();
+
+    public PeerInfo AddManualPeer(string ip, int tcpPort = 45679, int udpTransportPort = 45680)
+    {
+        string entry = $"{ip}:{tcpPort}:{udpTransportPort}";
+        if (!Settings.ManualPeers.Contains(entry, StringComparer.OrdinalIgnoreCase))
+        {
+            Settings.ManualPeers.Add(entry);
+            SaveSettings();
+        }
+        var peer = AddOrUpdateManualPeerInternal(entry);
+        PeerUpdated?.Invoke(peer);
+        return peer;
+    }
+
+    private PeerInfo AddOrUpdateManualPeerInternal(string entry)
+    {
+        var parts = entry.Split(':');
+        string ip = parts[0].Trim();
+        int tcp = parts.Length > 1 && int.TryParse(parts[1], out int p1) ? p1 : 45679;
+        int udp = parts.Length > 2 && int.TryParse(parts[2], out int p2) ? p2 : 45680;
+        string id = $"manual-{ip}-{tcp}";
+
+        var peer = _peers.AddOrUpdate(id,
+            _ => new PeerInfo
+            {
+                DeviceId = id,
+                DisplayName = $"Manual ({ip})",
+                MachineName = ip,
+                IpAddress = ip,
+                TcpPort = tcp,
+                UdpTransportPort = udp,
+                IsManual = true,
+                IsOnline = true,
+                LastSeenUtc = DateTime.UtcNow
+            },
+            (_, existing) =>
+            {
+                existing.IpAddress = ip;
+                existing.TcpPort = tcp;
+                existing.UdpTransportPort = udp;
+                existing.IsOnline = true;
+                return existing;
+            });
+
+        ApplySavedPeerPreferences(peer);
+        _connManager.RegisterOrUpdatePeer(peer);
+        return peer;
+    }
+
+    private void ClearManualDisconnectState(PeerInfo peer)
+    {
+        _manuallyDisconnectedPeers.TryRemove(peer.DeviceId, out _);
+        _connManager.SetPeerManuallyDisconnected(peer.DeviceId, false);
+        peer.IsManuallyDisconnected = false;
+
+        foreach (var p in _peers.Values)
+        {
+            bool sameIp = !string.IsNullOrWhiteSpace(peer.IpAddress) &&
+                          string.Equals(p.IpAddress, peer.IpAddress, StringComparison.OrdinalIgnoreCase);
+            bool samePorts = peer.TcpPort > 0 && p.TcpPort == peer.TcpPort &&
+                             peer.UdpTransportPort > 0 && p.UdpTransportPort == peer.UdpTransportPort;
+            if (sameIp || samePorts)
+            {
+                _manuallyDisconnectedPeers.TryRemove(p.DeviceId, out _);
+                _connManager.SetPeerManuallyDisconnected(p.DeviceId, false);
+                p.IsManuallyDisconnected = false;
+            }
+        }
+    }
+
+    public async Task<PeerInfo> ConnectPeerAsync(string peerDeviceId, CancellationToken ct = default)
+    {
+        if (!_peers.TryGetValue(peerDeviceId, out var peer))
+            throw new KeyNotFoundException($"Unknown peer: {peerDeviceId}");
+
+        ClearManualDisconnectState(peer);
+
+        _autoReconnectPeers[peerDeviceId] = 1;
+        peer.TransportMode = TransportMode.Connecting;
+        peer.LastError = null;
+        PeerUpdated?.Invoke(peer);
+
+        try
+        {
+            var session = await _connManager.EnsureConnectedAsync(peer, ct).ConfigureAwait(false);
+            var active = _connManager.GetActiveSession(session.RemoteDeviceId) ?? session;
+            if (!active.IsAlive)
+            {
+                await Task.Delay(150, ct).ConfigureAwait(false);
+                active = _connManager.GetActiveSession(session.RemoteDeviceId)
+                    ?? await _connManager.EnsureConnectedAsync(peer, ct).ConfigureAwait(false);
+                active = _connManager.GetActiveSession(active.RemoteDeviceId) ?? active;
+                if (!active.IsAlive)
+                    throw new IOException("Peer closed the session during handshake. Please retry.");
+            }
+
+            var targetPeer = ResolveAndMergePeer(peer, active);
+            _manuallyDisconnectedPeers.TryRemove(targetPeer.DeviceId, out _);
+            _connManager.SetPeerManuallyDisconnected(targetPeer.DeviceId, false);
+            targetPeer.IsManuallyDisconnected = false;
+            _autoReconnectPeers[targetPeer.DeviceId] = 1;
+            SyncPeerFromSession(targetPeer, active);
+            _db.UpsertPeer(targetPeer);
+            PeerUpdated?.Invoke(targetPeer);
+            return targetPeer;
+        }
+        catch (Exception ex)
+        {
+            peer.TransportMode = TransportMode.Disconnected;
+            peer.LastError = ex.Message;
+            PeerUpdated?.Invoke(peer);
+            throw;
+        }
+    }
+
+    public void DisconnectPeer(string peerDeviceId)
+    {
+        _autoReconnectPeers.TryRemove(peerDeviceId, out _);
+        _manuallyDisconnectedPeers[peerDeviceId] = 1;
+
+        if (_peers.TryGetValue(peerDeviceId, out var peer))
+        {
+            peer.IsManuallyDisconnected = true;
+            peer.TransportMode = TransportMode.Disconnected;
+            peer.IsEncrypted = false;
+            peer.CipherName = "Plaintext";
+            peer.RttMs = -1;
+            peer.LastError = null;
+            PeerUpdated?.Invoke(peer);
+        }
+
+        _connManager.DisconnectPeer(peerDeviceId);
+        _transfers.FailActiveTransfersForPeer(peerDeviceId, "Manually disconnected");
+    }
+
+    public async Task<ChatMessage> SendTextAsync(string peerDeviceId, string text, CancellationToken ct = default)
+    {
+        if (!_peers.TryGetValue(peerDeviceId, out var peer))
+            throw new KeyNotFoundException($"Unknown peer: {peerDeviceId}");
+
+        ClearManualDisconnectState(peer);
+
+        var session = await _connManager.EnsureConnectedAsync(peer, ct).ConfigureAwait(false);
+        if (!session.IsAlive)
+            session = await _connManager.EnsureConnectedAsync(peer, ct).ConfigureAwait(false);
+        var actualPeer = ResolveAndMergePeer(peer, session);
+        _autoReconnectPeers[actualPeer.DeviceId] = 1;
+
+        var msg = new ChatMessage
+        {
+            PeerDeviceId = actualPeer.DeviceId,
+            IsOutgoing = true,
+            TimestampUtc = DateTime.UtcNow,
+            Kind = ChatMessageKind.Text,
+            Text = text,
+            DeliveryState = MessageDeliveryState.Sending
+        };
+
+        AppendMessageToHistory(actualPeer.DeviceId, msg);
+
+        try
+        {
+            await session.SendControlAsync(FrameType.TextMessage, new TextMessagePayload
+            {
+                MessageId = msg.Id,
+                Text = text,
+                TimestampUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            }, ct).ConfigureAwait(false);
+
+            msg.DeliveryState = MessageDeliveryState.Sent;
+            PersistMessageIfEnabled(msg);
+        }
+        catch (Exception ex)
+        {
+            msg.DeliveryState = MessageDeliveryState.Failed;
+            msg.TransferError = ex.Message;
+            PersistMessageIfEnabled(msg);
+            throw;
+        }
+
+        return msg;
+    }
+
+    public async Task SendTypingAsync(string peerDeviceId, bool isTyping)
+    {
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is null) return;
+        try
+        {
+            await session.SendControlAsync(FrameType.Typing, new TypingPayload { IsTyping = isTyping }).ConfigureAwait(false);
+        }
+        catch { }
+    }
+
+    public async Task<List<FileTransferItem>> SendFilesOrFoldersAsync(
+        string peerDeviceId,
+        IEnumerable<string> paths,
+        CancellationToken ct = default)
+    {
+        if (!_peers.TryGetValue(peerDeviceId, out var peer))
+            throw new KeyNotFoundException($"Unknown peer: {peerDeviceId}");
+
+        var entries = PathSafetyHelper.EnumerateDroppedPaths(paths);
+        if (entries.Count == 0)
+            return [];
+
+        ClearManualDisconnectState(peer);
+
+        var session = await _connManager.EnsureConnectedAsync(peer, ct).ConfigureAwait(false);
+        if (!session.IsAlive)
+            session = await _connManager.EnsureConnectedAsync(peer, ct).ConfigureAwait(false);
+        var actualPeer = ResolveAndMergePeer(peer, session);
+        _autoReconnectPeers[actualPeer.DeviceId] = 1;
+
+        string? batchId = entries.Count > 1 ? Guid.NewGuid().ToString("N") : null;
+        var items = new List<FileTransferItem>(entries.Count);
+
+        foreach (var entry in entries)
+        {
+            var item = await _transfers.SendFileEntryAsync(session, entry, batchId, ct).ConfigureAwait(false);
+            items.Add(item);
+        }
+
+        return items;
+    }
+
+    private PeerInfo ResolveAndMergePeer(PeerInfo sourcePeer, PeerSession session)
+    {
+        if (string.Equals(sourcePeer.DeviceId, session.RemoteDeviceId, StringComparison.OrdinalIgnoreCase))
+            return sourcePeer;
+
+        var targetPeer = _peers.AddOrUpdate(session.RemoteDeviceId,
+            _ => new PeerInfo
+            {
+                DeviceId = session.RemoteDeviceId,
+                DisplayName = session.RemoteDisplayName,
+                MachineName = session.RemoteMachineName,
+                IpAddress = sourcePeer.IpAddress,
+                TcpPort = sourcePeer.TcpPort,
+                UdpTransportPort = sourcePeer.UdpTransportPort,
+                IsOnline = true,
+                LastSeenUtc = DateTime.UtcNow
+            },
+            (_, existing) =>
+            {
+                if (string.IsNullOrWhiteSpace(existing.IpAddress))
+                    existing.IpAddress = sourcePeer.IpAddress;
+                if (existing.TcpPort <= 0)
+                    existing.TcpPort = sourcePeer.TcpPort;
+                if (existing.UdpTransportPort <= 0)
+                    existing.UdpTransportPort = sourcePeer.UdpTransportPort;
+                existing.IsOnline = true;
+                return existing;
+            });
+
+        if (sourcePeer.IsManual)
+        {
+            _peers.TryRemove(sourcePeer.DeviceId, out _);
+            PeerMerged?.Invoke(sourcePeer.DeviceId, targetPeer.DeviceId);
+        }
+
+        ApplySavedPeerPreferences(targetPeer);
+        _connManager.RegisterOrUpdatePeer(targetPeer);
+        return targetPeer;
+    }
+
+    public Task CancelTransferAsync(string transferId) => _transfers.CancelTransferAsync(transferId);
+
+    public Task ApproveIncomingTransferAsync(string transferId, bool accept) =>
+        _transfers.ApproveIncomingAsync(transferId, accept);
+
+    public void SetPeerAlias(string peerDeviceId, string alias)
+    {
+        if (string.IsNullOrWhiteSpace(alias))
+            Settings.DeviceAliases.Remove(peerDeviceId);
+        else
+            Settings.DeviceAliases[peerDeviceId] = alias.Trim();
+
+        if (_peers.TryGetValue(peerDeviceId, out var peer))
+        {
+            peer.CustomAlias = alias.Trim();
+            PeerUpdated?.Invoke(peer);
+        }
+        SaveSettings();
+    }
+
+    public void TogglePinPeer(string peerDeviceId)
+    {
+        if (Settings.PinnedDeviceIds.Contains(peerDeviceId))
+            Settings.PinnedDeviceIds.Remove(peerDeviceId);
+        else
+            Settings.PinnedDeviceIds.Add(peerDeviceId);
+
+        if (_peers.TryGetValue(peerDeviceId, out var peer))
+        {
+            peer.IsPinned = Settings.PinnedDeviceIds.Contains(peerDeviceId);
+            PeerUpdated?.Invoke(peer);
+        }
+        SaveSettings();
+    }
+
+    public void MarkPeerRead(string peerDeviceId)
+    {
+        if (_peers.TryGetValue(peerDeviceId, out var peer) && peer.UnreadCount > 0)
+        {
+            peer.UnreadCount = 0;
+            PeerUpdated?.Invoke(peer);
+        }
+    }
+
+    private void OnPeerDiscovered(PeerInfo discovered)
+    {
+        var peer = _peers.AddOrUpdate(discovered.DeviceId,
+            _ =>
+            {
+                ApplySavedPeerPreferences(discovered);
+                return discovered;
+            },
+            (_, existing) =>
+            {
+                existing.DisplayName = discovered.DisplayName;
+                existing.MachineName = discovered.MachineName;
+                existing.IpAddress = discovered.IpAddress;
+                existing.TcpPort = discovered.TcpPort;
+                existing.UdpTransportPort = discovered.UdpTransportPort;
+                existing.SupportsEncryption = discovered.SupportsEncryption;
+                existing.PrefersEncryption = discovered.PrefersEncryption;
+                existing.IsOnline = true;
+                existing.LastSeenUtc = DateTime.UtcNow;
+                ApplySavedPeerPreferences(existing);
+
+                var active = _connManager.GetActiveSession(existing.DeviceId);
+                if (active is not null)
+                    SyncPeerFromSession(existing, active);
+                return existing;
+            });
+
+        _connManager.RegisterOrUpdatePeer(peer);
+        MergeMatchingManualPeer(peer);
+        _db.UpsertPeer(peer);
+        PeerUpdated?.Invoke(peer);
+
+        // Auto-reconnect ONLY if not manually disconnected by the user
+        if (!_manuallyDisconnectedPeers.ContainsKey(peer.DeviceId) &&
+            _autoReconnectPeers.ContainsKey(peer.DeviceId) &&
+            peer.TransportMode == TransportMode.Disconnected &&
+            _connManager.GetActiveSession(peer.DeviceId) is null)
+        {
+            _ = Task.Run(async () =>
+            {
+                try { await ConnectPeerAsync(peer.DeviceId).ConfigureAwait(false); } catch { }
+            });
+        }
+    }
+
+    private void OnPeerOfflineSignaled(string deviceId)
+    {
+        if (_peers.TryGetValue(deviceId, out var peer))
+        {
+            peer.IsOnline = false;
+            peer.TransportMode = TransportMode.Disconnected;
+            PeerUpdated?.Invoke(peer);
+        }
+    }
+
+    private void OnRemoteDisconnectNotified(string remoteDeviceId)
+    {
+        _autoReconnectPeers.TryRemove(remoteDeviceId, out _);
+        _connManager.CloseSessionByDeviceIdFromRemoteNotice(remoteDeviceId, "Remote peer manually disconnected");
+    }
+
+    private void OnSessionEstablished(PeerSession session)
+    {
+        var peer = _peers.AddOrUpdate(session.RemoteDeviceId,
+            _ => new PeerInfo
+            {
+                DeviceId = session.RemoteDeviceId,
+                DisplayName = session.RemoteDisplayName,
+                MachineName = session.RemoteMachineName,
+                IpAddress = session.RemoteIpAddress,
+                IsOnline = true,
+                LastSeenUtc = DateTime.UtcNow
+            },
+            (_, existing) =>
+            {
+                if (string.IsNullOrWhiteSpace(existing.IpAddress) && !string.IsNullOrWhiteSpace(session.RemoteIpAddress))
+                    existing.IpAddress = session.RemoteIpAddress;
+                existing.IsOnline = true;
+                existing.LastSeenUtc = DateTime.UtcNow;
+                return existing;
+            });
+
+        ApplySavedPeerPreferences(peer);
+        SyncPeerFromSession(peer, session);
+        MergeMatchingManualPeer(peer);
+        _connManager.RegisterOrUpdatePeer(peer);
+        _db.UpsertPeer(peer);
+        PeerUpdated?.Invoke(peer);
+    }
+
+    private void MergeMatchingManualPeer(PeerInfo realPeer)
+    {
+        if (realPeer.IsManual || string.IsNullOrWhiteSpace(realPeer.IpAddress))
+            return;
+
+        foreach (var candidate in _peers.Values.Where(p => p.IsManual &&
+            string.Equals(p.IpAddress, realPeer.IpAddress, StringComparison.OrdinalIgnoreCase)).ToList())
+        {
+            if (_peers.TryRemove(candidate.DeviceId, out _))
+            {
+                if (_chatCache.TryRemove(candidate.DeviceId, out var oldMsgs) && oldMsgs.Count > 0)
+                {
+                    var targetList = GetChatHistory(realPeer.DeviceId);
+                    lock (targetList)
+                    {
+                        foreach (var m in oldMsgs)
+                        {
+                            m.PeerDeviceId = realPeer.DeviceId;
+                            if (targetList.All(x => x.Id != m.Id))
+                            {
+                                targetList.Add(m);
+                                PersistMessageIfEnabled(m);
+                            }
+                        }
+                    }
+                    _db.ClearPeerMessages(candidate.DeviceId);
+                }
+                PeerMerged?.Invoke(candidate.DeviceId, realPeer.DeviceId);
+            }
+        }
+    }
+
+    private void OnSessionStatsUpdated(PeerSession session)
+    {
+        if (_peers.TryGetValue(session.RemoteDeviceId, out var peer))
+        {
+            SyncPeerFromSession(peer, session);
+            PeerUpdated?.Invoke(peer);
+        }
+    }
+
+    private void OnSessionClosed(string deviceId, TransportMode oldMode, string? reason)
+    {
+        _transfers.FailActiveTransfersForPeer(deviceId, reason ?? "Peer disconnected");
+
+        if (_peers.TryGetValue(deviceId, out var peer))
+        {
+            peer.TransportMode = TransportMode.Disconnected;
+            peer.IsEncrypted = false;
+            peer.CipherName = "Plaintext";
+            peer.RttMs = -1;
+            peer.LastError = reason;
+            PeerUpdated?.Invoke(peer);
+        }
+    }
+
+    private async Task OnFrameReceived(PeerSession session, FrameType type, byte[] payload)
+    {
+        try
+        {
+            if (_peers.TryGetValue(session.RemoteDeviceId, out var peer))
+            {
+                SyncPeerFromSession(peer, session);
+                peer.LastSeenUtc = DateTime.UtcNow;
+            }
+
+            switch (type)
+            {
+                case FrameType.DisconnectNotice:
+                {
+                    // Remote user clicked Disconnect: stop auto-reconnecting AND immediately close B's session
+                    _autoReconnectPeers.TryRemove(session.RemoteDeviceId, out _);
+                    LogDiagnostic("CONN", $"Peer {session.RemoteDisplayName} disconnected; closing local session.");
+                    _connManager.CloseSessionByRemoteNotice(session, "Remote peer manually disconnected");
+                    break;
+                }
+                case FrameType.TextMessage:
+                {
+                    var txt = FrameCodec.DeserializeJson<TextMessagePayload>(payload);
+                    if (txt is null) return;
+
+                    var msg = new ChatMessage
+                    {
+                        Id = string.IsNullOrWhiteSpace(txt.MessageId) ? Guid.NewGuid().ToString("N") : txt.MessageId,
+                        PeerDeviceId = session.RemoteDeviceId,
+                        IsOutgoing = false,
+                        TimestampUtc = DateTimeOffset.FromUnixTimeMilliseconds(txt.TimestampUnixMs).UtcDateTime,
+                        Kind = ChatMessageKind.Text,
+                        Text = txt.Text,
+                        DeliveryState = MessageDeliveryState.Delivered
+                    };
+
+                    AppendMessageToHistory(session.RemoteDeviceId, msg);
+                    if (_peers.TryGetValue(session.RemoteDeviceId, out var p))
+                    {
+                        p.UnreadCount++;
+                        PeerUpdated?.Invoke(p);
+                    }
+                    MessageReceived?.Invoke(msg);
+
+                    await session.SendControlAsync(FrameType.MessageAck, new MessageAckPayload { MessageId = msg.Id }).ConfigureAwait(false);
+                    break;
+                }
+                case FrameType.MessageAck:
+                {
+                    var ack = FrameCodec.DeserializeJson<MessageAckPayload>(payload);
+                    if (ack is null) return;
+                    var list = GetChatHistory(session.RemoteDeviceId);
+                    var found = list.LastOrDefault(m => m.Id == ack.MessageId);
+                    if (found is not null)
+                    {
+                        found.DeliveryState = MessageDeliveryState.Delivered;
+                        PersistMessageIfEnabled(found);
+                    }
+                    MessageDelivered?.Invoke(session.RemoteDeviceId, ack.MessageId);
+                    break;
+                }
+                case FrameType.Typing:
+                {
+                    var typing = FrameCodec.DeserializeJson<TypingPayload>(payload);
+                    if (typing is not null)
+                    {
+                        if (_peers.TryGetValue(session.RemoteDeviceId, out var p))
+                        {
+                            p.IsTyping = typing.IsTyping;
+                            PeerUpdated?.Invoke(p);
+                        }
+                        PeerTypingChanged?.Invoke(session.RemoteDeviceId, typing.IsTyping);
+                    }
+                    break;
+                }
+                case FrameType.FileOffer:
+                case FrameType.FileAccept:
+                case FrameType.FileReject:
+                case FrameType.FileChunk:
+                case FrameType.FileDone:
+                case FrameType.FileDoneAck:
+                case FrameType.FileCancel:
+                    await _transfers.HandleFrameAsync(session, type, payload).ConfigureAwait(false);
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            LogDiagnostic("FRAME", $"Frame {type} handling error: {ex.Message}");
+        }
+    }
+
+    private void OnTransferAdded(FileTransferItem item)
+    {
+        var msg = new ChatMessage
+        {
+            Id = "xfer-" + item.TransferId,
+            PeerDeviceId = item.PeerDeviceId,
+            IsOutgoing = item.IsOutgoing,
+            TimestampUtc = item.CreatedUtc,
+            Kind = item.IsImage ? ChatMessageKind.Image : ChatMessageKind.File,
+            Text = item.RootFolderName is not null ? $"[{item.RootFolderName}] {item.RelativePath}" : item.FileName,
+            TransferId = item.TransferId,
+            BatchId = item.BatchId,
+            FileName = item.FileName,
+            RelativePath = item.RelativePath,
+            RootFolderName = item.RootFolderName,
+            FileSize = item.TotalBytes,
+            LocalFilePath = item.LocalPath,
+            TransferState = item.State,
+            ProgressPercent = item.TotalBytes > 0 ? item.TransferredBytes * 100.0 / item.TotalBytes : 100
+        };
+
+        AppendMessageToHistory(item.PeerDeviceId, msg);
+        _db.UpsertTransfer(item);
+
+        if (!item.IsOutgoing && _peers.TryGetValue(item.PeerDeviceId, out var peer))
+        {
+            peer.UnreadCount++;
+            PeerUpdated?.Invoke(peer);
+        }
+
+        MessageReceived?.Invoke(msg);
+        TransferAdded?.Invoke(item);
+    }
+
+    private void OnTransferUpdated(FileTransferItem item)
+    {
+        var list = GetChatHistory(item.PeerDeviceId);
+        var msg = list.LastOrDefault(m => m.TransferId == item.TransferId);
+        if (msg is not null)
+        {
+            msg.TransferState = item.State;
+            msg.LocalFilePath = item.LocalPath;
+            msg.ProgressPercent = item.TotalBytes > 0 ? item.TransferredBytes * 100.0 / item.TotalBytes : 100;
+            msg.BytesPerSecond = item.BytesPerSecond;
+            msg.TransferError = item.ErrorMessage;
+            if (item.State is TransferState.Completed or TransferState.Failed or TransferState.Cancelled)
+            {
+                PersistMessageIfEnabled(msg);
+                _db.UpsertTransfer(item);
+            }
+        }
+        TransferUpdated?.Invoke(item);
+    }
+
+    private void AppendMessageToHistory(string peerDeviceId, ChatMessage msg)
+    {
+        var list = GetChatHistory(peerDeviceId);
+        lock (list)
+            list.Add(msg);
+        PersistMessageIfEnabled(msg);
+    }
+
+    private void PersistMessageIfEnabled(ChatMessage msg)
+    {
+        if (!Settings.SaveChatHistory) return;
+        _db.UpsertMessage(msg);
+    }
+
+    private void ApplySavedPeerPreferences(PeerInfo peer)
+    {
+        peer.IsPinned = Settings.PinnedDeviceIds.Contains(peer.DeviceId);
+        peer.IsTrusted = Settings.TrustedDeviceIds.Contains(peer.DeviceId);
+        if (Settings.DeviceAliases.TryGetValue(peer.DeviceId, out string? alias))
+            peer.CustomAlias = alias;
+    }
+
+    private static void SyncPeerFromSession(PeerInfo peer, PeerSession session)
+    {
+        if (!session.IsAlive)
+            return;
+
+        peer.TransportMode = session.Mode;
+        peer.IsEncrypted = session.IsEncrypted;
+        peer.CipherName = session.CipherName;
+        peer.RttMs = session.RttMs;
+        peer.LastHeartbeatUtc = session.LastHeartbeatUtc;
+        var (cwnd, rtoMs, sent, retx) = session.RudpStats;
+        peer.RudpCwnd = cwnd;
+        peer.RudpRtoMs = rtoMs;
+        peer.PacketsSent = sent;
+        peer.PacketsRetransmitted = retx;
+        peer.LastError = null;
+    }
+
+    private void SweepStalePeers()
+    {
+        var cutoff = DateTime.UtcNow.AddSeconds(-16);
+        foreach (var peer in _peers.Values)
+        {
+            if (peer.IsManual) continue;
+            var active = _connManager.GetActiveSession(peer.DeviceId);
+            if (active is not null)
+            {
+                peer.LastSeenUtc = DateTime.UtcNow;
+                SyncPeerFromSession(peer, active);
+                PeerUpdated?.Invoke(peer);
+                continue;
+            }
+
+            if (peer.TransportMode is not (TransportMode.Disconnected or TransportMode.Connecting))
+            {
+                peer.TransportMode = TransportMode.Disconnected;
+                peer.IsEncrypted = false;
+                peer.CipherName = "Plaintext";
+                peer.RttMs = -1;
+                PeerUpdated?.Invoke(peer);
+            }
+
+            if (peer.IsOnline && peer.LastSeenUtc < cutoff)
+            {
+                peer.IsOnline = false;
+                peer.TransportMode = TransportMode.Disconnected;
+                PeerUpdated?.Invoke(peer);
+            }
+        }
+    }
+
+    private void LogDiagnostic(string category, string message)
+    {
+        var evt = new DiagnosticEvent { Category = category, Message = message };
+        _diagnostics.Enqueue(evt);
+        while (_diagnostics.Count > 300)
+            _diagnostics.TryDequeue(out _);
+        DiagnosticLogged?.Invoke(evt);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _offlineSweepTimer.Dispose();
+        _transfers.Dispose();
+        _connManager.Dispose();
+        _rudp.Dispose();
+        _discovery.Dispose();
+        _db.Dispose();
+    }
+}

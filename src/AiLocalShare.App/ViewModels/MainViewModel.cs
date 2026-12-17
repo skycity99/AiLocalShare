@@ -1,0 +1,1089 @@
+using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using AiLocalShare.App.Localization;
+using AiLocalShare.App.Services;
+using AiLocalShare.App.Themes;
+using AiLocalShare.App.Views;
+using AiLocalShare.Core;
+using AiLocalShare.Core.Models;
+using AiLocalShare.Core.Network;
+using WpfApp = System.Windows.Application;
+using WpfClipboard = System.Windows.Clipboard;
+
+namespace AiLocalShare.App.ViewModels;
+
+public enum NavTab
+{
+    Chat,
+    Transfers,
+    Broadcast,
+    Diagnostics,
+    Settings
+}
+
+public sealed class MainViewModel : ObservableObject, IDisposable
+{
+    private readonly LanMessengerEngine _engine;
+    private readonly TrayAndToastService _tray;
+    private readonly Dispatcher _dispatcher;
+    private readonly Dictionary<string, ChatRoomViewModel> _rooms = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ChatRoomWindow> _poppedWindows = new(StringComparer.OrdinalIgnoreCase);
+    private bool _disposed;
+
+    public ObservableCollection<PeerViewModel> Peers { get; } = [];
+    public ObservableCollection<PeerViewModel> FilteredPeers { get; } = [];
+    public ObservableCollection<ChatRoomViewModel> OpenRooms { get; } = [];
+    public ObservableCollection<TransferViewModel> Transfers { get; } = [];
+    public ObservableCollection<LocalNetworkEndpoint> LocalInterfaces { get; } = [];
+    public ObservableCollection<DiagnosticEvent> DiagnosticLogs { get; } = [];
+
+    public string[] AvailableThemes => ThemeManager.AvailableThemes;
+    public AccentPreset[] AccentPresets => ThemeManager.AccentPresets;
+
+    public sealed record LanguageOption(string Code, string Label);
+    public sealed record ThemeOption(string Value, string Label);
+    public sealed record DuplicatePolicyOption(DuplicateFilePolicy Value, string Label);
+    public sealed record TransportOption(TransportPreference Value, string Label);
+
+    public LanguageOption[] LanguageOptions
+    {
+        get
+        {
+            var loc = LocalizationService.Instance;
+            string sysLang = LocalizationService.ResolveEffectiveLanguage(LocalizationService.AutoLanguageCode);
+            string sysLangName = sysLang switch
+            {
+                "zh-TW" => loc["Settings.LanguageZhTw"],
+                "zh-CN" => loc["Settings.LanguageZhCn"],
+                "ja-JP" => loc["Settings.LanguageJaJp"],
+                _ => loc["Settings.LanguageEnUs"]
+            };
+            return
+            [
+                new(LocalizationService.AutoLanguageCode, loc.Format("Settings.LanguageAuto", sysLangName)),
+                new("zh-TW", loc["Settings.LanguageZhTw"]),
+                new("zh-CN", loc["Settings.LanguageZhCn"]),
+                new("en-US", loc["Settings.LanguageEnUs"]),
+                new("ja-JP", loc["Settings.LanguageJaJp"])
+            ];
+        }
+    }
+
+    public ThemeOption[] ThemeOptions
+    {
+        get
+        {
+            var loc = LocalizationService.Instance;
+            return
+            [
+                new("TeamsDark", loc["Settings.ThemeTeamsDark"]),
+                new("ModernLight", loc["Settings.ThemeModernLight"]),
+                new("MidnightBlue", loc["Settings.ThemeMidnightBlue"]),
+                new("WarmSlate", loc["Settings.ThemeWarmSlate"])
+            ];
+        }
+    }
+
+    public DuplicatePolicyOption[] DuplicatePolicyOptions
+    {
+        get
+        {
+            var loc = LocalizationService.Instance;
+            return
+            [
+                new(DuplicateFilePolicy.AutoRename, loc["Settings.DuplicateAutoRename"]),
+                new(DuplicateFilePolicy.Overwrite, loc["Settings.DuplicateOverwrite"])
+            ];
+        }
+    }
+
+    public TransportOption[] TransportOptions
+    {
+        get
+        {
+            var loc = LocalizationService.Instance;
+            return
+            [
+                new(TransportPreference.Auto, loc["Settings.TransportAuto"]),
+                new(TransportPreference.ForceUdp, loc["Settings.TransportForceUdp"]),
+                new(TransportPreference.TcpOnly, loc["Settings.TransportTcpOnly"])
+            ];
+        }
+    }
+
+    private NavTab _currentTab = NavTab.Chat;
+    public NavTab CurrentTab
+    {
+        get => _currentTab;
+        set
+        {
+            if (SetProperty(ref _currentTab, value))
+            {
+                OnPropertyChanged(nameof(IsChatTab));
+                OnPropertyChanged(nameof(IsTransfersTab));
+                OnPropertyChanged(nameof(IsBroadcastTab));
+                OnPropertyChanged(nameof(IsDiagnosticsTab));
+                OnPropertyChanged(nameof(IsSettingsTab));
+                if (value == NavTab.Diagnostics) RefreshDiagnostics();
+            }
+        }
+    }
+
+    public bool IsChatTab => CurrentTab == NavTab.Chat;
+    public bool IsTransfersTab => CurrentTab == NavTab.Transfers;
+    public bool IsBroadcastTab => CurrentTab == NavTab.Broadcast;
+    public bool IsDiagnosticsTab => CurrentTab == NavTab.Diagnostics;
+    public bool IsSettingsTab => CurrentTab == NavTab.Settings;
+
+    private PeerViewModel? _selectedPeer;
+    public PeerViewModel? SelectedPeer
+    {
+        get => _selectedPeer;
+        set
+        {
+            if (SetProperty(ref _selectedPeer, value) && value is not null)
+                ActivateRoomForPeer(value);
+        }
+    }
+
+    private ChatRoomViewModel? _activeRoom;
+    public ChatRoomViewModel? ActiveRoom
+    {
+        get => _activeRoom;
+        set
+        {
+            var prev = _activeRoom;
+            if (SetProperty(ref _activeRoom, value))
+            {
+                if (prev is not null) prev.IsActiveInMain = false;
+                if (value is not null) value.IsActiveInMain = true;
+                OnPropertyChanged(nameof(HasActiveRoom));
+                if (value is not null)
+                {
+                    _engine.MarkPeerRead(value.PeerDeviceId);
+                    if (_selectedPeer?.DeviceId != value.PeerDeviceId)
+                    {
+                        _selectedPeer = value.Peer;
+                        OnPropertyChanged(nameof(SelectedPeer));
+                    }
+                }
+            }
+        }
+    }
+
+    public bool HasActiveRoom => ActiveRoom is not null;
+
+    private string _peerFilterText = string.Empty;
+    public string PeerFilterText
+    {
+        get => _peerFilterText;
+        set { if (SetProperty(ref _peerFilterText, value)) RefreshFilteredPeers(); }
+    }
+
+    private string _manualIpInput = string.Empty;
+    public string ManualIpInput
+    {
+        get => _manualIpInput;
+        set => SetProperty(ref _manualIpInput, value);
+    }
+
+    private bool _showManualAddBox;
+    public bool ShowManualAddBox
+    {
+        get => _showManualAddBox;
+        set => SetProperty(ref _showManualAddBox, value);
+    }
+
+    public double ChatFontSize
+    {
+        get => Math.Clamp(_engine.Settings.ChatFontSize, 10.0, 28.0);
+        set
+        {
+            double clamped = Math.Clamp(Math.Round(value, 1), 10.0, 28.0);
+            if (Math.Abs(_engine.Settings.ChatFontSize - clamped) < 0.05) return;
+            _engine.Settings.ChatFontSize = clamped;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(ChatZoomPercentText));
+            OnPropertyChanged(nameof(ChatZoomButtonText));
+            OnPropertyChanged(nameof(IsCustomZoom));
+            _engine.SaveSettings();
+        }
+    }
+
+    public string ChatZoomPercentText => $"{Math.Round(ChatFontSize / 13.5 * 100)}%";
+    public string ChatZoomButtonText => LocalizationService.Instance.Format("Chat.ZoomFormat", ChatZoomPercentText);
+    public bool IsCustomZoom => Math.Abs(ChatFontSize - 13.5) >= 0.2;
+
+    private string _statusBanner = string.Empty;
+    public string StatusBanner
+    {
+        get => _statusBanner;
+        set => SetProperty(ref _statusBanner, value);
+    }
+
+    // Broadcast tab state
+    private string _broadcastText = string.Empty;
+    public string BroadcastText
+    {
+        get => _broadcastText;
+        set => SetProperty(ref _broadcastText, value);
+    }
+
+    public ObservableCollection<string> BroadcastQueuedPaths { get; } = [];
+
+    // Settings properties
+    public string SelfDisplayName
+    {
+        get => _engine.Settings.DisplayName;
+        set { _engine.Settings.DisplayName = value; OnPropertyChanged(); SaveAndBroadcast(); }
+    }
+
+    public string SelfPrimaryIp => NetworkInterfacesHelper.GetActiveIPv4Endpoints().FirstOrDefault()?.Address.ToString() ?? "127.0.0.1";
+
+    public string DefaultSaveDirectory
+    {
+        get => _engine.Settings.DefaultSaveDirectory;
+        set { _engine.Settings.DefaultSaveDirectory = value; OnPropertyChanged(); _engine.SaveSettings(); }
+    }
+
+    public bool CreateSenderSubfolder
+    {
+        get => _engine.Settings.CreateSenderSubfolder;
+        set { _engine.Settings.CreateSenderSubfolder = value; OnPropertyChanged(); _engine.SaveSettings(); }
+    }
+
+    public bool AutoAcceptFiles
+    {
+        get => _engine.Settings.AutoAcceptFiles;
+        set { _engine.Settings.AutoAcceptFiles = value; OnPropertyChanged(); _engine.SaveSettings(); }
+    }
+
+    public DuplicateFilePolicy DuplicatePolicy
+    {
+        get => _engine.Settings.DuplicateFilePolicy;
+        set { _engine.Settings.DuplicateFilePolicy = value; OnPropertyChanged(); _engine.SaveSettings(); }
+    }
+
+    public bool EnableEncryption
+    {
+        get => _engine.Settings.EnableEncryption;
+        set { _engine.Settings.EnableEncryption = value; OnPropertyChanged(); SaveAndBroadcast(); }
+    }
+
+    public bool RequireFirstTimeTrust
+    {
+        get => _engine.Settings.RequireFirstTimeTrust;
+        set { _engine.Settings.RequireFirstTimeTrust = value; OnPropertyChanged(); _engine.SaveSettings(); }
+    }
+
+    public string SelectedLanguage
+    {
+        get => _engine.Settings.Language;
+        set
+        {
+            string normalized = string.IsNullOrWhiteSpace(value) ? LocalizationService.AutoLanguageCode : value;
+            if (string.Equals(_engine.Settings.Language, normalized, StringComparison.OrdinalIgnoreCase))
+                return;
+            _engine.Settings.Language = normalized;
+            _engine.SaveSettings();
+            LocalizationService.Instance.SetLanguage(normalized);
+            OnPropertyChanged();
+            var activeOpt = LanguageOptions.FirstOrDefault(o => o.Code.Equals(normalized, StringComparison.OrdinalIgnoreCase));
+            StatusBanner = LocalizationService.Instance.Format("Status.LanguageSwitched", activeOpt?.Label ?? normalized);
+        }
+    }
+
+    public string SelectedTheme
+    {
+        get => _engine.Settings.ThemeName;
+        set
+        {
+            _engine.Settings.ThemeName = value;
+            OnPropertyChanged();
+            ThemeManager.ApplyTheme(value, _engine.Settings.AccentColor);
+            _engine.SaveSettings();
+        }
+    }
+
+    public string SelectedAccent
+    {
+        get => _engine.Settings.AccentColor;
+        set
+        {
+            _engine.Settings.AccentColor = value;
+            OnPropertyChanged();
+            ThemeManager.ApplyAccent(value);
+            _engine.SaveSettings();
+        }
+    }
+
+    public int DiscoveryPort
+    {
+        get => _engine.Settings.DiscoveryPort;
+        set { _engine.Settings.DiscoveryPort = value; OnPropertyChanged(); _engine.SaveSettings(); }
+    }
+
+    public int TcpListenPort
+    {
+        get => _engine.Settings.TcpListenPort;
+        set { _engine.Settings.TcpListenPort = value; OnPropertyChanged(); _engine.SaveSettings(); }
+    }
+
+    public int UdpTransportPort
+    {
+        get => _engine.Settings.UdpTransportPort;
+        set { _engine.Settings.UdpTransportPort = value; OnPropertyChanged(); _engine.SaveSettings(); }
+    }
+
+    public TransportPreference SelectedTransportPreference
+    {
+        get => _engine.Settings.TransportPreference;
+        set
+        {
+            if (_engine.Settings.TransportPreference == value) return;
+            _engine.Settings.TransportPreference = value;
+            OnPropertyChanged();
+            _ = _engine.ApplyTransportPreferenceChangeAsync();
+            StatusBanner = value switch
+            {
+                TransportPreference.ForceUdp => LocalizationService.Instance["Status.TransportSwitchedForceUdp"],
+                TransportPreference.TcpOnly => LocalizationService.Instance["Status.TransportSwitchedTcpOnly"],
+                _ => LocalizationService.Instance["Status.TransportSwitchedAuto"]
+            };
+        }
+    }
+
+    public bool MinimizeToTrayOnClose
+    {
+        get => _engine.Settings.MinimizeToTrayOnClose;
+        set { _engine.Settings.MinimizeToTrayOnClose = value; OnPropertyChanged(); _engine.SaveSettings(); }
+    }
+
+    public bool ShowDesktopNotifications
+    {
+        get => _engine.Settings.ShowDesktopNotifications;
+        set { _engine.Settings.ShowDesktopNotifications = value; OnPropertyChanged(); _engine.SaveSettings(); }
+    }
+
+    public bool PlayNotificationSound
+    {
+        get => _engine.Settings.PlayNotificationSound;
+        set { _engine.Settings.PlayNotificationSound = value; OnPropertyChanged(); _engine.SaveSettings(); }
+    }
+
+    public bool SaveChatHistory
+    {
+        get => _engine.Settings.SaveChatHistory;
+        set { _engine.Settings.SaveChatHistory = value; OnPropertyChanged(); _engine.SaveSettings(); }
+    }
+
+    public string UdpDiscoveryStatus => _engine.IsUdpDiscoveryListening
+        ? LocalizationService.Instance.Format("Diagnostics.ListeningPort", _engine.Settings.DiscoveryPort)
+        : LocalizationService.Instance.Format("Diagnostics.DiscoveryRestricted", _engine.DiscoveryError ?? LocalizationService.Instance["Diagnostics.DiscoveryOutboundOnly"]);
+
+    public string TcpListenerStatus => _engine.IsTcpListening
+        ? LocalizationService.Instance.Format("Diagnostics.ListeningPort", _engine.BoundTcpPort)
+        : LocalizationService.Instance.Format("Diagnostics.TcpBlocked", _engine.TcpListenError ?? LocalizationService.Instance["Diagnostics.TcpBindFailed"]);
+
+    public string RudpStatus => LocalizationService.Instance.Format("Diagnostics.RudpBound", _engine.BoundUdpTransportPort);
+    public string DatabasePath => _engine.DatabasePath;
+
+    // Shared & App-level Commands
+    public ICommand SwitchTabCommand { get; }
+    public ICommand SwitchRoomTabCommand { get; }
+    public ICommand CloseRoomTabCommand { get; }
+    public ICommand PopOutPeerCommand { get; }
+    public ICommand ConnectPeerItemCommand { get; }
+    public ICommand DisconnectPeerItemCommand { get; }
+    public ICommand QuickToggleThemeCommand { get; }
+    public ICommand RescanCommand { get; }
+    public ICommand ToggleManualAddCommand { get; }
+    public ICommand ResetChatFontSizeCommand { get; }
+    public ICommand AddManualPeerCommand { get; }
+    public ICommand OpenSaveFolderCommand { get; }
+    public ICommand BrowseSaveFolderCommand { get; }
+    public ICommand CopyMessageTextCommand { get; }
+    public ICommand CopyImageCommand { get; }
+    public ICommand CopyFileToClipboardCommand { get; }
+    public ICommand CopyFilePathCommand { get; }
+    public ICommand OpenImagePreviewCommand { get; }
+    public ICommand OpenFileCommand { get; }
+    public ICommand OpenContainingFolderCommand { get; }
+    public ICommand CancelTransferCommand { get; }
+    public ICommand RetryTransferCommand { get; }
+    public ICommand ApproveTransferCommand { get; }
+    public ICommand RejectTransferCommand { get; }
+    public ICommand ApplyAccentCommand { get; }
+    public ICommand RestartNetworkCommand { get; }
+    public ICommand RefreshDiagnosticsCommand { get; }
+    public ICommand AddBroadcastFilesCommand { get; }
+    public ICommand ClearBroadcastFilesCommand { get; }
+    public ICommand SendBroadcastCommand { get; }
+
+    public MainViewModel(LanMessengerEngine engine, TrayAndToastService tray)
+    {
+        _engine = engine;
+        _tray = tray;
+        _dispatcher = WpfApp.Current.Dispatcher;
+        LocalizationService.Instance.LanguageChanged += OnLanguageChanged;
+
+        SwitchTabCommand = new RelayCommand(p =>
+        {
+            if (p is NavTab tab) CurrentTab = tab;
+            else if (p is string s && Enum.TryParse<NavTab>(s, out var parsed)) CurrentTab = parsed;
+        });
+
+        SwitchRoomTabCommand = new RelayCommand(p =>
+        {
+            if (p is ChatRoomViewModel room)
+            {
+                ActiveRoom = room;
+                if (!room.Peer.IsConnected && room.Peer.IsOnline && !room.Peer.IsManuallyDisconnected)
+                    _ = room.ConnectAsync();
+            }
+        });
+
+        CloseRoomTabCommand = new RelayCommand(p =>
+        {
+            if (p is ChatRoomViewModel room)
+                CloseRoomTab(room);
+        });
+
+        PopOutPeerCommand = new RelayCommand(p =>
+        {
+            var peer = p as PeerViewModel ?? SelectedPeer;
+            if (peer is not null)
+            {
+                var room = GetOrCreateRoom(peer);
+                PopOutRoom(room);
+            }
+        });
+
+        ConnectPeerItemCommand = new AsyncRelayCommand(async p =>
+        {
+            if (p is PeerViewModel peer)
+            {
+                try
+                {
+                    await _engine.ConnectPeerAsync(peer.DeviceId);
+                }
+                catch (Exception ex)
+                {
+                    StatusBanner = LocalizationService.Instance.Format("Status.ConnectFailed", peer.EffectiveName, LocalizationService.Instance.TranslateCoreMessage(ex.Message));
+                }
+            }
+        });
+
+        DisconnectPeerItemCommand = new RelayCommand(p =>
+        {
+            if (p is PeerViewModel peer)
+                _engine.DisconnectPeer(peer.DeviceId);
+        });
+
+        QuickToggleThemeCommand = new RelayCommand(() =>
+        {
+            int idx = Array.IndexOf(AvailableThemes, SelectedTheme);
+            SelectedTheme = AvailableThemes[(idx + 1) % AvailableThemes.Length];
+        });
+
+        RescanCommand = new AsyncRelayCommand(async () =>
+        {
+            StatusBanner = LocalizationService.Instance["Status.ScanningPeers"];
+            await _engine.RescanAsync();
+            await Task.Delay(500);
+            StatusBanner = LocalizationService.Instance.Format("Status.ScanCompleted", Peers.Count(p => p.IsOnline));
+        });
+
+        ToggleManualAddCommand = new RelayCommand(() => ShowManualAddBox = !ShowManualAddBox);
+        ResetChatFontSizeCommand = new RelayCommand(() => ChatFontSize = 13.5);
+
+        AddManualPeerCommand = new RelayCommand(() =>
+        {
+            string raw = ManualIpInput.Trim();
+            if (string.IsNullOrWhiteSpace(raw)) return;
+            var parts = raw.Split(':');
+            string ip = parts[0].Trim();
+            int tcp = parts.Length > 1 && int.TryParse(parts[1], out int p) ? p : 45679;
+            var peer = _engine.AddManualPeer(ip, tcp, _engine.Settings.UdpTransportPort);
+            ManualIpInput = string.Empty;
+            ShowManualAddBox = false;
+            var vm = Peers.FirstOrDefault(x => x.DeviceId == peer.DeviceId);
+            if (vm is not null) SelectedPeer = vm;
+            _ = _engine.ConnectPeerAsync(peer.DeviceId);
+        });
+
+        OpenSaveFolderCommand = new RelayCommand(() => OpenFolderInExplorer(DefaultSaveDirectory));
+        BrowseSaveFolderCommand = new RelayCommand(BrowseSaveFolder);
+
+        CopyMessageTextCommand = new RelayCommand(p =>
+        {
+            if (p is ChatMessageViewModel msg && !string.IsNullOrEmpty(msg.Text))
+            {
+                WpfClipboard.SetText(msg.Text);
+                StatusBanner = LocalizationService.Instance["Status.CopiedText"];
+            }
+        });
+
+        CopyImageCommand = new RelayCommand(p =>
+        {
+            if (p is ChatMessageViewModel msg && !string.IsNullOrWhiteSpace(msg.LocalFilePath) && File.Exists(msg.LocalFilePath))
+            {
+                try
+                {
+                    var bmp = new BitmapImage(new Uri(msg.LocalFilePath, UriKind.Absolute));
+                    WpfClipboard.SetImage(bmp);
+                    StatusBanner = LocalizationService.Instance["Status.CopiedImage"];
+                }
+                catch { }
+            }
+        });
+
+        OpenFileCommand = new RelayCommand(p =>
+        {
+            string? path = ExtractPath(p);
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+                Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            else if (!string.IsNullOrWhiteSpace(path) && Directory.Exists(path))
+                Process.Start("explorer.exe", path);
+            else
+                StatusBanner = LocalizationService.Instance["Status.FileNotFound"];
+        });
+
+        OpenContainingFolderCommand = new RelayCommand(p =>
+        {
+            string? path = ExtractPath(p);
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+                Process.Start("explorer.exe", $"/select,\"{path}\"");
+            else if (!string.IsNullOrWhiteSpace(path) && Directory.Exists(Path.GetDirectoryName(path) ?? ""))
+                OpenFolderInExplorer(Path.GetDirectoryName(path)!);
+            else
+                OpenFolderInExplorer(DefaultSaveDirectory);
+        });
+
+        CopyFileToClipboardCommand = new RelayCommand(p =>
+        {
+            string? path = ExtractPath(p);
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+            {
+                WpfClipboard.SetFileDropList(new StringCollection { path });
+                StatusBanner = LocalizationService.Instance["Status.CopiedFile"];
+            }
+            else
+            {
+                StatusBanner = LocalizationService.Instance["Status.FileNotFoundCannotCopy"];
+            }
+        });
+
+        CopyFilePathCommand = new RelayCommand(p =>
+        {
+            string? path = ExtractPath(p);
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                WpfClipboard.SetText(path);
+                StatusBanner = LocalizationService.Instance["Status.CopiedPath"];
+            }
+        });
+
+        OpenImagePreviewCommand = new RelayCommand(p =>
+        {
+            string? path = ExtractPath(p);
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+            {
+                var win = new ImagePreviewWindow(path) { Owner = WpfApp.Current.MainWindow };
+                win.Show();
+            }
+        });
+
+        CancelTransferCommand = new AsyncRelayCommand(async p =>
+        {
+            string? id = p switch
+            {
+                ChatMessageViewModel m => m.TransferId,
+                TransferViewModel t => t.TransferId,
+                _ => null
+            };
+            if (!string.IsNullOrWhiteSpace(id))
+                await _engine.CancelTransferAsync(id);
+        });
+
+        RetryTransferCommand = new AsyncRelayCommand(async p =>
+        {
+            string? peerId = p switch
+            {
+                ChatMessageViewModel m => m.Model.PeerDeviceId,
+                TransferViewModel t => t.Model.PeerDeviceId,
+                _ => null
+            };
+            string? path = ExtractPath(p);
+            if (string.IsNullOrWhiteSpace(peerId) || string.IsNullOrWhiteSpace(path))
+                return;
+
+            if (!File.Exists(path) && !Directory.Exists(path))
+            {
+                StatusBanner = LocalizationService.Instance["Status.OriginalFileNotFound"];
+                return;
+            }
+
+            try
+            {
+                StatusBanner = LocalizationService.Instance.Format("Status.Resending", Path.GetFileName(path));
+                await _engine.SendFilesOrFoldersAsync(peerId, [path]);
+                StatusBanner = string.Empty;
+            }
+            catch (Exception ex)
+            {
+                StatusBanner = LocalizationService.Instance.Format("Status.ResendFailed", LocalizationService.Instance.TranslateCoreMessage(ex.Message));
+            }
+        });
+
+        ApproveTransferCommand = new AsyncRelayCommand(async p =>
+        {
+            if (p is ChatMessageViewModel m && m.TransferId is not null)
+                await _engine.ApproveIncomingTransferAsync(m.TransferId, true);
+        });
+
+        RejectTransferCommand = new AsyncRelayCommand(async p =>
+        {
+            if (p is ChatMessageViewModel m && m.TransferId is not null)
+                await _engine.ApproveIncomingTransferAsync(m.TransferId, false);
+        });
+
+        ApplyAccentCommand = new RelayCommand(p =>
+        {
+            if (p is string hex) SelectedAccent = hex;
+        });
+
+        RestartNetworkCommand = new RelayCommand(() =>
+        {
+            _engine.Stop();
+            _engine.Start();
+            RefreshDiagnostics();
+            StatusBanner = LocalizationService.Instance["Status.NetworkRestarted"];
+        });
+
+        RefreshDiagnosticsCommand = new RelayCommand(RefreshDiagnostics);
+
+        AddBroadcastFilesCommand = new RelayCommand(() =>
+        {
+            var dlg = new Microsoft.Win32.OpenFileDialog { Multiselect = true, Title = LocalizationService.Instance["Dialog.BroadcastFilesTitle"] };
+            if (dlg.ShowDialog() == true)
+            {
+                foreach (string f in dlg.FileNames)
+                    if (!BroadcastQueuedPaths.Contains(f)) BroadcastQueuedPaths.Add(f);
+            }
+        });
+
+        ClearBroadcastFilesCommand = new RelayCommand(() => BroadcastQueuedPaths.Clear());
+        SendBroadcastCommand = new AsyncRelayCommand(SendBroadcastAsync);
+
+        // Engine event subscriptions
+        _engine.PeerUpdated += peer => _dispatcher.BeginInvoke(() => UpsertPeer(peer));
+        _engine.PeerMerged += (oldId, newId) => _dispatcher.BeginInvoke(() => OnPeerMerged(oldId, newId));
+        _engine.MessageReceived += msg => _dispatcher.BeginInvoke(() => OnEngineMessageReceived(msg));
+        _engine.MessageDelivered += (peerId, msgId) => _dispatcher.BeginInvoke(() => OnEngineMessageDelivered(peerId, msgId));
+        _engine.TransferAdded += item =>
+        {
+            var snap = CloneTransferSnapshot(item);
+            _dispatcher.BeginInvoke(() => UpsertTransfer(snap));
+        };
+        _engine.TransferUpdated += item =>
+        {
+            var snap = CloneTransferSnapshot(item);
+            _dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () => UpsertTransfer(snap));
+        };
+        _engine.DiagnosticLogged += evt => _dispatcher.BeginInvoke(() =>
+        {
+            DiagnosticLogs.Insert(0, evt);
+            while (DiagnosticLogs.Count > 200)
+                DiagnosticLogs.RemoveAt(DiagnosticLogs.Count - 1);
+        });
+
+        foreach (var peer in _engine.GetPeers())
+        {
+            var vm = UpsertPeer(peer);
+            var last = _engine.GetChatHistory(peer.DeviceId).LastOrDefault();
+            vm.UpdateLastMessage(last);
+        }
+
+        foreach (var transfer in _engine.GetRecentTransfers())
+            Transfers.Add(new TransferViewModel(transfer));
+        foreach (var evt in _engine.GetDiagnostics().Reverse())
+            DiagnosticLogs.Add(evt);
+
+        RefreshDiagnostics();
+    }
+
+    public AppSettings Settings => _engine.Settings;
+
+    public void AdjustChatFontSize(double delta) => ChatFontSize += delta;
+
+    public ChatRoomViewModel GetOrCreateRoom(PeerViewModel peer)
+    {
+        if (_rooms.TryGetValue(peer.DeviceId, out var existing))
+            return existing;
+
+        var room = new ChatRoomViewModel(peer, _engine, this);
+        _rooms[peer.DeviceId] = room;
+        return room;
+    }
+
+    public void ActivateRoomForPeer(PeerViewModel peer)
+    {
+        var room = GetOrCreateRoom(peer);
+        if (!OpenRooms.Contains(room))
+            OpenRooms.Add(room);
+
+        ActiveRoom = room;
+        if (!peer.IsConnected && peer.IsOnline && !peer.IsManuallyDisconnected)
+            _ = room.ConnectAsync();
+    }
+
+    public void CloseRoomTab(ChatRoomViewModel room)
+    {
+        int idx = OpenRooms.IndexOf(room);
+        if (idx < 0) return;
+        OpenRooms.RemoveAt(idx);
+
+        if (ReferenceEquals(ActiveRoom, room))
+        {
+            ActiveRoom = OpenRooms.Count > 0
+                ? OpenRooms[Math.Min(idx, OpenRooms.Count - 1)]
+                : null;
+            if (ActiveRoom is null)
+            {
+                _selectedPeer = null;
+                OnPropertyChanged(nameof(SelectedPeer));
+            }
+        }
+    }
+
+    public void PopOutRoom(ChatRoomViewModel room)
+    {
+        if (_poppedWindows.TryGetValue(room.PeerDeviceId, out var existingWin))
+        {
+            if (existingWin.WindowState == WindowState.Minimized)
+                existingWin.WindowState = WindowState.Normal;
+            existingWin.Activate();
+            existingWin.Focus();
+            return;
+        }
+
+        var win = new ChatRoomWindow(room);
+        _poppedWindows[room.PeerDeviceId] = win;
+        win.Closed += (_, _) => _poppedWindows.Remove(room.PeerDeviceId);
+        win.Activated += (_, _) => _engine.MarkPeerRead(room.PeerDeviceId);
+        win.Show();
+
+        if (!room.Peer.IsConnected && room.Peer.IsOnline && !room.Peer.IsManuallyDisconnected)
+            _ = room.ConnectAsync();
+    }
+
+    public void CloseAllPoppedWindows()
+    {
+        foreach (var win in _poppedWindows.Values.ToList())
+            win.Close();
+        _poppedWindows.Clear();
+    }
+
+    public void SelectPeerById(string peerDeviceId)
+    {
+        CurrentTab = NavTab.Chat;
+        var found = Peers.FirstOrDefault(p => p.DeviceId == peerDeviceId);
+        if (found is null)
+        {
+            var model = _engine.GetPeers().FirstOrDefault(p => p.DeviceId == peerDeviceId);
+            if (model is not null)
+                found = UpsertPeer(model);
+        }
+
+        if (found is not null)
+        {
+            SelectedPeer = found;
+            ActivateRoomForPeer(found);
+        }
+    }
+
+    private static string? ExtractPath(object? p) => p switch
+    {
+        ChatMessageViewModel m => m.LocalFilePath,
+        TransferViewModel t => t.LocalPath,
+        string s => s,
+        _ => null
+    };
+
+    private async Task SendBroadcastAsync()
+    {
+        var targets = Peers.Where(p => p.IsSelectedForBroadcast).ToList();
+        if (targets.Count == 0)
+        {
+            StatusBanner = LocalizationService.Instance["Status.BroadcastSelectPeer"];
+            return;
+        }
+
+        string text = BroadcastText.Trim();
+        var files = BroadcastQueuedPaths.ToList();
+        if (string.IsNullOrEmpty(text) && files.Count == 0)
+        {
+            StatusBanner = LocalizationService.Instance["Status.BroadcastEmptyContent"];
+            return;
+        }
+
+        StatusBanner = LocalizationService.Instance.Format("Status.Broadcasting", targets.Count);
+        int success = 0;
+        foreach (var peer in targets)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(text))
+                    await _engine.SendTextAsync(peer.DeviceId, text);
+                if (files.Count > 0)
+                    await _engine.SendFilesOrFoldersAsync(peer.DeviceId, files);
+                success++;
+            }
+            catch { }
+        }
+
+        BroadcastText = string.Empty;
+        BroadcastQueuedPaths.Clear();
+        StatusBanner = LocalizationService.Instance.Format("Status.BroadcastDone", success, targets.Count);
+    }
+
+    private void BrowseSaveFolder()
+    {
+        var dlg = new Microsoft.Win32.OpenFolderDialog
+        {
+            Title = LocalizationService.Instance["Dialog.SelectSaveFolderTitle"],
+            InitialDirectory = Directory.Exists(DefaultSaveDirectory) ? DefaultSaveDirectory : null
+        };
+        if (dlg.ShowDialog() == true)
+            DefaultSaveDirectory = dlg.FolderName;
+    }
+
+    private static void OpenFolderInExplorer(string dir)
+    {
+        try
+        {
+            Directory.CreateDirectory(dir);
+            Process.Start("explorer.exe", dir);
+        }
+        catch { }
+    }
+
+    private void SaveAndBroadcast()
+    {
+        _engine.SaveSettings();
+        _ = _engine.RescanAsync();
+    }
+
+    private PeerViewModel UpsertPeer(PeerInfo peer)
+    {
+        var existing = Peers.FirstOrDefault(p => p.DeviceId == peer.DeviceId);
+        if (existing is null)
+        {
+            existing = new PeerViewModel(peer);
+            Peers.Add(existing);
+        }
+        else
+        {
+            existing.UpdateFrom(peer);
+        }
+
+        RefreshFilteredPeers();
+        return existing;
+    }
+
+    private void OnPeerMerged(string oldManualId, string realDeviceId)
+    {
+        var oldPeer = Peers.FirstOrDefault(p => p.DeviceId == oldManualId);
+        if (oldPeer is not null)
+            Peers.Remove(oldPeer);
+
+        if (_rooms.Remove(oldManualId, out var oldRoom))
+        {
+            OpenRooms.Remove(oldRoom);
+            oldRoom.Dispose();
+        }
+
+        RefreshFilteredPeers();
+
+        var realPeer = Peers.FirstOrDefault(p => p.DeviceId == realDeviceId);
+        if (realPeer is not null && (SelectedPeer?.DeviceId == oldManualId || ActiveRoom?.PeerDeviceId == oldManualId))
+            SelectedPeer = realPeer;
+    }
+
+    private void RefreshFilteredPeers()
+    {
+        var previousSelected = _selectedPeer;
+        string q = PeerFilterText.Trim();
+        var sorted = Peers
+            .Where(p => string.IsNullOrEmpty(q)
+                || p.EffectiveName.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || p.IpAddress.Contains(q, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(p => p.IsPinned)
+            .ThenByDescending(p => p.IsOnline)
+            .ThenByDescending(p => p.UnreadCount)
+            .ThenBy(p => p.EffectiveName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        // Update FilteredPeers in-place to avoid ListBox.SelectedItem resetting to null every 3.5s
+        for (int i = FilteredPeers.Count - 1; i >= 0; i--)
+        {
+            if (!sorted.Contains(FilteredPeers[i]))
+                FilteredPeers.RemoveAt(i);
+        }
+
+        for (int targetIdx = 0; targetIdx < sorted.Count; targetIdx++)
+        {
+            var item = sorted[targetIdx];
+            int currentIdx = FilteredPeers.IndexOf(item);
+            if (currentIdx < 0)
+                FilteredPeers.Insert(targetIdx, item);
+            else if (currentIdx != targetIdx)
+                FilteredPeers.Move(currentIdx, targetIdx);
+        }
+
+        if (previousSelected is not null && FilteredPeers.Contains(previousSelected) && !ReferenceEquals(_selectedPeer, previousSelected))
+        {
+            _selectedPeer = previousSelected;
+            OnPropertyChanged(nameof(SelectedPeer));
+        }
+    }
+
+    private void OnEngineMessageReceived(ChatMessage msg)
+    {
+        var peerVm = Peers.FirstOrDefault(p => p.DeviceId == msg.PeerDeviceId);
+        if (peerVm is null)
+        {
+            var model = _engine.GetPeers().FirstOrDefault(p => p.DeviceId == msg.PeerDeviceId);
+            if (model is not null)
+                peerVm = UpsertPeer(model);
+        }
+
+        if (peerVm is not null)
+        {
+            peerVm.UpdateLastMessage(msg);
+            bool existed = _rooms.ContainsKey(msg.PeerDeviceId);
+            var room = GetOrCreateRoom(peerVm);
+
+            if (!msg.IsOutgoing && !OpenRooms.Contains(room))
+                OpenRooms.Add(room);
+
+            if (existed)
+                room.AppendIncomingOrSentMessage(msg);
+
+            if (!msg.IsOutgoing && ActiveRoom is null)
+                ActiveRoom = room;
+        }
+
+        bool isFocusedInPopout = _poppedWindows.TryGetValue(msg.PeerDeviceId, out var popWin) && popWin.IsActive;
+        bool isFocusedInMain = WpfApp.Current.MainWindow is { IsVisible: true, IsActive: true }
+                               && ActiveRoom?.PeerDeviceId == msg.PeerDeviceId;
+
+        if (isFocusedInPopout || isFocusedInMain)
+        {
+            _engine.MarkPeerRead(msg.PeerDeviceId);
+            return;
+        }
+
+        if (!msg.IsOutgoing && ShowDesktopNotifications)
+        {
+            string senderName = peerVm?.EffectiveName ?? LocalizationService.Instance["Peer.DefaultName"];
+            string initials = peerVm?.Initials ?? "AL";
+            string preview = msg.Kind == ChatMessageKind.Text ? msg.Text : LocalizationService.Instance.Format("Notification.FileSentPreview", msg.FileName);
+            _tray.ShowNotification(senderName, preview, initials, msg.PeerDeviceId, PlayNotificationSound);
+        }
+    }
+
+    private void OnEngineMessageDelivered(string peerId, string msgId)
+    {
+        if (_rooms.TryGetValue(peerId, out var room))
+            room.RefreshMessageDelivery(msgId);
+    }
+
+    private static FileTransferItem CloneTransferSnapshot(FileTransferItem item) => new()
+    {
+        TransferId = item.TransferId,
+        BatchId = item.BatchId,
+        PeerDeviceId = item.PeerDeviceId,
+        PeerName = item.PeerName,
+        IsOutgoing = item.IsOutgoing,
+        FileName = item.FileName,
+        RelativePath = item.RelativePath,
+        RootFolderName = item.RootFolderName,
+        TotalBytes = item.TotalBytes,
+        TransferredBytes = item.TransferredBytes,
+        BytesPerSecond = item.BytesPerSecond,
+        EtaSeconds = item.EtaSeconds,
+        Sha256 = item.Sha256,
+        LocalPath = item.LocalPath,
+        State = item.State,
+        ErrorMessage = item.ErrorMessage,
+        CreatedUtc = item.CreatedUtc,
+        CompletedUtc = item.CompletedUtc,
+        IsImage = item.IsImage
+    };
+
+    private void UpsertTransfer(FileTransferItem item)
+    {
+        var existing = Transfers.FirstOrDefault(t => t.TransferId == item.TransferId);
+        if (existing is null)
+            Transfers.Insert(0, new TransferViewModel(item));
+        else
+            existing.UpdateFrom(item);
+
+        if (_rooms.TryGetValue(item.PeerDeviceId, out var room))
+            room.RefreshTransferMessage(item);
+    }
+
+    private void RefreshDiagnostics()
+    {
+        LocalInterfaces.Clear();
+        foreach (var nic in NetworkInterfacesHelper.GetActiveIPv4Endpoints())
+            LocalInterfaces.Add(nic);
+
+        OnPropertyChanged(nameof(UdpDiscoveryStatus));
+        OnPropertyChanged(nameof(TcpListenerStatus));
+        OnPropertyChanged(nameof(RudpStatus));
+        OnPropertyChanged(nameof(SelfPrimaryIp));
+    }
+
+    private void OnLanguageChanged()
+    {
+        _dispatcher.BeginInvoke(() =>
+        {
+            OnPropertyChanged(nameof(LanguageOptions));
+            OnPropertyChanged(nameof(SelectedLanguage));
+            OnPropertyChanged(nameof(ThemeOptions));
+            OnPropertyChanged(nameof(SelectedTheme));
+            OnPropertyChanged(nameof(DuplicatePolicyOptions));
+            OnPropertyChanged(nameof(DuplicatePolicy));
+            OnPropertyChanged(nameof(TransportOptions));
+            OnPropertyChanged(nameof(SelectedTransportPreference));
+            OnPropertyChanged(nameof(AccentPresets));
+            OnPropertyChanged(nameof(UdpDiscoveryStatus));
+            OnPropertyChanged(nameof(TcpListenerStatus));
+            OnPropertyChanged(nameof(RudpStatus));
+            OnPropertyChanged(nameof(ChatZoomButtonText));
+
+            foreach (var p in Peers) p.RefreshLocalization();
+            foreach (var t in Transfers) t.RefreshLocalization();
+            foreach (var r in _rooms.Values) r.RefreshLocalization();
+        });
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        LocalizationService.Instance.LanguageChanged -= OnLanguageChanged;
+        foreach (var room in _rooms.Values)
+            room.Dispose();
+        _rooms.Clear();
+    }
+}

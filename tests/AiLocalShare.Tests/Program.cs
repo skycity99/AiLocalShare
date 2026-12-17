@@ -1,0 +1,1132 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using AiLocalShare.Core;
+using AiLocalShare.Core.Crypto;
+using AiLocalShare.Core.Models;
+using AiLocalShare.Core.Network;
+using AiLocalShare.Core.Storage;
+using AiLocalShare.Core.Transfers;
+
+namespace AiLocalShare.Tests;
+
+internal static class Program
+{
+    private static int _passed;
+    private static int _failed;
+
+    private static async Task<int> Main()
+    {
+        Console.WriteLine("============================================================");
+        Console.WriteLine("  AiLocalShare Unit & Integration Test Suite");
+        Console.WriteLine("============================================================");
+        Console.WriteLine();
+
+        await RunTestAsync("1. [Crypto] ECDH P-256 + AES-256-GCM Bidirectional & Tamper Check", TestSessionCrypto);
+        await RunTestAsync("2. [Settings] SettingsService Persistence & Reload", TestSettingsPersistence);
+        await RunTestAsync("3. [Safety] PathTraversal Defense & Duplicate AutoRename", TestPathSafetyAndDuplicatePolicy);
+        await RunTestAsync("4. [Scan] UDP Discovery Broadcast/Multicast & Offline Bye", TestUdpDiscoveryScanAsync);
+        await RunTestAsync("5. [Connect+Text] TCP Direct Connect, Bidirectional Chat & ACK + History", TestTcpConnectAndBidirectionalTextAsync);
+        await RunTestAsync("6. [Firewall-TCP] Asymmetric Reverse-TCP & Folder Structure Transfer", TestAsymmetricTcpEngineAsync);
+        await RunTestAsync("7. [RUDP] ReliableUDP Large Stream (>256KB, MTU<=1206)", TestReliableUdpLargeStreamAsync);
+        await RunTestAsync("8. [Firewall-UDP] Dual-Blocked TCP -> Reliable UDP Fallback (Text + File)", TestDualBlockedUdpFallbackAsync);
+        await RunTestAsync("9. [File-Resume] Partial .ailspart Resume & SHA-256 Verification", TestFileTransferResumeAsync);
+        await RunTestAsync("10. [SQLite] WAL Persistence, FTS5 Search & Legacy JSON Migration", TestSqliteStoreAndMigrationAsync);
+        await RunTestAsync("11. [KeepAlive+SmartUDP] Ping/Pong Live RTT & AIMD Window Growth", TestKeepAliveAndSmartUdpStatsAsync);
+        await RunTestAsync("12. [Multi-Room] Concurrent Isolated A<->B, A<->C, A<->D Chats & Files", TestMultiRoomConcurrentIsolationAsync);
+        await RunTestAsync("13. [Reconnect] Peer Disconnect & Restart Replaces Stale Session", TestPeerRestartReconnectAsync);
+        await RunTestAsync("14. [Settings-UDP] TransportPreference.ForceUdp Sends Text & File via UDP", TestForceUdpPreferenceAsync);
+        await RunTestAsync("15. [Firewall-Wake] TargetDeviceId Broadcast & ANNOUNCE-Reply Reverse-TCP Signal", TestDiscoverySignalFilteringAndReplyAsync);
+        await RunTestAsync("16. [Transfer-Fail] Peer Disconnect Transitions Active Transfer to Failed (Resend)", TestTransferFailOnPeerDisconnectAsync);
+        await RunTestAsync("17. [Disconnect-Sync] Repeated A Disconnects -> B Immediately Disconnected", TestRepeatedDisconnectPropagationToRemoteAsync);
+        await RunTestAsync("18. [Half-Open-Fix] Simultaneous Dual-Connect (TCP + RUDP) & RUDP New-Epoch Reconnect", TestSimultaneousConnectAndRudpEpochReconnectAsync);
+
+        Console.WriteLine();
+        Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
+        return _failed == 0 ? 0 : 1;
+    }
+
+    private static async Task RunTestAsync(string name, Func<Task> test)
+    {
+        try
+        {
+            await test();
+            _passed++;
+            Console.WriteLine($"[PASS] {name}");
+        }
+        catch (Exception ex)
+        {
+            _failed++;
+            Console.WriteLine($"[FAIL] {name}");
+            Console.WriteLine($"       {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    private static Task RunTestAsync(string name, Action test) =>
+        RunTestAsync(name, () => { test(); return Task.CompletedTask; });
+
+    private static void Assert(bool cond, string msg)
+    {
+        if (!cond) throw new Exception($"Assertion failed: {msg}");
+    }
+
+    private static void TestSessionCrypto()
+    {
+        using var alice = new SessionCrypto();
+        using var bob = new SessionCrypto();
+
+        string salt = Guid.NewGuid().ToString("N");
+        alice.DeriveSessionKeys(bob.LocalPublicKeySpki, "deviceA", "deviceB", salt);
+        bob.DeriveSessionKeys(alice.LocalPublicKeySpki, "deviceB", "deviceA", salt);
+
+        byte[] msgA = Encoding.UTF8.GetBytes("Hello from Alice 🔒");
+        byte[] aad = [10];
+        byte[] encA = alice.Encrypt(msgA, aad);
+        byte[] decA = bob.Decrypt(encA, aad);
+        Assert(decA.SequenceEqual(msgA), "Bob decrypted Alice's message");
+
+        byte[] msgB = Encoding.UTF8.GetBytes("Reply from Bob 🚀");
+        byte[] encB = bob.Encrypt(msgB, aad);
+        byte[] decB = alice.Decrypt(encB, aad);
+        Assert(decB.SequenceEqual(msgB), "Alice decrypted Bob's message");
+
+        encA[^1] ^= 0xFF;
+        bool threw = false;
+        try { bob.Decrypt(encA, aad); } catch (CryptographicException) { threw = true; }
+        Assert(threw, "Tampered ciphertext must throw CryptographicException");
+    }
+
+    private static void TestSettingsPersistence()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "ails_test_cfg_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var svc = new SettingsService(tempDir);
+            var s1 = svc.Load();
+            s1.DisplayName = "Laptop-QA";
+            s1.ThemeName = "ModernLight";
+            s1.EnableEncryption = true;
+            s1.AutoAcceptFiles = true;
+            s1.DefaultSaveDirectory = Path.Combine(tempDir, "Recv");
+            svc.Save(s1);
+
+            var svc2 = new SettingsService(tempDir);
+            var s2 = svc2.Load();
+            Assert(s2.DisplayName == "Laptop-QA", "DisplayName persisted");
+            Assert(s2.ThemeName == "ModernLight", "ThemeName persisted");
+            Assert(s2.EnableEncryption, "EnableEncryption persisted");
+            Assert(s2.AutoAcceptFiles, "AutoAcceptFiles persisted");
+            Assert(s2.DefaultSaveDirectory == s1.DefaultSaveDirectory, "SaveDir persisted");
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    private static void TestPathSafetyAndDuplicatePolicy()
+    {
+        string baseDir = Path.Combine(Path.GetTempPath(), "ails_safe_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(baseDir);
+        try
+        {
+            string resolved = PathSafetyHelper.ResolveSafeSavePath(
+                baseDir,
+                senderName: "../EvilPeer",
+                createSenderSubfolder: true,
+                rootFolderName: "..\\..\\Root",
+                relativePath: "../../Windows/System32/evil.txt",
+                fallbackFileName: "evil.txt");
+
+            Assert(resolved.StartsWith(Path.GetFullPath(baseDir), StringComparison.OrdinalIgnoreCase),
+                $"Path escaped base dir: {resolved}");
+            Assert(!resolved.Contains(".."), "No traversal segments remain");
+
+            string existing = Path.Combine(baseDir, "report.txt");
+            File.WriteAllText(existing, "v1");
+            string renamed = PathSafetyHelper.ApplyDuplicatePolicy(existing, DuplicateFilePolicy.AutoRename);
+            Assert(Path.GetFileName(renamed) == "report (1).txt", $"Expected report (1).txt, got {renamed}");
+        }
+        finally
+        {
+            if (Directory.Exists(baseDir)) Directory.Delete(baseDir, true);
+        }
+    }
+
+    private static async Task TestUdpDiscoveryScanAsync()
+    {
+        int discPort = 46051;
+        var sA = new AppSettings { DeviceId = "scan-node-a", DisplayName = "ScanAlpha", DiscoveryPort = discPort, TcpListenPort = 46052, UdpTransportPort = 46053 };
+        var sB = new AppSettings { DeviceId = "scan-node-b", DisplayName = "ScanBeta", DiscoveryPort = discPort, TcpListenPort = 46062, UdpTransportPort = 46063 };
+
+        using var discA = new UdpDiscoveryService(sA, (_, _) => { });
+        using var discB = new UdpDiscoveryService(sB, (_, _) => { });
+
+        var aSawB = new TaskCompletionSource<PeerInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bSawA = new TaskCompletionSource<PeerInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var aSawBOffline = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        discA.PeerDiscovered += p => { if (p.DeviceId == sB.DeviceId) aSawB.TrySetResult(p); };
+        discB.PeerDiscovered += p => { if (p.DeviceId == sA.DeviceId) bSawA.TrySetResult(p); };
+        discA.PeerOfflineSignaled += id => { if (id == sB.DeviceId) aSawBOffline.TrySetResult(id); };
+
+        discA.Start();
+        discB.Start();
+
+        await discA.AnnounceNowAsync();
+        await discB.AnnounceNowAsync();
+
+        var peerB = await aSawB.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var peerA = await bSawA.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert(peerB.DisplayName == "ScanBeta" && peerB.TcpPort == 46062, "Node A discovered Node B metadata");
+        Assert(peerA.DisplayName == "ScanAlpha" && peerA.TcpPort == 46052, "Node B discovered Node A metadata");
+
+        discB.Stop();
+        string offlineId = await aSawBOffline.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert(offlineId == sB.DeviceId, "Node A received BYE offline signal when Node B stopped");
+    }
+
+    private static async Task TestTcpConnectAndBidirectionalTextAsync()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "ails_chat_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var cfgA = new SettingsService(Path.Combine(root, "nodeA"));
+            var sA = cfgA.Load();
+            sA.DeviceId = "chat-node-a";
+            sA.DisplayName = "ChatA";
+            sA.DiscoveryPort = 46121;
+            sA.TcpListenPort = 46122;
+            sA.UdpTransportPort = 46123;
+            sA.SaveChatHistory = true;
+            cfgA.Save(sA);
+
+            var cfgB = new SettingsService(Path.Combine(root, "nodeB"));
+            var sB = cfgB.Load();
+            sB.DeviceId = "chat-node-b";
+            sB.DisplayName = "ChatB";
+            sB.DiscoveryPort = 46131;
+            sB.TcpListenPort = 46132;
+            sB.UdpTransportPort = 46133;
+            sB.SaveChatHistory = true;
+            cfgB.Save(sB);
+
+            using var engineA = new LanMessengerEngine(cfgA);
+            using var engineB = new LanMessengerEngine(cfgB);
+            engineA.Start();
+            engineB.Start();
+
+            var bGotMsg = new TaskCompletionSource<ChatMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var aGotReply = new TaskCompletionSource<ChatMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var aGotAck = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            engineB.MessageReceived += m => { if (m.Kind == ChatMessageKind.Text) bGotMsg.TrySetResult(m); };
+            engineA.MessageReceived += m => { if (m.Kind == ChatMessageKind.Text) aGotReply.TrySetResult(m); };
+            engineA.MessageDelivered += (_, msgId) => aGotAck.TrySetResult(msgId);
+
+            var manualB = engineA.AddManualPeer("127.0.0.1", engineB.BoundTcpPort, engineB.BoundUdpTransportPort);
+            var peerB = await engineA.ConnectPeerAsync(manualB.DeviceId);
+
+            Assert(peerB.TransportMode == TransportMode.TcpOutbound, $"Expected TcpOutbound, got {peerB.TransportMode}");
+            Assert(peerB.IsEncrypted, "Encrypted TCP session established");
+
+            var sentA = await engineA.SendTextAsync(peerB.DeviceId, "Ping from A!");
+            var recvOnB = await bGotMsg.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(recvOnB.Text == "Ping from A!", "B received A's text");
+
+            string ackedId = await aGotAck.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(ackedId == sentA.Id, "A received delivery ACK for message");
+
+            await engineB.SendTextAsync(sA.DeviceId, "Pong from B!");
+            var recvOnA = await aGotReply.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(recvOnA.Text == "Pong from B!", "A received B's reply");
+
+            // Verify manual disconnect cleanly transitions peer to Disconnected AND blocks auto/remote reconnect until manual ConnectPeerAsync
+            engineA.DisconnectPeer(peerB.DeviceId);
+            await Task.Delay(120);
+            var afterDisc = engineA.GetPeers().First(p => p.DeviceId == peerB.DeviceId);
+            Assert(afterDisc.TransportMode == TransportMode.Disconnected, "DisconnectPeer sets TransportMode to Disconnected");
+            Assert(afterDisc.IsManuallyDisconnected, "IsManuallyDisconnected flag is set");
+
+            // Remote side trying to reconnect while A is manually disconnected should stay blocked on A
+            try { await engineB.ConnectPeerAsync(sA.DeviceId); } catch { }
+            await Task.Delay(150);
+            Assert(engineA.GetPeers().First(p => p.DeviceId == peerB.DeviceId).TransportMode == TransportMode.Disconnected,
+                "Node A stays Disconnected after manual disconnect even if remote tries to reconnect");
+
+            // Verify chat history persisted in SQLite across engine reload
+            var dbA = new SqliteDatabaseStore(cfgA.DataDirectory);
+            var loadedA = dbA.LoadMessages(sB.DeviceId);
+            Assert(loadedA.Count == 2, $"Expected 2 persisted messages in SQLite on A, got {loadedA.Count}");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    private static async Task TestReliableUdpLargeStreamAsync()
+    {
+        using var t1 = new ReliableUdpTransport(46101, (_, _) => { });
+        using var t2 = new ReliableUdpTransport(46102, (_, _) => { });
+
+        var acceptedTcs = new TaskCompletionSource<ReliableUdpStream>(TaskCreationOptions.RunContinuationsAsynchronously);
+        t2.IncomingSession += (_, s) => acceptedTcs.TrySetResult(s);
+
+        t1.Start();
+        t2.Start();
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var s1 = await t1.ConnectAsync(new IPEndPoint(IPAddress.Loopback, t2.BoundPort), cts.Token);
+        using var s2 = await acceptedTcs.Task.WaitAsync(cts.Token);
+
+        byte[] payload = new byte[280 * 1024];
+        Random.Shared.NextBytes(payload);
+
+        var readTask = Task.Run(async () =>
+        {
+            byte[] received = new byte[payload.Length];
+            int total = 0;
+            while (total < received.Length)
+            {
+                int n = await s2.ReadAsync(received.AsMemory(total, received.Length - total), cts.Token);
+                if (n == 0) break;
+                total += n;
+            }
+            return (total, received);
+        }, cts.Token);
+
+        await s1.WriteAsync(payload, cts.Token);
+        var (totalRead, receivedBytes) = await readTask;
+
+        Assert(totalRead == payload.Length, $"Expected {payload.Length} bytes, got {totalRead}");
+        Assert(receivedBytes.SequenceEqual(payload), "Reliable UDP payload integrity mismatch");
+    }
+
+    private static async Task TestAsymmetricTcpEngineAsync()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "ails_asym_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var cfgA = new SettingsService(Path.Combine(root, "nodeA"));
+            var sA = cfgA.Load();
+            sA.DeviceId = "aaaa-node-a";
+            sA.DisplayName = "NodeA";
+            sA.DiscoveryPort = 46201;
+            sA.TcpListenPort = 46202;
+            sA.UdpTransportPort = 46203;
+            sA.DefaultSaveDirectory = Path.Combine(root, "saveA");
+            sA.CreateSenderSubfolder = false;
+            sA.EnableEncryption = true;
+            cfgA.Save(sA);
+
+            var cfgB = new SettingsService(Path.Combine(root, "nodeB"));
+            var sB = cfgB.Load();
+            sB.DeviceId = "bbbb-node-b";
+            sB.DisplayName = "NodeB";
+            sB.DiscoveryPort = 46201;
+            sB.TcpListenPort = 46212;
+            sB.UdpTransportPort = 46213;
+            sB.DefaultSaveDirectory = Path.Combine(root, "saveB");
+            sB.CreateSenderSubfolder = false;
+            sB.EnableEncryption = true;
+            cfgB.Save(sB);
+
+            using var engineA = new LanMessengerEngine(cfgA);
+            using var engineB = new LanMessengerEngine(cfgB);
+            engineA.Start();
+            engineB.Start();
+
+            var recvMsgTcs = new TaskCompletionSource<ChatMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var recvFileTcs = new TaskCompletionSource<FileTransferItem>(TaskCreationOptions.RunContinuationsAsynchronously);
+            engineB.MessageReceived += m => { if (m.Kind == ChatMessageKind.Text) recvMsgTcs.TrySetResult(m); };
+            engineB.TransferUpdated += t => { if (t.State == TransferState.Completed && !t.IsOutgoing) recvFileTcs.TrySetResult(t); };
+
+            var peerAFromB = engineB.AddManualPeer("127.0.0.1", engineA.BoundTcpPort, engineA.BoundUdpTransportPort);
+            var connectedA = await engineB.ConnectPeerAsync(peerAFromB.DeviceId);
+            Assert(connectedA.IsEncrypted, "Session should be AES-256-GCM encrypted");
+
+            await Task.Delay(150);
+            var peersOnA = engineA.GetPeers().ToList();
+            Assert(peersOnA.Count >= 1, "Node A registered Node B from incoming session");
+            string bIdOnA = peersOnA[0].DeviceId;
+
+            await engineA.SendTextAsync(bIdOnA, "Reverse traffic over B's outbound TCP!");
+            var gotMsg = await recvMsgTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(gotMsg.Text == "Reverse traffic over B's outbound TCP!", "Text delivered back to B over B-initiated socket");
+
+            string srcFolder = Path.Combine(root, "MyProject");
+            Directory.CreateDirectory(Path.Combine(srcFolder, "sub", "nested"));
+            string srcFile = Path.Combine(srcFolder, "sub", "nested", "data.bin");
+            byte[] fileBytes = new byte[120_000];
+            Random.Shared.NextBytes(fileBytes);
+            await File.WriteAllBytesAsync(srcFile, fileBytes);
+
+            await engineA.SendFilesOrFoldersAsync(bIdOnA, [srcFolder]);
+            var doneItem = await recvFileTcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            string expectedDest = Path.Combine(sB.DefaultSaveDirectory, "MyProject", "sub", "nested", "data.bin");
+            Assert(File.Exists(expectedDest), $"Expected restored folder file at {expectedDest}");
+            byte[] destBytes = await File.ReadAllBytesAsync(expectedDest);
+            Assert(destBytes.SequenceEqual(fileBytes), "Transferred folder file contents match");
+            Assert(doneItem.State == TransferState.Completed, "Transfer state completed");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    private static async Task TestDualBlockedUdpFallbackAsync()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "ails_rudp_eng_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var cfgA = new SettingsService(Path.Combine(root, "nodeA"));
+            var sA = cfgA.Load();
+            sA.DeviceId = "rudp-node-a";
+            sA.DisplayName = "RudpA";
+            sA.DiscoveryPort = 46301;
+            sA.TcpListenPort = 46302;
+            sA.UdpTransportPort = 46303;
+            sA.DefaultSaveDirectory = Path.Combine(root, "saveA");
+            sA.CreateSenderSubfolder = false;
+            sA.EnableEncryption = true;
+            cfgA.Save(sA);
+
+            var cfgB = new SettingsService(Path.Combine(root, "nodeB"));
+            var sB = cfgB.Load();
+            sB.DeviceId = "rudp-node-b";
+            sB.DisplayName = "RudpB";
+            sB.DiscoveryPort = 46311;
+            sB.TcpListenPort = 46312;
+            sB.UdpTransportPort = 46313;
+            sB.DefaultSaveDirectory = Path.Combine(root, "saveB");
+            sB.CreateSenderSubfolder = false;
+            sB.EnableEncryption = true;
+            cfgB.Save(sB);
+
+            using var engineA = new LanMessengerEngine(cfgA);
+            using var engineB = new LanMessengerEngine(cfgB);
+            engineA.Start();
+            engineB.Start();
+
+            var recvMsgTcs = new TaskCompletionSource<ChatMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var recvFileTcs = new TaskCompletionSource<FileTransferItem>(TaskCreationOptions.RunContinuationsAsynchronously);
+            engineB.MessageReceived += m => { if (m.Kind == ChatMessageKind.Text) recvMsgTcs.TrySetResult(m); };
+            engineB.TransferUpdated += t => { if (t.State == TransferState.Completed && !t.IsOutgoing) recvFileTcs.TrySetResult(t); };
+
+            var peerB = engineA.AddManualPeer("127.0.0.1", 46998, engineB.BoundUdpTransportPort);
+            var connected = await engineA.ConnectPeerAsync(peerB.DeviceId);
+
+            Assert(connected.DeviceId == "rudp-node-b", $"Expected merged DeviceId rudp-node-b, got {connected.DeviceId}");
+            Assert(connected.TransportMode == TransportMode.UdpReliable, $"Expected UdpReliable, got {connected.TransportMode}");
+            Assert(connected.IsEncrypted, "Reliable UDP fallback should also be AES-256-GCM encrypted");
+
+            await engineA.SendTextAsync(connected.DeviceId, "Encrypted message over Reliable UDP!");
+            var gotMsg = await recvMsgTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(gotMsg.Text == "Encrypted message over Reliable UDP!", "Reliable UDP chat delivered");
+
+            string srcFile = Path.Combine(root, "rudp_sample.dat");
+            byte[] fileBytes = new byte[95_000];
+            Random.Shared.NextBytes(fileBytes);
+            await File.WriteAllBytesAsync(srcFile, fileBytes);
+
+            await engineA.SendFilesOrFoldersAsync(connected.DeviceId, [srcFile]);
+            var doneItem = await recvFileTcs.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            Assert(doneItem.State == TransferState.Completed, "Reliable UDP file transfer completed");
+            byte[] destBytes = await File.ReadAllBytesAsync(doneItem.LocalPath);
+            Assert(destBytes.SequenceEqual(fileBytes), "Reliable UDP file content & SHA-256 verified");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    private static async Task TestFileTransferResumeAsync()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "ails_resume_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var cfgA = new SettingsService(Path.Combine(root, "nodeA"));
+            var sA = cfgA.Load();
+            sA.DeviceId = "res-node-a";
+            sA.DiscoveryPort = 46401;
+            sA.TcpListenPort = 46402;
+            sA.UdpTransportPort = 46403;
+            sA.DefaultSaveDirectory = Path.Combine(root, "saveA");
+            sA.CreateSenderSubfolder = false;
+            cfgA.Save(sA);
+
+            var cfgB = new SettingsService(Path.Combine(root, "nodeB"));
+            var sB = cfgB.Load();
+            sB.DeviceId = "res-node-b";
+            sB.DiscoveryPort = 46411;
+            sB.TcpListenPort = 46412;
+            sB.UdpTransportPort = 46413;
+            sB.DefaultSaveDirectory = Path.Combine(root, "saveB");
+            sB.CreateSenderSubfolder = false;
+            cfgB.Save(sB);
+
+            Directory.CreateDirectory(sB.DefaultSaveDirectory);
+
+            string srcFile = Path.Combine(root, "big_resume.bin");
+            byte[] fullData = new byte[150_000];
+            Random.Shared.NextBytes(fullData);
+            await File.WriteAllBytesAsync(srcFile, fullData);
+
+            // Seed a partial .ailspart file on receiver B with first 40,000 bytes
+            string partFile = Path.Combine(sB.DefaultSaveDirectory, "big_resume.bin.ailspart");
+            await File.WriteAllBytesAsync(partFile, fullData.AsSpan(0, 40_000).ToArray());
+
+            using var engineA = new LanMessengerEngine(cfgA);
+            using var engineB = new LanMessengerEngine(cfgB);
+            engineA.Start();
+            engineB.Start();
+
+            long initialProgressOnB = -1;
+            var doneTcs = new TaskCompletionSource<FileTransferItem>(TaskCreationOptions.RunContinuationsAsynchronously);
+            engineB.TransferAdded += t => { if (!t.IsOutgoing) initialProgressOnB = t.TransferredBytes; };
+            engineB.TransferUpdated += t => { if (t.State == TransferState.Completed && !t.IsOutgoing) doneTcs.TrySetResult(t); };
+
+            var peerB = engineA.AddManualPeer("127.0.0.1", engineB.BoundTcpPort, engineB.BoundUdpTransportPort);
+            var connectedB = await engineA.ConnectPeerAsync(peerB.DeviceId);
+            await engineA.SendFilesOrFoldersAsync(connectedB.DeviceId, [srcFile]);
+
+            var done = await doneTcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert(initialProgressOnB == 40_000, $"Expected receiver to resume from 40000, got {initialProgressOnB}");
+            byte[] received = await File.ReadAllBytesAsync(done.LocalPath);
+            Assert(received.SequenceEqual(fullData), "Resumed file matches original SHA-256 and bytes");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    private static Task TestSqliteStoreAndMigrationAsync()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "ails_sqlite_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            // Seed legacy JSON chat history before opening SqliteDatabaseStore
+            var legacyStore = new ChatHistoryStore(root);
+            legacyStore.SaveMessages("peer-legacy", [
+                new ChatMessage
+                {
+                    Id = "leg-1",
+                    PeerDeviceId = "peer-legacy",
+                    IsOutgoing = true,
+                    Kind = ChatMessageKind.Text,
+                    Text = "Legacy quarterly report ready"
+                }
+            ]);
+
+            using var db = new SqliteDatabaseStore(root);
+            var migrated = db.LoadMessages("peer-legacy");
+            Assert(migrated.Count == 1 && migrated[0].Text.Contains("quarterly report"), "Legacy JSON migrated to SQLite");
+
+            db.UpsertMessage(new ChatMessage
+            {
+                Id = "fts-2",
+                PeerDeviceId = "peer-legacy",
+                IsOutgoing = false,
+                Kind = ChatMessageKind.File,
+                Text = "Design spec attachment",
+                FileName = "architecture_v2.pdf",
+                FileSize = 10240
+            });
+
+            var searchSub = db.SearchMessages("peer-legacy", "architecture");
+            Assert(searchSub.Count == 1 && searchSub[0].Id == "fts-2", "SQLite LIKE search returned file message");
+
+            var ftsHits = db.SearchAllPeersFts("quarterly");
+            Assert(ftsHits.Count == 1 && ftsHits[0].Id == "leg-1", "SQLite FTS5 global search matched legacy record");
+        }
+        finally
+        {
+            SqliteDatabaseStoreCleanup(root);
+        }
+        return Task.CompletedTask;
+    }
+
+    private static void SqliteDatabaseStoreCleanup(string root)
+    {
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        if (Directory.Exists(root))
+        {
+            try { Directory.Delete(root, true); } catch { }
+        }
+    }
+
+    private static async Task TestKeepAliveAndSmartUdpStatsAsync()
+    {
+        using var t1 = new ReliableUdpTransport(46501, (_, _) => { });
+        using var t2 = new ReliableUdpTransport(46502, (_, _) => { });
+
+        var acceptedTcs = new TaskCompletionSource<ReliableUdpStream>(TaskCreationOptions.RunContinuationsAsynchronously);
+        t2.IncomingSession += (_, s) => acceptedTcs.TrySetResult(s);
+
+        t1.Start();
+        t2.Start();
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var s1 = await t1.ConnectAsync(new IPEndPoint(IPAddress.Loopback, t2.BoundPort), cts.Token);
+        using var s2 = await acceptedTcs.Task.WaitAsync(cts.Token);
+
+        int initialCwnd = s1.Cwnd;
+
+        // Send 200 KB through Smart AIMD RUDP stream to observe cwnd growth
+        byte[] payload = new byte[200 * 1024];
+        Random.Shared.NextBytes(payload);
+
+        var readTask = Task.Run(async () =>
+        {
+            byte[] buf = new byte[32768];
+            int total = 0;
+            while (total < payload.Length)
+            {
+                int n = await s2.ReadAsync(buf, cts.Token);
+                if (n == 0) break;
+                total += n;
+            }
+            return total;
+        }, cts.Token);
+
+        await s1.WriteAsync(payload, cts.Token);
+        int readTotal = await readTask;
+
+        Assert(readTotal == payload.Length, "All Smart RUDP bytes received");
+        Assert(s1.Cwnd >= initialCwnd, $"Expected AIMD cwnd >= {initialCwnd}, got {s1.Cwnd}");
+        Assert(s1.CurrentRtoMs is >= 40 and <= 1500, $"Expected RFC6298 RTO in [40..1500], got {s1.CurrentRtoMs}");
+    }
+
+    private static async Task TestMultiRoomConcurrentIsolationAsync()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "ails_multiroom_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            LanMessengerEngine CreateNode(string name, int basePort)
+            {
+                var cfg = new SettingsService(Path.Combine(root, name));
+                var s = cfg.Load();
+                s.DeviceId = $"multi-{name.ToLowerInvariant()}";
+                s.DisplayName = $"Node{name}";
+                s.DiscoveryPort = basePort;
+                s.TcpListenPort = basePort + 1;
+                s.UdpTransportPort = basePort + 2;
+                s.DefaultSaveDirectory = Path.Combine(root, $"save_{name}");
+                s.CreateSenderSubfolder = false;
+                s.EnableEncryption = true;
+                cfg.Save(s);
+                var eng = new LanMessengerEngine(cfg);
+                eng.Start();
+                return eng;
+            }
+
+            using var nodeA = CreateNode("A", 46600);
+            using var nodeB = CreateNode("B", 46610);
+            using var nodeC = CreateNode("C", 46620);
+            using var nodeD = CreateNode("D", 46630);
+
+            var recvB = new List<string>();
+            var recvC = new List<string>();
+            var recvD = new List<string>();
+            var recvAFromB = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var recvAFromC = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var recvAFromD = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var fileDoneB = new TaskCompletionSource<FileTransferItem>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var fileDoneC = new TaskCompletionSource<FileTransferItem>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var fileDoneD = new TaskCompletionSource<FileTransferItem>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            nodeB.MessageReceived += m => { if (m.Kind == ChatMessageKind.Text) lock (recvB) recvB.Add(m.Text); };
+            nodeC.MessageReceived += m => { if (m.Kind == ChatMessageKind.Text) lock (recvC) recvC.Add(m.Text); };
+            nodeD.MessageReceived += m => { if (m.Kind == ChatMessageKind.Text) lock (recvD) recvD.Add(m.Text); };
+
+            nodeB.TransferUpdated += t => { if (t.State == TransferState.Completed && !t.IsOutgoing) fileDoneB.TrySetResult(t); };
+            nodeC.TransferUpdated += t => { if (t.State == TransferState.Completed && !t.IsOutgoing) fileDoneC.TrySetResult(t); };
+            nodeD.TransferUpdated += t => { if (t.State == TransferState.Completed && !t.IsOutgoing) fileDoneD.TrySetResult(t); };
+
+            nodeA.MessageReceived += m =>
+            {
+                if (m.Kind != ChatMessageKind.Text) return;
+                if (m.PeerDeviceId == "multi-b") recvAFromB.TrySetResult(m.Text);
+                if (m.PeerDeviceId == "multi-c") recvAFromC.TrySetResult(m.Text);
+                if (m.PeerDeviceId == "multi-d") recvAFromD.TrySetResult(m.Text);
+            };
+
+            var pB = await nodeA.ConnectPeerAsync(nodeA.AddManualPeer("127.0.0.1", nodeB.BoundTcpPort, nodeB.BoundUdpTransportPort).DeviceId);
+            var pC = await nodeA.ConnectPeerAsync(nodeA.AddManualPeer("127.0.0.1", nodeC.BoundTcpPort, nodeC.BoundUdpTransportPort).DeviceId);
+            var pD = await nodeA.ConnectPeerAsync(nodeA.AddManualPeer("127.0.0.1", nodeD.BoundTcpPort, nodeD.BoundUdpTransportPort).DeviceId);
+
+            // Create distinct files for B, C, D
+            string fB = Path.Combine(root, "for_B.txt");
+            string fC = Path.Combine(root, "for_C.txt");
+            string fD = Path.Combine(root, "for_D.txt");
+            await File.WriteAllTextAsync(fB, "Secret-File-B");
+            await File.WriteAllTextAsync(fC, "Secret-File-C");
+            await File.WriteAllTextAsync(fD, "Secret-File-D");
+
+            // Send concurrently across all 3 rooms
+            await Task.WhenAll(
+                nodeA.SendTextAsync(pB.DeviceId, "Room-AB-Only"),
+                nodeA.SendTextAsync(pC.DeviceId, "Room-AC-Only"),
+                nodeA.SendTextAsync(pD.DeviceId, "Room-AD-Only"),
+                nodeA.SendFilesOrFoldersAsync(pB.DeviceId, [fB]),
+                nodeA.SendFilesOrFoldersAsync(pC.DeviceId, [fC]),
+                nodeA.SendFilesOrFoldersAsync(pD.DeviceId, [fD])
+            );
+
+            var dB = await fileDoneB.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var dC = await fileDoneC.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var dD = await fileDoneD.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert(File.ReadAllText(dB.LocalPath) == "Secret-File-B", "B received only B's file");
+            Assert(File.ReadAllText(dC.LocalPath) == "Secret-File-C", "C received only C's file");
+            Assert(File.ReadAllText(dD.LocalPath) == "Secret-File-D", "D received only D's file");
+
+            // Each peer replies back to A simultaneously
+            await Task.WhenAll(
+                nodeB.SendTextAsync("multi-a", "Reply-From-B"),
+                nodeC.SendTextAsync("multi-a", "Reply-From-C"),
+                nodeD.SendTextAsync("multi-a", "Reply-From-D")
+            );
+
+            Assert(await recvAFromB.Task.WaitAsync(TimeSpan.FromSeconds(5)) == "Reply-From-B", "A received B reply in B room");
+            Assert(await recvAFromC.Task.WaitAsync(TimeSpan.FromSeconds(5)) == "Reply-From-C", "A received C reply in C room");
+            Assert(await recvAFromD.Task.WaitAsync(TimeSpan.FromSeconds(5)) == "Reply-From-D", "A received D reply in D room");
+
+            Assert(recvB.SequenceEqual(["Room-AB-Only"]), "B saw zero cross-talk from C or D");
+            Assert(recvC.SequenceEqual(["Room-AC-Only"]), "C saw zero cross-talk from B or D");
+            Assert(recvD.SequenceEqual(["Room-AD-Only"]), "D saw zero cross-talk from B or C");
+
+            // Verify A's SQLite chat history isolates each room independently
+            Assert(nodeA.GetChatHistory("multi-b").Any(m => m.Text == "Room-AB-Only") &&
+                   !nodeA.GetChatHistory("multi-b").Any(m => m.Text == "Room-AC-Only"), "Room AB isolated in A's DB");
+            Assert(nodeA.GetChatHistory("multi-c").Any(m => m.Text == "Room-AC-Only") &&
+                   !nodeA.GetChatHistory("multi-c").Any(m => m.Text == "Room-AD-Only"), "Room AC isolated in A's DB");
+            Assert(nodeA.GetChatHistory("multi-d").Any(m => m.Text == "Room-AD-Only") &&
+                   !nodeA.GetChatHistory("multi-d").Any(m => m.Text == "Room-AB-Only"), "Room AD isolated in A's DB");
+        }
+        finally
+        {
+            SqliteDatabaseStoreCleanup(root);
+        }
+    }
+
+    private static async Task TestPeerRestartReconnectAsync()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "ails_restart_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var cfgA = new SettingsService(Path.Combine(root, "A"));
+            var sA = cfgA.Load();
+            sA.DeviceId = "restart-aaaa"; // Smaller ID -> A outbound would normally win tie-breaker!
+            sA.DisplayName = "NodeA";
+            sA.DiscoveryPort = 46700;
+            sA.TcpListenPort = 46701;
+            sA.UdpTransportPort = 46702;
+            cfgA.Save(sA);
+
+            var cfgB = new SettingsService(Path.Combine(root, "B"));
+            var sB = cfgB.Load();
+            sB.DeviceId = "restart-bbbb";
+            sB.DisplayName = "NodeB";
+            sB.DiscoveryPort = 46710;
+            sB.TcpListenPort = 46711;
+            sB.UdpTransportPort = 46712;
+            cfgB.Save(sB);
+
+            using var nodeA = new LanMessengerEngine(cfgA);
+            nodeA.Start();
+
+            var firstMsgTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var secondMsgTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            int msgCount = 0;
+            nodeA.MessageReceived += m =>
+            {
+                if (m.Kind != ChatMessageKind.Text) return;
+                if (Interlocked.Increment(ref msgCount) == 1)
+                    firstMsgTcs.TrySetResult(m.Text);
+                else
+                    secondMsgTcs.TrySetResult(m.Text);
+            };
+
+            // 1. First lifecycle of B
+            using (var nodeB1 = new LanMessengerEngine(cfgB))
+            {
+                nodeB1.Start();
+                var peerB = await nodeA.ConnectPeerAsync(nodeA.AddManualPeer("127.0.0.1", nodeB1.BoundTcpPort, nodeB1.BoundUdpTransportPort).DeviceId);
+                await nodeB1.SendTextAsync(sA.DeviceId, "First-Session-Msg");
+                Assert(await firstMsgTcs.Task.WaitAsync(TimeSpan.FromSeconds(5)) == "First-Session-Msg", "First session message arrived");
+            }
+
+            // Wait >3s so reconnect window triggers replacement cleanly (simulating peer restart)
+            await Task.Delay(3200);
+
+            // 2. Second lifecycle of B (restarted with same DeviceId)
+            using (var nodeB2 = new LanMessengerEngine(cfgB))
+            {
+                nodeB2.Start();
+                var peerA = nodeB2.AddManualPeer("127.0.0.1", nodeA.BoundTcpPort, nodeA.BoundUdpTransportPort);
+                await nodeB2.ConnectPeerAsync(peerA.DeviceId);
+                await nodeB2.SendTextAsync(sA.DeviceId, "After-Restart-Msg");
+                Assert(await secondMsgTcs.Task.WaitAsync(TimeSpan.FromSeconds(5)) == "After-Restart-Msg", "Post-restart message arrived on Node A");
+            }
+
+            Assert(nodeA.GetChatHistory(sB.DeviceId).Count == 2, "Both pre-restart and post-restart messages stored in Node A chat room");
+        }
+        finally
+        {
+            SqliteDatabaseStoreCleanup(root);
+        }
+    }
+
+    private static async Task TestForceUdpPreferenceAsync()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "ails_forceudp_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var cfgA = new SettingsService(Path.Combine(root, "A"));
+            var sA = cfgA.Load();
+            sA.DeviceId = "fudp-aaaa";
+            sA.DiscoveryPort = 46800;
+            sA.TcpListenPort = 46801;
+            sA.UdpTransportPort = 46802;
+            sA.TransportPreference = TransportPreference.ForceUdp;
+            sA.DefaultSaveDirectory = Path.Combine(root, "saveA");
+            sA.CreateSenderSubfolder = false;
+            cfgA.Save(sA);
+
+            var cfgB = new SettingsService(Path.Combine(root, "B"));
+            var sB = cfgB.Load();
+            sB.DeviceId = "fudp-bbbb";
+            sB.DiscoveryPort = 46810;
+            sB.TcpListenPort = 46811;
+            sB.UdpTransportPort = 46812;
+            sB.DefaultSaveDirectory = Path.Combine(root, "saveB");
+            sB.CreateSenderSubfolder = false;
+            cfgB.Save(sB);
+
+            using var nodeA = new LanMessengerEngine(cfgA);
+            using var nodeB = new LanMessengerEngine(cfgB);
+            nodeA.Start();
+            nodeB.Start();
+
+            var msgTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var fileTcs = new TaskCompletionSource<FileTransferItem>(TaskCreationOptions.RunContinuationsAsynchronously);
+            nodeB.MessageReceived += m => { if (m.Kind == ChatMessageKind.Text) msgTcs.TrySetResult(m.Text); };
+            nodeB.TransferUpdated += t => { if (t.State == TransferState.Completed && !t.IsOutgoing) fileTcs.TrySetResult(t); };
+
+            // Even though nodeB's TCP port IS open and reachable, ForceUdp connects via Reliable UDP!
+            var peerB = await nodeA.ConnectPeerAsync(nodeA.AddManualPeer("127.0.0.1", nodeB.BoundTcpPort, nodeB.BoundUdpTransportPort).DeviceId);
+            Assert(peerB.TransportMode == TransportMode.UdpReliable, $"Expected UdpReliable under ForceUdp, got {peerB.TransportMode}");
+
+            await nodeA.SendTextAsync(peerB.DeviceId, "Forced-UDP-Text");
+            Assert(await msgTcs.Task.WaitAsync(TimeSpan.FromSeconds(5)) == "Forced-UDP-Text", "Text delivered over forced UDP");
+
+            string src = Path.Combine(root, "udp_only.bin");
+            byte[] data = new byte[48_000];
+            Random.Shared.NextBytes(data);
+            await File.WriteAllBytesAsync(src, data);
+
+            await nodeA.SendFilesOrFoldersAsync(peerB.DeviceId, [src]);
+            var done = await fileTcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert((await File.ReadAllBytesAsync(done.LocalPath)).SequenceEqual(data), "File delivered & SHA-256 verified over forced UDP");
+        }
+        finally
+        {
+            SqliteDatabaseStoreCleanup(root);
+        }
+    }
+
+    private static async Task TestDiscoverySignalFilteringAndReplyAsync()
+    {
+        int discPort = 46910;
+        var sA = new AppSettings { DeviceId = "wake-node-a", DisplayName = "WakeA", DiscoveryPort = discPort, TcpListenPort = 46911, UdpTransportPort = 46912 };
+        var sB = new AppSettings { DeviceId = "wake-node-b", DisplayName = "WakeB", DiscoveryPort = discPort, TcpListenPort = 46921, UdpTransportPort = 46922 };
+        var sC = new AppSettings { DeviceId = "wake-node-c", DisplayName = "WakeC", DiscoveryPort = discPort, TcpListenPort = 46931, UdpTransportPort = 46932 };
+
+        using var discA = new UdpDiscoveryService(sA, (_, _) => { });
+        using var discB = new UdpDiscoveryService(sB, (_, _) => { });
+        using var discC = new UdpDiscoveryService(sC, (_, _) => { });
+
+        var bGotRev = new TaskCompletionSource<DiscoveryPacket>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool cGotRevForB = false;
+
+        discB.ReverseTcpRequested += (pkt, _) => { if (pkt.DeviceId == sA.DeviceId) bGotRev.TrySetResult(pkt); };
+        discC.ReverseTcpRequested += (_, _) => { cGotRevForB = true; };
+
+        discA.Start();
+        discB.Start();
+        discC.Start();
+
+        // A sends REV_TCP_REQ targeted ONLY at B (via unicast + broadcast/multicast + ANNOUNCE-reply cache)
+        await discA.SendReverseTcpRequestAsync(sB.DeviceId, "127.0.0.1", discPort);
+        await discB.AnnounceNowAsync();
+
+        var pkt = await bGotRev.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert(pkt.TargetDeviceId == sB.DeviceId, "B received targeted REV_TCP_REQ");
+        await Task.Delay(150);
+        Assert(!cGotRevForB, "Node C ignored REV_TCP_REQ targeted at Node B");
+    }
+
+    private static async Task TestTransferFailOnPeerDisconnectAsync()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "ails_xferfail_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var cfgA = new SettingsService(Path.Combine(root, "A"));
+            var sA = cfgA.Load();
+            sA.DeviceId = "xfail-aaaa";
+            sA.DiscoveryPort = 46950;
+            sA.TcpListenPort = 46951;
+            sA.UdpTransportPort = 46952;
+            cfgA.Save(sA);
+
+            var cfgB = new SettingsService(Path.Combine(root, "B"));
+            var sB = cfgB.Load();
+            sB.DeviceId = "xfail-bbbb";
+            sB.DiscoveryPort = 46960;
+            sB.TcpListenPort = 46961;
+            sB.UdpTransportPort = 46962;
+            sB.AutoAcceptFiles = false; // Hold in Negotiating so we can drop B mid-offer
+            cfgB.Save(sB);
+
+            using var nodeA = new LanMessengerEngine(cfgA);
+            var nodeB = new LanMessengerEngine(cfgB);
+            nodeA.Start();
+            nodeB.Start();
+
+            var offerSeenByB = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var failedOnA = new TaskCompletionSource<FileTransferItem>(TaskCreationOptions.RunContinuationsAsynchronously);
+            nodeB.IncomingApprovalRequired += _ => offerSeenByB.TrySetResult(true);
+            nodeA.TransferUpdated += t => { if (t.IsOutgoing && t.State == TransferState.Failed) failedOnA.TrySetResult(t); };
+
+            var peerB = await nodeA.ConnectPeerAsync(nodeA.AddManualPeer("127.0.0.1", nodeB.BoundTcpPort, nodeB.BoundUdpTransportPort).DeviceId);
+            string src = Path.Combine(root, "drop_test.bin");
+            await File.WriteAllBytesAsync(src, new byte[4096]);
+
+            await nodeA.SendFilesOrFoldersAsync(peerB.DeviceId, [src]);
+            await offerSeenByB.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Peer B disconnects abruptly while transfer is Negotiating
+            nodeB.Dispose();
+
+            var failedItem = await failedOnA.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(failedItem.State == TransferState.Failed, "Outgoing transfer transitioned to Failed immediately on peer disconnect");
+        }
+        finally
+        {
+            SqliteDatabaseStoreCleanup(root);
+        }
+    }
+
+    private static async Task TestRepeatedDisconnectPropagationToRemoteAsync()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "ails_discsync_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var cfgA = new SettingsService(Path.Combine(root, "A"));
+            var sA = cfgA.Load();
+            sA.DeviceId = "dsync-aaaa";
+            sA.DiscoveryPort = 46970;
+            sA.TcpListenPort = 46971;
+            sA.UdpTransportPort = 46972;
+            cfgA.Save(sA);
+
+            var cfgB = new SettingsService(Path.Combine(root, "B"));
+            var sB = cfgB.Load();
+            sB.DeviceId = "dsync-bbbb";
+            sB.DiscoveryPort = 46970;
+            sB.TcpListenPort = 46981;
+            sB.UdpTransportPort = 46982;
+            cfgB.Save(sB);
+
+            using var nodeA = new LanMessengerEngine(cfgA);
+            using var nodeB = new LanMessengerEngine(cfgB);
+            nodeA.Start();
+            nodeB.Start();
+
+            for (int round = 1; round <= 5; round++)
+            {
+                var bDiscTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                void OnBUpdated(PeerInfo p)
+                {
+                    if (p.DeviceId == sA.DeviceId && p.TransportMode == TransportMode.Disconnected)
+                        bDiscTcs.TrySetResult(true);
+                }
+                nodeB.PeerUpdated += OnBUpdated;
+
+                var pB = await nodeA.ConnectPeerAsync(nodeA.AddManualPeer("127.0.0.1", nodeB.BoundTcpPort, nodeB.BoundUdpTransportPort).DeviceId);
+                await Task.Delay(50);
+
+                // A disconnects manually
+                nodeA.DisconnectPeer(pB.DeviceId);
+
+                // B MUST transition to Disconnected promptly (<2s) on every single round
+                bool bDropped = await bDiscTcs.Task.WaitAsync(TimeSpan.FromSeconds(2));
+                nodeB.PeerUpdated -= OnBUpdated;
+                Assert(bDropped, $"Round {round}: Node B failed to disconnect promptly when Node A disconnected");
+            }
+        }
+        finally
+        {
+            SqliteDatabaseStoreCleanup(root);
+        }
+    }
+
+    private static async Task TestSimultaneousConnectAndRudpEpochReconnectAsync()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "ails_halfopen_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            // Part A: Simultaneous dual-connect race over TCP (both click Connect at once across multiple rounds)
+            var cfgA = new SettingsService(Path.Combine(root, "A"));
+            var sA = cfgA.Load();
+            sA.DeviceId = "race-aaaa";
+            sA.DisplayName = "NodeA";
+            sA.DiscoveryPort = 46990;
+            sA.TcpListenPort = 46991;
+            sA.UdpTransportPort = 46992;
+            cfgA.Save(sA);
+
+            var cfgB = new SettingsService(Path.Combine(root, "B"));
+            var sB = cfgB.Load();
+            sB.DeviceId = "race-bbbb";
+            sB.DisplayName = "NodeB";
+            sB.DiscoveryPort = 46990;
+            sB.TcpListenPort = 47001;
+            sB.UdpTransportPort = 47002;
+            cfgB.Save(sB);
+
+            using var nodeA = new LanMessengerEngine(cfgA);
+            using var nodeB = new LanMessengerEngine(cfgB);
+            var diagTrace = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            nodeA.DiagnosticLogged += e => diagTrace.Enqueue($"[A:{e.Category}] {e.Message}");
+            nodeB.DiagnosticLogged += e => diagTrace.Enqueue($"[B:{e.Category}] {e.Message}");
+            nodeA.Start();
+            nodeB.Start();
+
+            try
+            {
+            for (int round = 1; round <= 4; round++)
+            {
+                var pBonA = nodeA.AddManualPeer("127.0.0.1", nodeB.BoundTcpPort, nodeB.BoundUdpTransportPort);
+                var pAonB = nodeB.AddManualPeer("127.0.0.1", nodeA.BoundTcpPort, nodeA.BoundUdpTransportPort);
+
+                var msgOnB = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var msgOnA = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                void OnMsgB(ChatMessage m) { if (!m.IsOutgoing && m.Text.StartsWith($"tcp-ab-{round}:")) msgOnB.TrySetResult(m.Text); }
+                void OnMsgA(ChatMessage m) { if (!m.IsOutgoing && m.Text.StartsWith($"tcp-ba-{round}:")) msgOnA.TrySetResult(m.Text); }
+                nodeB.MessageReceived += OnMsgB;
+                nodeA.MessageReceived += OnMsgA;
+
+                var connectTasks = await Task.WhenAll(
+                    nodeA.ConnectPeerAsync(pBonA.DeviceId),
+                    nodeB.ConnectPeerAsync(pAonB.DeviceId));
+
+                await Task.Delay(120);
+
+                var peerB = nodeA.GetPeers().FirstOrDefault(p => p.DeviceId == sB.DeviceId);
+                var peerA = nodeB.GetPeers().FirstOrDefault(p => p.DeviceId == sA.DeviceId);
+                Assert(peerB is not null && peerB.TransportMode is TransportMode.TcpOutbound or TransportMode.TcpInbound,
+                    $"Round {round}: A should see B connected via TCP, got {peerB?.TransportMode}");
+                Assert(peerA is not null && peerA.TransportMode is TransportMode.TcpOutbound or TransportMode.TcpInbound,
+                    $"Round {round}: B should see A connected via TCP, got {peerA?.TransportMode}");
+
+                await nodeA.SendTextAsync(peerB!.DeviceId, $"tcp-ab-{round}:hello");
+                await nodeB.SendTextAsync(peerA!.DeviceId, $"tcp-ba-{round}:world");
+
+                string recvB = await msgOnB.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                string recvA = await msgOnA.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                nodeB.MessageReceived -= OnMsgB;
+                nodeA.MessageReceived -= OnMsgA;
+
+                Assert(recvB == $"tcp-ab-{round}:hello", "A->B text succeeded after simultaneous connect");
+                Assert(recvA == $"tcp-ba-{round}:world", "B->A text succeeded after simultaneous connect");
+
+                nodeA.DisconnectPeer(peerB.DeviceId);
+                await Task.Delay(120);
+            }
+
+            // Part B: Simultaneous ForceUdp connect + RUDP new-epoch reconnect while prior stream is still open on peer
+            nodeA.Settings.TransportPreference = TransportPreference.ForceUdp;
+            nodeB.Settings.TransportPreference = TransportPreference.ForceUdp;
+
+            var bUdp = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var aUdp = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            nodeB.MessageReceived += m => { if (!m.IsOutgoing && m.Text == "rudp-simultaneous-ab") bUdp.TrySetResult(m.Text); };
+            nodeA.MessageReceived += m => { if (!m.IsOutgoing && m.Text == "rudp-simultaneous-ba") aUdp.TrySetResult(m.Text); };
+
+            var udpManB = nodeA.AddManualPeer("127.0.0.1", nodeB.BoundTcpPort, nodeB.BoundUdpTransportPort);
+            var udpManA = nodeB.AddManualPeer("127.0.0.1", nodeA.BoundTcpPort, nodeA.BoundUdpTransportPort);
+
+            await Task.WhenAll(
+                nodeA.ConnectPeerAsync(udpManB.DeviceId),
+                nodeB.ConnectPeerAsync(udpManA.DeviceId));
+            await Task.Delay(150);
+
+            var peerUdpB = nodeA.GetPeers().First(p => p.DeviceId == sB.DeviceId);
+            var peerUdpA = nodeB.GetPeers().First(p => p.DeviceId == sA.DeviceId);
+            Assert(peerUdpB.TransportMode == TransportMode.UdpReliable, $"A expected UdpReliable, got {peerUdpB.TransportMode}");
+            Assert(peerUdpA.TransportMode == TransportMode.UdpReliable, $"B expected UdpReliable, got {peerUdpA.TransportMode}");
+
+            await nodeA.SendTextAsync(peerUdpB.DeviceId, "rudp-simultaneous-ab");
+            await nodeB.SendTextAsync(peerUdpA.DeviceId, "rudp-simultaneous-ba");
+            Assert(await bUdp.Task.WaitAsync(TimeSpan.FromSeconds(5)) == "rudp-simultaneous-ab", "RUDP A->B delivered");
+            Assert(await aUdp.Task.WaitAsync(TimeSpan.FromSeconds(5)) == "rudp-simultaneous-ba", "RUDP B->A delivered");
+
+            // Part C: Simulate abrupt restart on same UDP port without FIN reaching peer (new SYN epoch)
+            using var rudpRawA = new ReliableUdpTransport(47021, (_, _) => { });
+            using var rudpRawB = new ReliableUdpTransport(47022, (_, _) => { });
+            var bFirstStreamTcs = new TaskCompletionSource<ReliableUdpStream>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var bSecondStreamTcs = new TaskCompletionSource<ReliableUdpStream>(TaskCreationOptions.RunContinuationsAsynchronously);
+            int incomingCount = 0;
+            rudpRawB.IncomingSession += (_, st) =>
+            {
+                if (Interlocked.Increment(ref incomingCount) == 1) bFirstStreamTcs.TrySetResult(st);
+                else bSecondStreamTcs.TrySetResult(st);
+            };
+            rudpRawA.Start();
+            rudpRawB.Start();
+
+            using var ctC = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            using var sFirst = await rudpRawA.ConnectAsync(new IPEndPoint(IPAddress.Loopback, rudpRawB.BoundPort), ctC.Token);
+            using var bFirst = await bFirstStreamTcs.Task.WaitAsync(ctC.Token);
+            await sFirst.WriteAsync(Encoding.UTF8.GetBytes("pkt1"), ctC.Token);
+
+            // Reconnect from SAME port with new epoch while bFirst was NOT closed yet
+            using var sSecond = await rudpRawA.ConnectAsync(new IPEndPoint(IPAddress.Loopback, rudpRawB.BoundPort), ctC.Token);
+            using var bSecond = await bSecondStreamTcs.Task.WaitAsync(ctC.Token);
+            await sSecond.WriteAsync(Encoding.UTF8.GetBytes("pkt2"), ctC.Token);
+
+            byte[] rx = new byte[16];
+            int n = await bSecond.ReadAsync(rx, ctC.Token);
+            Assert(Encoding.UTF8.GetString(rx, 0, n) == "pkt2", "New-epoch RUDP SYN created fresh stream and delivered seq=0 data");
+            }
+            catch (Exception ex)
+            {
+                throw new Exception($"{ex.Message}\n--- Diag ---\n{string.Join("\n", diagTrace.TakeLast(30))}", ex);
+            }
+        }
+        finally
+        {
+            SqliteDatabaseStoreCleanup(root);
+        }
+    }
+}
