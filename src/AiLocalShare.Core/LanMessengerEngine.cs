@@ -47,6 +47,8 @@ public sealed class LanMessengerEngine : IDisposable
     public event Action<string, string>? PeerMerged; // oldManualId, realDeviceId
     public event Action<ChatMessage>? MessageReceived;
     public event Action<string, string>? MessageDelivered; // peerId, messageId
+    public event Action<string, string>? MessageRecalled; // peerId, messageId
+    public event Action<string, string>? MessageDeletedLocally; // peerId, messageId
     public event Action<string, bool>? PeerTypingChanged;
     public event Action<FileTransferItem>? TransferAdded;
     public event Action<FileTransferItem>? TransferUpdated;
@@ -172,8 +174,9 @@ public sealed class LanMessengerEngine : IDisposable
         if (!Settings.SaveChatHistory)
         {
             var list = GetChatHistory(peerDeviceId);
-            return list.Where(m => m.Text.Contains(query, StringComparison.OrdinalIgnoreCase)
-                                || (m.FileName?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false)).ToList();
+            return list.Where(m => !m.IsRecalled && (
+                                m.Text.Contains(query, StringComparison.OrdinalIgnoreCase)
+                                || (m.FileName?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false))).ToList();
         }
         return _db.SearchMessages(peerDeviceId, query);
     }
@@ -329,15 +332,9 @@ public sealed class LanMessengerEngine : IDisposable
 
         ClearManualDisconnectState(peer);
 
-        var session = await _connManager.EnsureConnectedAsync(peer, ct).ConfigureAwait(false);
-        if (!session.IsAlive)
-            session = await _connManager.EnsureConnectedAsync(peer, ct).ConfigureAwait(false);
-        var actualPeer = ResolveAndMergePeer(peer, session);
-        _autoReconnectPeers[actualPeer.DeviceId] = 1;
-
         var msg = new ChatMessage
         {
-            PeerDeviceId = actualPeer.DeviceId,
+            PeerDeviceId = peer.DeviceId,
             IsOutgoing = true,
             TimestampUtc = DateTime.UtcNow,
             Kind = ChatMessageKind.Text,
@@ -345,10 +342,18 @@ public sealed class LanMessengerEngine : IDisposable
             DeliveryState = MessageDeliveryState.Sending
         };
 
-        AppendMessageToHistory(actualPeer.DeviceId, msg);
+        AppendMessageToHistory(peer.DeviceId, msg);
 
         try
         {
+            var session = await _connManager.EnsureConnectedAsync(peer, ct).ConfigureAwait(false);
+            if (!session.IsAlive)
+                session = await _connManager.EnsureConnectedAsync(peer, ct).ConfigureAwait(false);
+            var actualPeer = ResolveAndMergePeer(peer, session);
+            _autoReconnectPeers[actualPeer.DeviceId] = 1;
+            if (!string.Equals(msg.PeerDeviceId, actualPeer.DeviceId, StringComparison.OrdinalIgnoreCase))
+                msg.PeerDeviceId = actualPeer.DeviceId;
+
             await session.SendControlAsync(FrameType.TextMessage, new TextMessagePayload
             {
                 MessageId = msg.Id,
@@ -368,6 +373,171 @@ public sealed class LanMessengerEngine : IDisposable
         }
 
         return msg;
+    }
+
+    public async Task<ChatMessage?> ResendFailedTextMessageAsync(string peerDeviceId, string messageId, CancellationToken ct = default)
+    {
+        if (!_peers.TryGetValue(peerDeviceId, out var peer))
+            throw new KeyNotFoundException($"Unknown peer: {peerDeviceId}");
+
+        var history = GetChatHistory(peerDeviceId);
+        ChatMessage? msg;
+        lock (history)
+            msg = history.FirstOrDefault(m => m.Id == messageId);
+
+        if (msg is null || !msg.IsOutgoing || msg.Kind != ChatMessageKind.Text || msg.IsRecalled)
+            return null;
+
+        ClearManualDisconnectState(peer);
+
+        msg.TimestampUtc = DateTime.UtcNow;
+        msg.DeliveryState = MessageDeliveryState.Sending;
+        msg.TransferError = null;
+        PersistMessageIfEnabled(msg);
+        MessageDelivered?.Invoke(peerDeviceId, msg.Id);
+
+        try
+        {
+            var session = await _connManager.EnsureConnectedAsync(peer, ct).ConfigureAwait(false);
+            if (!session.IsAlive)
+                session = await _connManager.EnsureConnectedAsync(peer, ct).ConfigureAwait(false);
+            var actualPeer = ResolveAndMergePeer(peer, session);
+            _autoReconnectPeers[actualPeer.DeviceId] = 1;
+
+            await session.SendControlAsync(FrameType.TextMessage, new TextMessagePayload
+            {
+                MessageId = msg.Id,
+                Text = msg.Text,
+                TimestampUnixMs = new DateTimeOffset(msg.TimestampUtc).ToUnixTimeMilliseconds()
+            }, ct).ConfigureAwait(false);
+
+            msg.DeliveryState = MessageDeliveryState.Sent;
+            PersistMessageIfEnabled(msg);
+            MessageDelivered?.Invoke(actualPeer.DeviceId, msg.Id);
+            return msg;
+        }
+        catch (Exception ex)
+        {
+            msg.DeliveryState = MessageDeliveryState.Failed;
+            msg.TransferError = ex.Message;
+            PersistMessageIfEnabled(msg);
+            MessageDelivered?.Invoke(peerDeviceId, msg.Id);
+            throw;
+        }
+    }
+
+    public async Task<bool> RecallMessageAsync(string peerDeviceId, string messageId, CancellationToken ct = default)
+    {
+        var history = GetChatHistory(peerDeviceId);
+        ChatMessage? msg;
+        lock (history)
+            msg = history.FirstOrDefault(m => m.Id == messageId);
+
+        if (msg is null || !msg.IsOutgoing || msg.IsRecalled)
+            return false;
+
+        string? transferId = msg.TransferId;
+        if (!string.IsNullOrWhiteSpace(transferId) &&
+            msg.TransferState is TransferState.Queued or TransferState.Negotiating or TransferState.Transferring)
+        {
+            try { await CancelTransferAsync(transferId).ConfigureAwait(false); } catch { }
+        }
+
+        DateTime recalledUtc = DateTime.UtcNow;
+        ClearMessageForRecall(msg, recalledUtc);
+        PersistMessageIfEnabled(msg);
+
+        _db.EnqueuePendingRecall(msg.Id, peerDeviceId, transferId, recalledUtc);
+        MessageRecalled?.Invoke(peerDeviceId, msg.Id);
+
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is { IsAlive: true })
+        {
+            try
+            {
+                await session.SendControlAsync(FrameType.MessageRecall, new MessageRecallPayload
+                {
+                    MessageId = msg.Id,
+                    TransferId = transferId,
+                    RecalledUnixMs = new DateTimeOffset(recalledUtc).ToUnixTimeMilliseconds()
+                }, ct).ConfigureAwait(false);
+            }
+            catch { }
+        }
+
+        return true;
+    }
+
+    public bool DeleteMessageLocally(string peerDeviceId, string messageId)
+    {
+        var history = GetChatHistory(peerDeviceId);
+        bool removed;
+        lock (history)
+            removed = history.RemoveAll(m => m.Id == messageId) > 0;
+
+        _db.DeleteMessage(messageId);
+        if (removed)
+            MessageDeletedLocally?.Invoke(peerDeviceId, messageId);
+        return removed;
+    }
+
+    private static void ClearMessageForRecall(ChatMessage msg, DateTime recalledUtc)
+    {
+        msg.IsRecalled = true;
+        msg.RecalledUtc = recalledUtc;
+        msg.Text = string.Empty;
+        msg.FileName = null;
+        msg.RelativePath = null;
+        msg.RootFolderName = null;
+        msg.LocalFilePath = null;
+        msg.TransferState = null;
+        msg.ProgressPercent = 0;
+        msg.BytesPerSecond = 0;
+        msg.TransferError = null;
+    }
+
+    private async Task FlushPendingRecallsAsync(PeerSession session)
+    {
+        if (!session.IsAlive) return;
+        try
+        {
+            var pending = _db.GetPendingRecalls(session.RemoteDeviceId);
+            foreach (var (messageId, transferId, recalledUtc) in pending)
+            {
+                if (!session.IsAlive) break;
+                await session.SendControlAsync(FrameType.MessageRecall, new MessageRecallPayload
+                {
+                    MessageId = messageId,
+                    TransferId = transferId,
+                    RecalledUnixMs = new DateTimeOffset(recalledUtc).ToUnixTimeMilliseconds()
+                }).ConfigureAwait(false);
+            }
+        }
+        catch { }
+    }
+
+    private void TryDeleteRecalledFileSafely(string? localPath)
+    {
+        if (string.IsNullOrWhiteSpace(localPath) || Settings.KeepRecalledFilesOnDisk)
+            return;
+
+        try
+        {
+            string baseDir = Path.GetFullPath(Settings.DefaultSaveDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            string fullTarget = Path.GetFullPath(localPath);
+            if (!fullTarget.StartsWith(baseDir, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            if (File.Exists(fullTarget))
+                File.Delete(fullTarget);
+            string partPath = fullTarget + ".ailspart";
+            if (File.Exists(partPath))
+                File.Delete(partPath);
+        }
+        catch (Exception ex)
+        {
+            LogDiagnostic("RECALL", $"Failed to delete recalled file '{localPath}': {ex.Message}");
+        }
     }
 
     public async Task SendTypingAsync(string peerDeviceId, bool isTyping)
@@ -586,6 +756,7 @@ public sealed class LanMessengerEngine : IDisposable
         _connManager.RegisterOrUpdatePeer(peer);
         _db.UpsertPeer(peer);
         PeerUpdated?.Invoke(peer);
+        _ = Task.Run(() => FlushPendingRecallsAsync(session));
     }
 
     private void MergeMatchingManualPeer(PeerInfo realPeer)
@@ -704,6 +875,52 @@ public sealed class LanMessengerEngine : IDisposable
                         PersistMessageIfEnabled(found);
                     }
                     MessageDelivered?.Invoke(session.RemoteDeviceId, ack.MessageId);
+                    break;
+                }
+                case FrameType.MessageRecall:
+                {
+                    var recall = FrameCodec.DeserializeJson<MessageRecallPayload>(payload);
+                    if (recall is null || string.IsNullOrWhiteSpace(recall.MessageId)) return;
+
+                    var list = GetChatHistory(session.RemoteDeviceId);
+                    ChatMessage? found;
+                    lock (list)
+                    {
+                        found = list.FirstOrDefault(m =>
+                            m.Id == recall.MessageId ||
+                            (!string.IsNullOrWhiteSpace(recall.TransferId) && m.TransferId == recall.TransferId));
+                    }
+
+                    if (found is not null && !found.IsOutgoing)
+                    {
+                        if (!string.IsNullOrWhiteSpace(found.TransferId) &&
+                            found.TransferState is TransferState.Queued or TransferState.Negotiating or TransferState.Transferring)
+                        {
+                            try { await CancelTransferAsync(found.TransferId).ConfigureAwait(false); } catch { }
+                        }
+
+                        if (found.Kind is ChatMessageKind.File or ChatMessageKind.Image)
+                            TryDeleteRecalledFileSafely(found.LocalFilePath);
+
+                        DateTime recalledUtc = recall.RecalledUnixMs > 0
+                            ? DateTimeOffset.FromUnixTimeMilliseconds(recall.RecalledUnixMs).UtcDateTime
+                            : DateTime.UtcNow;
+                        ClearMessageForRecall(found, recalledUtc);
+                        PersistMessageIfEnabled(found);
+                        MessageRecalled?.Invoke(session.RemoteDeviceId, found.Id);
+                    }
+
+                    await session.SendControlAsync(FrameType.MessageRecallAck, new MessageRecallAckPayload
+                    {
+                        MessageId = recall.MessageId
+                    }).ConfigureAwait(false);
+                    break;
+                }
+                case FrameType.MessageRecallAck:
+                {
+                    var ack = FrameCodec.DeserializeJson<MessageRecallAckPayload>(payload);
+                    if (ack is not null && !string.IsNullOrWhiteSpace(ack.MessageId))
+                        _db.RemovePendingRecall(ack.MessageId);
                     break;
                 }
                 case FrameType.Typing:

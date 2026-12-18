@@ -116,6 +116,13 @@ public sealed class PeerViewModel : ObservableObject
         }
 
         string prefix = msg.IsOutgoing ? LocalizationService.Instance["Peer.YouPrefix"] : "";
+        if (msg.IsRecalled)
+        {
+            LastMessagePreview = $"{prefix}{LocalizationService.Instance["Peer.RecalledPreview"]}";
+            LastMessageTimeText = msg.TimestampUtc.ToLocalTime().ToString("HH:mm");
+            return;
+        }
+
         LastMessagePreview = msg.Kind == ChatMessageKind.Text
             ? $"{prefix}{msg.Text.Replace('\r', ' ').Replace('\n', ' ')}"
             : $"{prefix}📎 {msg.FileName}";
@@ -207,9 +214,20 @@ public sealed class ChatMessageViewModel : ObservableObject
     public string? TransferId => Model.TransferId;
     public bool IsOutgoing => Model.IsOutgoing;
     public bool IsIncoming => !Model.IsOutgoing;
-    public bool IsText => Model.Kind == ChatMessageKind.Text;
-    public bool IsFileOrImage => Model.Kind is ChatMessageKind.File or ChatMessageKind.Image;
-    public bool IsImage => Model.Kind == ChatMessageKind.Image && _thumbnail is not null;
+    public bool IsRecalled => Model.IsRecalled;
+    public bool IsNotRecalled => !Model.IsRecalled;
+    public bool IsText => !IsRecalled && Model.Kind == ChatMessageKind.Text;
+    public bool IsFileOrImage => !IsRecalled && Model.Kind is ChatMessageKind.File or ChatMessageKind.Image;
+    public bool IsImage => !IsRecalled && Model.Kind == ChatMessageKind.Image && _thumbnail is not null;
+    public bool CanRecall => Model.IsOutgoing && !Model.IsRecalled;
+    public bool IsTextFailed => Model.IsOutgoing && !Model.IsRecalled && Model.Kind == ChatMessageKind.Text && Model.DeliveryState == MessageDeliveryState.Failed;
+    public bool CanResendAny => !Model.IsRecalled && (IsText || (Model.IsOutgoing && !string.IsNullOrWhiteSpace(Model.LocalFilePath)));
+    public bool CanEditResend => (IsText && !IsRecalled) || (IsRecalled && !string.IsNullOrEmpty(RecalledDraftText));
+    public string? RecalledDraftText { get; set; }
+    public bool CanReEditRecalled => IsRecalled && !string.IsNullOrEmpty(RecalledDraftText);
+    public string RecalledLabel => Model.IsOutgoing
+        ? LocalizationService.Instance["Chat.RecalledSelf"]
+        : LocalizationService.Instance["Chat.RecalledPeer"];
     public BitmapImage? Thumbnail => _thumbnail;
 
     public string Text => Model.Text;
@@ -299,7 +317,11 @@ public sealed class ChatMessageViewModel : ObservableObject
 
     private void TryLoadThumbnail()
     {
-        if (Model.Kind != ChatMessageKind.Image) return;
+        if (Model.IsRecalled || Model.Kind != ChatMessageKind.Image)
+        {
+            _thumbnail = null;
+            return;
+        }
         if (_thumbnail is not null) return;
         if (string.IsNullOrWhiteSpace(Model.LocalFilePath) || !File.Exists(Model.LocalFilePath)) return;
         if (!Model.IsOutgoing && Model.TransferState != TransferState.Completed) return;

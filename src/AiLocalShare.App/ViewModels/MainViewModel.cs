@@ -407,6 +407,18 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         set { _engine.Settings.SaveChatHistory = value; OnPropertyChanged(); _engine.SaveSettings(); }
     }
 
+    public bool KeepRecalledFilesOnDisk
+    {
+        get => _engine.Settings.KeepRecalledFilesOnDisk;
+        set { _engine.Settings.KeepRecalledFilesOnDisk = value; OnPropertyChanged(); _engine.SaveSettings(); }
+    }
+
+    public bool ConfirmBeforeRecallOrDelete
+    {
+        get => _engine.Settings.ConfirmBeforeRecallOrDelete;
+        set { _engine.Settings.ConfirmBeforeRecallOrDelete = value; OnPropertyChanged(); _engine.SaveSettings(); }
+    }
+
     public bool EnableGlobalCaptureHotkey
     {
         get => _engine.Settings.EnableGlobalCaptureHotkey;
@@ -451,6 +463,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public ICommand OpenSaveFolderCommand { get; }
     public ICommand BrowseSaveFolderCommand { get; }
     public ICommand CopyMessageTextCommand { get; }
+    public ICommand RecallMessageCommand { get; }
+    public ICommand ResendMessageCommand { get; }
+    public ICommand EditResendMessageCommand { get; }
+    public ICommand DeleteLocalMessageCommand { get; }
     public ICommand CopyImageCommand { get; }
     public ICommand CopyFileToClipboardCommand { get; }
     public ICommand CopyFilePathCommand { get; }
@@ -570,11 +586,99 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         CopyMessageTextCommand = new RelayCommand(p =>
         {
-            if (p is ChatMessageViewModel msg && !string.IsNullOrEmpty(msg.Text))
+            if (p is ChatMessageViewModel msg && !string.IsNullOrEmpty(msg.Text) && !msg.IsRecalled)
             {
                 WpfClipboard.SetText(msg.Text);
                 StatusBanner = LocalizationService.Instance["Status.CopiedText"];
             }
+        });
+
+        RecallMessageCommand = new AsyncRelayCommand(async p =>
+        {
+            if (p is not ChatMessageViewModel msg || !msg.CanRecall)
+                return;
+
+            if (ConfirmBeforeRecallOrDelete)
+            {
+                var owner = WpfApp.Current.MainWindow;
+                var res = System.Windows.MessageBox.Show(
+                    owner,
+                    LocalizationService.Instance["Chat.ConfirmRecallPrompt"],
+                    "AiLocalShare",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Question);
+                if (res != MessageBoxResult.Yes) return;
+            }
+
+            if (msg.IsText)
+                msg.RecalledDraftText = msg.Text;
+
+            bool ok = await _engine.RecallMessageAsync(msg.Model.PeerDeviceId, msg.Id);
+            if (ok)
+                StatusBanner = LocalizationService.Instance["Status.RecalledSuccess"];
+        });
+
+        ResendMessageCommand = new AsyncRelayCommand(async p =>
+        {
+            if (p is not ChatMessageViewModel msg || msg.IsRecalled)
+                return;
+
+            if (msg.IsFileOrImage)
+            {
+                RetryTransferCommand?.Execute(msg);
+                return;
+            }
+
+            if (msg.IsText)
+            {
+                try
+                {
+                    if (msg.IsTextFailed)
+                    {
+                        await _engine.ResendFailedTextMessageAsync(msg.Model.PeerDeviceId, msg.Id);
+                    }
+                    else
+                    {
+                        var sent = await _engine.SendTextAsync(msg.Model.PeerDeviceId, msg.Text);
+                        if (_rooms.TryGetValue(msg.Model.PeerDeviceId, out var r))
+                            r.AppendIncomingOrSentMessage(sent);
+                    }
+                    StatusBanner = string.Empty;
+                }
+                catch (Exception ex)
+                {
+                    StatusBanner = LocalizationService.Instance.Format("Status.SendMessageFailed", LocalizationService.Instance.TranslateCoreMessage(ex.Message));
+                    if (_rooms.TryGetValue(msg.Model.PeerDeviceId, out var r))
+                        r.RefreshMessageDelivery(msg.Id);
+                }
+            }
+        });
+
+        EditResendMessageCommand = new RelayCommand(p =>
+        {
+            if (p is ChatMessageViewModel msg && msg.CanEditResend && _rooms.TryGetValue(msg.Model.PeerDeviceId, out var r))
+                r.EditAndResendMessage(msg);
+        });
+
+        DeleteLocalMessageCommand = new RelayCommand(p =>
+        {
+            if (p is not ChatMessageViewModel msg)
+                return;
+
+            if (ConfirmBeforeRecallOrDelete)
+            {
+                var owner = WpfApp.Current.MainWindow;
+                var res = System.Windows.MessageBox.Show(
+                    owner,
+                    LocalizationService.Instance["Chat.ConfirmDeletePrompt"],
+                    "AiLocalShare",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning);
+                if (res != MessageBoxResult.Yes) return;
+            }
+
+            if (_engine.DeleteMessageLocally(msg.Model.PeerDeviceId, msg.Id))
+                StatusBanner = LocalizationService.Instance["Status.DeletedLocalSuccess"];
         });
 
         CopyImageCommand = new RelayCommand(p =>
@@ -814,6 +918,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _engine.PeerMerged += (oldId, newId) => _dispatcher.BeginInvoke(() => OnPeerMerged(oldId, newId));
         _engine.MessageReceived += msg => _dispatcher.BeginInvoke(() => OnEngineMessageReceived(msg));
         _engine.MessageDelivered += (peerId, msgId) => _dispatcher.BeginInvoke(() => OnEngineMessageDelivered(peerId, msgId));
+        _engine.MessageRecalled += (peerId, msgId) => _dispatcher.BeginInvoke(() => OnEngineMessageRecalled(peerId, msgId));
+        _engine.MessageDeletedLocally += (peerId, msgId) => _dispatcher.BeginInvoke(() => OnEngineMessageDeletedLocally(peerId, msgId));
         _engine.TransferAdded += item =>
         {
             var snap = CloneTransferSnapshot(item);
@@ -1428,6 +1534,28 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         if (_rooms.TryGetValue(peerId, out var room))
             room.RefreshMessageDelivery(msgId);
+    }
+
+    private void OnEngineMessageRecalled(string peerId, string msgId)
+    {
+        if (_rooms.TryGetValue(peerId, out var room))
+            room.ApplyMessageRecalled(msgId);
+        else
+        {
+            var peerVm = Peers.FirstOrDefault(p => p.DeviceId == peerId);
+            peerVm?.UpdateLastMessage(_engine.GetChatHistory(peerId).LastOrDefault());
+        }
+    }
+
+    private void OnEngineMessageDeletedLocally(string peerId, string msgId)
+    {
+        if (_rooms.TryGetValue(peerId, out var room))
+            room.ApplyMessageDeletedLocally(msgId);
+        else
+        {
+            var peerVm = Peers.FirstOrDefault(p => p.DeviceId == peerId);
+            peerVm?.UpdateLastMessage(_engine.GetChatHistory(peerId).LastOrDefault());
+        }
     }
 
     private static FileTransferItem CloneTransferSnapshot(FileTransferItem item) => new()

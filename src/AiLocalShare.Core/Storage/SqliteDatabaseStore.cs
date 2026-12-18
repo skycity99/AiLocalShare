@@ -77,7 +77,16 @@ public sealed class SqliteDatabaseStore : IDisposable
                     local_file_path TEXT,
                     transfer_state TEXT,
                     progress_percent REAL NOT NULL,
-                    transfer_error TEXT
+                    transfer_error TEXT,
+                    is_recalled INTEGER NOT NULL DEFAULT 0,
+                    recalled_utc INTEGER
+                );
+
+                CREATE TABLE IF NOT EXISTS pending_recalls (
+                    message_id TEXT PRIMARY KEY,
+                    peer_device_id TEXT NOT NULL,
+                    transfer_id TEXT,
+                    recalled_utc INTEGER NOT NULL
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_messages_peer_time
@@ -113,6 +122,32 @@ public sealed class SqliteDatabaseStore : IDisposable
                     ON transfers(created_utc DESC);
                 """;
             cmd.ExecuteNonQuery();
+            EnsureMessageRecallColumns(conn);
+        }
+    }
+
+    private static void EnsureMessageRecallColumns(SqliteConnection conn)
+    {
+        var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var info = conn.CreateCommand())
+        {
+            info.CommandText = "PRAGMA table_info(messages);";
+            using var reader = info.ExecuteReader();
+            while (reader.Read())
+                existing.Add(reader.GetString(1));
+        }
+
+        if (!existing.Contains("is_recalled"))
+        {
+            using var alter = conn.CreateCommand();
+            alter.CommandText = "ALTER TABLE messages ADD COLUMN is_recalled INTEGER NOT NULL DEFAULT 0;";
+            alter.ExecuteNonQuery();
+        }
+        if (!existing.Contains("recalled_utc"))
+        {
+            using var alter = conn.CreateCommand();
+            alter.CommandText = "ALTER TABLE messages ADD COLUMN recalled_utc INTEGER;";
+            alter.ExecuteNonQuery();
         }
     }
 
@@ -190,17 +225,25 @@ public sealed class SqliteDatabaseStore : IDisposable
             INSERT INTO messages (
                 id, peer_device_id, is_outgoing, timestamp_utc, kind, text, delivery_state,
                 transfer_id, batch_id, file_name, relative_path, root_folder_name,
-                file_size, local_file_path, transfer_state, progress_percent, transfer_error)
+                file_size, local_file_path, transfer_state, progress_percent, transfer_error,
+                is_recalled, recalled_utc)
             VALUES (
                 $id, $peer, $out, $ts, $kind, $text, $deliv,
                 $tid, $bid, $fn, $rel, $root,
-                $size, $path, $tstate, $prog, $err)
+                $size, $path, $tstate, $prog, $err,
+                $recalled, $recalled_utc)
             ON CONFLICT(id) DO UPDATE SET
+                text = excluded.text,
                 delivery_state = excluded.delivery_state,
+                file_name = excluded.file_name,
+                relative_path = excluded.relative_path,
+                root_folder_name = excluded.root_folder_name,
                 local_file_path = excluded.local_file_path,
                 transfer_state = excluded.transfer_state,
                 progress_percent = excluded.progress_percent,
-                transfer_error = excluded.transfer_error;
+                transfer_error = excluded.transfer_error,
+                is_recalled = excluded.is_recalled,
+                recalled_utc = excluded.recalled_utc;
             """;
 
         cmd.Parameters.AddWithValue("$id", msg.Id);
@@ -220,6 +263,10 @@ public sealed class SqliteDatabaseStore : IDisposable
         cmd.Parameters.AddWithValue("$tstate", msg.TransferState?.ToString() ?? (object)DBNull.Value);
         cmd.Parameters.AddWithValue("$prog", msg.ProgressPercent);
         cmd.Parameters.AddWithValue("$err", (object?)msg.TransferError ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$recalled", msg.IsRecalled ? 1 : 0);
+        cmd.Parameters.AddWithValue("$recalled_utc", msg.RecalledUtc.HasValue
+            ? new DateTimeOffset(msg.RecalledUtc.Value).ToUnixTimeMilliseconds()
+            : DBNull.Value);
         cmd.ExecuteNonQuery();
 
         using var ftsDel = conn.CreateCommand();
@@ -228,14 +275,95 @@ public sealed class SqliteDatabaseStore : IDisposable
         ftsDel.Parameters.AddWithValue("$id", msg.Id);
         ftsDel.ExecuteNonQuery();
 
-        using var ftsIns = conn.CreateCommand();
-        ftsIns.Transaction = tx;
-        ftsIns.CommandText = "INSERT INTO messages_fts (id, peer_device_id, text, file_name) VALUES ($id, $peer, $text, $fn);";
-        ftsIns.Parameters.AddWithValue("$id", msg.Id);
-        ftsIns.Parameters.AddWithValue("$peer", msg.PeerDeviceId);
-        ftsIns.Parameters.AddWithValue("$text", msg.Text);
-        ftsIns.Parameters.AddWithValue("$fn", msg.FileName ?? string.Empty);
-        ftsIns.ExecuteNonQuery();
+        if (!msg.IsRecalled)
+        {
+            using var ftsIns = conn.CreateCommand();
+            ftsIns.Transaction = tx;
+            ftsIns.CommandText = "INSERT INTO messages_fts (id, peer_device_id, text, file_name) VALUES ($id, $peer, $text, $fn);";
+            ftsIns.Parameters.AddWithValue("$id", msg.Id);
+            ftsIns.Parameters.AddWithValue("$peer", msg.PeerDeviceId);
+            ftsIns.Parameters.AddWithValue("$text", msg.Text);
+            ftsIns.Parameters.AddWithValue("$fn", msg.FileName ?? string.Empty);
+            ftsIns.ExecuteNonQuery();
+        }
+    }
+
+    public void DeleteMessage(string messageId)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var tx = conn.BeginTransaction();
+            foreach (string sql in new[]
+            {
+                "DELETE FROM messages WHERE id = $id;",
+                "DELETE FROM messages_fts WHERE id = $id;",
+                "DELETE FROM pending_recalls WHERE message_id = $id;"
+            })
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = sql;
+                cmd.Parameters.AddWithValue("$id", messageId);
+                cmd.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
+    }
+
+    public void EnqueuePendingRecall(string messageId, string peerDeviceId, string? transferId, DateTime recalledUtc)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO pending_recalls (message_id, peer_device_id, transfer_id, recalled_utc)
+                VALUES ($mid, $peer, $tid, $ts)
+                ON CONFLICT(message_id) DO UPDATE SET
+                    peer_device_id = excluded.peer_device_id,
+                    transfer_id = excluded.transfer_id,
+                    recalled_utc = excluded.recalled_utc;
+                """;
+            cmd.Parameters.AddWithValue("$mid", messageId);
+            cmd.Parameters.AddWithValue("$peer", peerDeviceId);
+            cmd.Parameters.AddWithValue("$tid", (object?)transferId ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$ts", new DateTimeOffset(recalledUtc).ToUnixTimeMilliseconds());
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public List<(string MessageId, string? TransferId, DateTime RecalledUtc)> GetPendingRecalls(string peerDeviceId)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT message_id, transfer_id, recalled_utc FROM pending_recalls WHERE peer_device_id = $peer ORDER BY recalled_utc ASC;";
+            cmd.Parameters.AddWithValue("$peer", peerDeviceId);
+            var list = new List<(string, string?, DateTime)>();
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                list.Add((
+                    r.GetString(0),
+                    r.IsDBNull(1) ? null : r.GetString(1),
+                    DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(2)).UtcDateTime));
+            }
+            return list;
+        }
+    }
+
+    public void RemovePendingRecall(string messageId)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM pending_recalls WHERE message_id = $mid;";
+            cmd.Parameters.AddWithValue("$mid", messageId);
+            cmd.ExecuteNonQuery();
+        }
     }
 
     public void UpdateMessageDelivery(string messageId, MessageDeliveryState state)
@@ -260,7 +388,8 @@ public sealed class SqliteDatabaseStore : IDisposable
             cmd.CommandText = """
                 SELECT id, peer_device_id, is_outgoing, timestamp_utc, kind, text, delivery_state,
                        transfer_id, batch_id, file_name, relative_path, root_folder_name,
-                       file_size, local_file_path, transfer_state, progress_percent, transfer_error
+                       file_size, local_file_path, transfer_state, progress_percent, transfer_error,
+                       is_recalled, recalled_utc
                 FROM (
                     SELECT * FROM messages
                     WHERE peer_device_id = $peer
@@ -289,9 +418,11 @@ public sealed class SqliteDatabaseStore : IDisposable
             cmd.CommandText = """
                 SELECT id, peer_device_id, is_outgoing, timestamp_utc, kind, text, delivery_state,
                        transfer_id, batch_id, file_name, relative_path, root_folder_name,
-                       file_size, local_file_path, transfer_state, progress_percent, transfer_error
+                       file_size, local_file_path, transfer_state, progress_percent, transfer_error,
+                       is_recalled, recalled_utc
                 FROM messages
                 WHERE peer_device_id = $peer
+                  AND is_recalled = 0
                   AND (text LIKE $pat OR COALESCE(file_name, '') LIKE $pat OR COALESCE(relative_path, '') LIKE $pat)
                 ORDER BY timestamp_utc ASC
                 LIMIT $limit;
@@ -316,7 +447,8 @@ public sealed class SqliteDatabaseStore : IDisposable
             cmd.CommandText = """
                 SELECT m.id, m.peer_device_id, m.is_outgoing, m.timestamp_utc, m.kind, m.text, m.delivery_state,
                        m.transfer_id, m.batch_id, m.file_name, m.relative_path, m.root_folder_name,
-                       m.file_size, m.local_file_path, m.transfer_state, m.progress_percent, m.transfer_error
+                       m.file_size, m.local_file_path, m.transfer_state, m.progress_percent, m.transfer_error,
+                       m.is_recalled, m.recalled_utc
                 FROM messages m
                 INNER JOIN messages_fts f ON m.id = f.id
                 WHERE messages_fts MATCH $q
@@ -518,7 +650,9 @@ public sealed class SqliteDatabaseStore : IDisposable
                 LocalFilePath = r.IsDBNull(13) ? null : r.GetString(13),
                 TransferState = tstate,
                 ProgressPercent = r.GetDouble(15),
-                TransferError = r.IsDBNull(16) ? null : r.GetString(16)
+                TransferError = r.IsDBNull(16) ? null : r.GetString(16),
+                IsRecalled = !r.IsDBNull(17) && r.GetInt32(17) == 1,
+                RecalledUtc = r.IsDBNull(18) ? null : DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(18)).UtcDateTime
             });
         }
         return list;

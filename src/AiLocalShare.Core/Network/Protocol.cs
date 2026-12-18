@@ -15,6 +15,8 @@ public enum FrameType : byte
     TextMessage = 10,
     MessageAck = 11,
     Typing = 12,
+    MessageRecall = 13,
+    MessageRecallAck = 14,
     FileOffer = 20,
     FileAccept = 21,
     FileReject = 22,
@@ -166,6 +168,18 @@ public sealed class TextMessagePayload
 }
 
 public sealed class MessageAckPayload
+{
+    public string MessageId { get; set; } = string.Empty;
+}
+
+public sealed class MessageRecallPayload
+{
+    public string MessageId { get; set; } = string.Empty;
+    public string? TransferId { get; set; }
+    public long RecalledUnixMs { get; set; }
+}
+
+public sealed class MessageRecallAckPayload
 {
     public string MessageId { get; set; } = string.Empty;
 }

@@ -302,5 +302,21 @@
   "Emoji.ButtonTip": "插入 Emoji 表情 (Ctrl+E) · 右鍵/Shift+點選可直接送出",
   "Emoji.SearchPlaceholder": "搜尋表情（如 笑 / heart / ok）...",
   "Emoji.PinTip": "連選模式：選取後保持面板開啟",
-  "Emoji.QuickSendHint": "左鍵插入 · 右鍵 / Shift+點選 直接送出"
+  "Emoji.QuickSendHint": "左鍵插入 · 右鍵 / Shift+點選 直接送出",
+  "Chat.RecallMessage": "↩ 回收訊息（雙方）",
+  "Chat.ResendMessage": "🔄 重送訊息",
+  "Chat.EditResendMessage": "✏ 編輯並重送",
+  "Chat.DeleteLocalMessage": "🗑 刪除訊息（僅本機）",
+  "Chat.RecallRemoveNotice": "✕ 移除此提示",
+  "Chat.RecalledSelf": "↩ 您已回收一則訊息",
+  "Chat.RecalledPeer": "↩ 對方已回收此訊息",
+  "Chat.FailedResend": "重送",
+  "Chat.ConfirmRecallPrompt": "確定要從雙方聊天室回收這則訊息嗎？",
+  "Chat.ConfirmDeletePrompt": "確定要從本機刪除這則紀錄嗎？（對方仍會保留）",
+  "Chat.MoreMessageActionsTip": "更多訊息動作",
+  "Peer.RecalledPreview": "[已回收訊息]",
+  "Status.RecalledSuccess": "已回收訊息（雙方同步）",
+  "Status.DeletedLocalSuccess": "已從本機刪除訊息",
+  "Settings.KeepRecalledFiles": "被回收時仍保留本機已收到的實體檔案（預設不保留）",
+  "Settings.ConfirmRecallDelete": "回收或刪除訊息前顯示確認視窗（預設不顯示）"
 }

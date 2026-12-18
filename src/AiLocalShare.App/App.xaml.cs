@@ -361,6 +361,25 @@ public partial class App : WpfApp
                 FlushLine($"Win32 ScreenSampler (100,100): ok={screenSampleOk}, lifecycle={eyedropperLifecycleOk}, color=#{sampledCol.R:X2}{sampledCol.G:X2}{sampledCol.B:X2}");
                 if (!screenSampleOk || !eyedropperLifecycleOk)
                     throw new InvalidOperationException($"ScreenColorPickerWindow failed (sample={screenSampleOk}, lifecycle={eyedropperLifecycleOk})");
+
+                // Verify ClipboardImageHelper fixes Alpha=0 32bpp DIBs from third-party capture apps
+                byte[] zeroAlphaBgra = [40, 120, 240, 0, 10, 200, 50, 0]; // 2x1 Bgra32 with Alpha=0
+                var brokenBmp = System.Windows.Media.Imaging.BitmapSource.Create(
+                    2, 1, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null, zeroAlphaBgra, 8);
+                var fixedPng = Services.ClipboardImageHelper.EncodeBitmapSourceToOpaqueSafePng(brokenBmp);
+                bool alphaFixed = false;
+                if (fixedPng is { } fp)
+                {
+                    using var pngMs = new MemoryStream(fp.PngBytes);
+                    var dec = System.Windows.Media.Imaging.BitmapDecoder.Create(
+                        pngMs, System.Windows.Media.Imaging.BitmapCreateOptions.PreservePixelFormat, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+                    byte[] outPx = new byte[8];
+                    dec.Frames[0].CopyPixels(outPx, 8, 0);
+                    alphaFixed = outPx[3] == 255 && outPx[7] == 255 && outPx[2] == 240 && outPx[6] == 50;
+                }
+                FlushLine($"ClipboardZeroAlphaFix: fixed={alphaFixed}");
+                if (!alphaFixed)
+                    throw new InvalidOperationException("ClipboardImageHelper zero-alpha fix verification failed");
             });
             FlushLine($"EmojiRichTextBox Roundtrip: extracted='{rtExtracted}', inlineImages={rtImageCount}");
             if (rtExtracted != "你好 ❤️❌" || rtImageCount != 2)

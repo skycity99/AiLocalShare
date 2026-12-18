@@ -56,6 +56,7 @@ public partial class ChatRoomControl : WpfUserControl
         if (_boundRoom is not null)
         {
             _boundRoom.ScrollToBottomRequested -= ScrollToBottom;
+            _boundRoom.FocusComposeRequested -= FocusComposeBox;
             if (_boundRoom.Messages is INotifyCollectionChanged oldNcc)
                 oldNcc.CollectionChanged -= OnMessagesChanged;
         }
@@ -64,6 +65,7 @@ public partial class ChatRoomControl : WpfUserControl
         if (_boundRoom is not null)
         {
             _boundRoom.ScrollToBottomRequested += ScrollToBottom;
+            _boundRoom.FocusComposeRequested += FocusComposeBox;
             if (_boundRoom.Messages is INotifyCollectionChanged newNcc)
                 newNcc.CollectionChanged += OnMessagesChanged;
             EmbeddedWhiteboard.BindWithEngine(_boundRoom.GetOrCreateWhiteboard(), _boundRoom.Host.Engine);
@@ -201,6 +203,68 @@ public partial class ChatRoomControl : WpfUserControl
         Dispatcher.BeginInvoke(() => ChatScrollViewer.ScrollToEnd());
     }
 
+    private void FocusComposeBox()
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            ComposeBox.Focus();
+            ComposeBox.CaretPosition = ComposeBox.Document.ContentEnd;
+        });
+    }
+
+    private void OnMessageMoreActionsClicked(object sender, RoutedEventArgs e)
+    {
+        if (_boundRoom is null || sender is not FrameworkElement anchor || anchor.DataContext is not ChatMessageViewModel msg)
+            return;
+
+        var loc = LocalizationService.Instance;
+        var host = _boundRoom.Host;
+        var menu = new System.Windows.Controls.ContextMenu { PlacementTarget = anchor };
+
+        if (msg.IsText)
+        {
+            var copyItem = new System.Windows.Controls.MenuItem { Header = $"📋  {loc["Chat.CopyTextToolTip"]}" };
+            copyItem.Click += (_, _) => host.CopyMessageTextCommand.Execute(msg);
+            menu.Items.Add(copyItem);
+        }
+
+        if (msg.CanResendAny)
+        {
+            var resendItem = new System.Windows.Controls.MenuItem { Header = loc["Chat.ResendMessage"] };
+            resendItem.Click += (_, _) => host.ResendMessageCommand.Execute(msg);
+            menu.Items.Add(resendItem);
+        }
+
+        if (msg.CanEditResend)
+        {
+            var editResendItem = new System.Windows.Controls.MenuItem { Header = loc["Chat.EditResendMessage"] };
+            editResendItem.Click += (_, _) => host.EditResendMessageCommand.Execute(msg);
+            menu.Items.Add(editResendItem);
+        }
+
+        if (msg.CanRecall)
+        {
+            if (menu.Items.Count > 0)
+                menu.Items.Add(new System.Windows.Controls.Separator());
+            var recallItem = new System.Windows.Controls.MenuItem { Header = loc["Chat.RecallMessage"] };
+            recallItem.Click += (_, _) => host.RecallMessageCommand.Execute(msg);
+            menu.Items.Add(recallItem);
+        }
+
+        if (menu.Items.Count > 0)
+            menu.Items.Add(new System.Windows.Controls.Separator());
+
+        var deleteItem = new System.Windows.Controls.MenuItem
+        {
+            Header = loc["Chat.DeleteLocalMessage"],
+            Foreground = (System.Windows.Media.Brush)FindResource("DangerBrush")
+        };
+        deleteItem.Click += (_, _) => host.DeleteLocalMessageCommand.Execute(msg);
+        menu.Items.Add(deleteItem);
+
+        menu.IsOpen = true;
+    }
+
     private void OnChatPreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
         if (_boundRoom is not null && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
@@ -293,12 +357,12 @@ public partial class ChatRoomControl : WpfUserControl
             var files = WpfClipboard.GetFileDropList().Cast<string>().ToList();
             await _boundRoom.HandleDroppedPathsAsync(files);
         }
-        else if (WpfClipboard.ContainsImage())
+        else if (Services.ClipboardImageHelper.HasClipboardImage())
         {
             e.Handled = true;
-            var img = WpfClipboard.GetImage();
-            if (img is not null)
-                await _boundRoom.HandlePastedImageAsync(img);
+            var clipImg = Services.ClipboardImageHelper.TryExtractClipboardImagePng();
+            if (clipImg is { } extracted)
+                await _boundRoom.HandlePastedImageBytesAsync(extracted.PngBytes);
         }
     }
 

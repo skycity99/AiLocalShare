@@ -302,5 +302,21 @@
   "Emoji.ButtonTip": "Insert Emoji (Ctrl+E) · Right-click / Shift+Click to quick send",
   "Emoji.SearchPlaceholder": "Search emoji (e.g. smile, heart, ok)...",
   "Emoji.PinTip": "Stay open while picking multiple emojis",
-  "Emoji.QuickSendHint": "Click to insert · Right-click / Shift+Click to send"
+  "Emoji.QuickSendHint": "Click to insert · Right-click / Shift+Click to send",
+  "Chat.RecallMessage": "↩ Recall message (both)",
+  "Chat.ResendMessage": "🔄 Resend",
+  "Chat.EditResendMessage": "✏ Edit & resend",
+  "Chat.DeleteLocalMessage": "🗑 Delete (local only)",
+  "Chat.RecallRemoveNotice": "✕ Remove notice",
+  "Chat.RecalledSelf": "↩ You recalled this message",
+  "Chat.RecalledPeer": "↩ Peer recalled this message",
+  "Chat.FailedResend": "Resend",
+  "Chat.ConfirmRecallPrompt": "Recall this message for both sides?",
+  "Chat.ConfirmDeletePrompt": "Delete this message locally? (The peer still keeps it)",
+  "Chat.MoreMessageActionsTip": "More message actions",
+  "Peer.RecalledPreview": "[Recalled message]",
+  "Status.RecalledSuccess": "Message recalled for both sides",
+  "Status.DeletedLocalSuccess": "Message deleted locally",
+  "Settings.KeepRecalledFiles": "Keep downloaded files on disk when sender recalls them (off by default)",
+  "Settings.ConfirmRecallDelete": "Ask confirmation before recalling or deleting messages (off by default)"
 }

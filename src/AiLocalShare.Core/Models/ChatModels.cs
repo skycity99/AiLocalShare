@@ -36,6 +36,8 @@ public sealed class ChatMessage
     public ChatMessageKind Kind { get; set; } = ChatMessageKind.Text;
     public string Text { get; set; } = string.Empty;
     public MessageDeliveryState DeliveryState { get; set; } = MessageDeliveryState.Sent;
+    public bool IsRecalled { get; set; }
+    public DateTime? RecalledUtc { get; set; }
 
     // Optional file/image attachment metadata
     public string? TransferId { get; set; }

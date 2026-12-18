@@ -347,10 +347,73 @@
                                     <TextBlock Text="{Binding DateHeaderText}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}"/>
                                 </Border>
 
-                                <!-- Message Bubble -->
-                                <Grid Margin="0,4">
+                                <!-- Message Row (Recalled Placeholder OR Active Bubble + Teams Hover Quick Pill) -->
+                                <Grid x:Name="MessageRow" Background="Transparent" Margin="0,4">
+                                    <!-- Recalled Placeholder Card (Teams Style) -->
+                                    <Border Visibility="{Binding IsRecalled, Converter={StaticResource BoolToVis}}"
+                                            CornerRadius="10" Padding="11,6"
+                                            Background="{DynamicResource BgCardBrush}"
+                                            BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                                            Opacity="0.9">
+                                        <Border.Style>
+                                            <Style TargetType="Border">
+                                                <Setter Property="HorizontalAlignment" Value="Left"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsOutgoing}" Value="True">
+                                                        <Setter Property="HorizontalAlignment" Value="Right"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Border.Style>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding RecalledLabel}" FontSize="12" FontStyle="Italic"
+                                                       Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center"/>
+                                            <TextBlock Text="{Binding TimestampText}" FontSize="10.5"
+                                                       Foreground="{DynamicResource TextMutedBrush}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                                            <Button Content="{Binding [Chat.EditResendMessage], Source={x:Static loc:LocalizationService.Instance}}"
+                                                    Style="{StaticResource GhostButtonStyle}" FontSize="11" Padding="6,2" Margin="6,0,0,0"
+                                                    Visibility="{Binding CanReEditRecalled, Converter={StaticResource BoolToVis}}"
+                                                    Command="{Binding DataContext.Host.EditResendMessageCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                            <Button Content="✕" Style="{StaticResource GhostButtonStyle}" FontSize="10.5" Padding="5,1" Margin="4,0,0,0"
+                                                    ToolTip="{Binding [Chat.RecallRemoveNotice], Source={x:Static loc:LocalizationService.Instance}}"
+                                                    Command="{Binding DataContext.Host.DeleteLocalMessageCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- Active Bubble + Floating Hover Action Toolbar -->
+                                    <Grid Visibility="{Binding IsNotRecalled, Converter={StaticResource BoolToVis}}">
                                     <Border x:Name="BubbleCard" MaxWidth="580" CornerRadius="10" Padding="13,10"
                                             BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+                                        <Border.Tag>
+                                            <Binding Path="DataContext" RelativeSource="{RelativeSource AncestorType=UserControl}"/>
+                                        </Border.Tag>
+                                        <Border.ContextMenu>
+                                            <ContextMenu>
+                                                <MenuItem Header="{Binding [Chat.CopyTextToolTip], Source={x:Static loc:LocalizationService.Instance}}"
+                                                          Visibility="{Binding IsText, Converter={StaticResource BoolToVis}}"
+                                                          Command="{Binding PlacementTarget.Tag.Host.CopyMessageTextCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                          CommandParameter="{Binding}"/>
+                                                <MenuItem Header="{Binding [Chat.ResendMessage], Source={x:Static loc:LocalizationService.Instance}}"
+                                                          Visibility="{Binding CanResendAny, Converter={StaticResource BoolToVis}}"
+                                                          Command="{Binding PlacementTarget.Tag.Host.ResendMessageCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                          CommandParameter="{Binding}"/>
+                                                <MenuItem Header="{Binding [Chat.EditResendMessage], Source={x:Static loc:LocalizationService.Instance}}"
+                                                          Visibility="{Binding CanEditResend, Converter={StaticResource BoolToVis}}"
+                                                          Command="{Binding PlacementTarget.Tag.Host.EditResendMessageCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                          CommandParameter="{Binding}"/>
+                                                <Separator Visibility="{Binding CanRecall, Converter={StaticResource BoolToVis}}"/>
+                                                <MenuItem Header="{Binding [Chat.RecallMessage], Source={x:Static loc:LocalizationService.Instance}}"
+                                                          Visibility="{Binding CanRecall, Converter={StaticResource BoolToVis}}"
+                                                          Command="{Binding PlacementTarget.Tag.Host.RecallMessageCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                          CommandParameter="{Binding}"/>
+                                                <MenuItem Header="{Binding [Chat.DeleteLocalMessage], Source={x:Static loc:LocalizationService.Instance}}"
+                                                          Foreground="{DynamicResource DangerBrush}"
+                                                          Command="{Binding PlacementTarget.Tag.Host.DeleteLocalMessageCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                          CommandParameter="{Binding}"/>
+                                            </ContextMenu>
+                                        </Border.ContextMenu>
                                         <Border.Style>
                                             <Style TargetType="Border">
                                                 <Setter Property="HorizontalAlignment" Value="Left"/>
@@ -365,12 +428,8 @@
                                         </Border.Style>
 
                                         <StackPanel>
-                                            <!-- Text Message + Hover Copy Action -->
+                                            <!-- Text Message -->
                                             <Grid Visibility="{Binding IsText, Converter={StaticResource BoolToVis}}">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="*"/>
-                                                    <ColumnDefinition Width="Auto"/>
-                                                </Grid.ColumnDefinitions>
                                                 <ItemsControl ItemsSource="{Binding EmojiBubbleIcons}"
                                                               Visibility="{Binding IsEmojiOnly, Converter={StaticResource BoolToVis}}">
                                                     <ItemsControl.ItemsPanel>
@@ -390,21 +449,6 @@
                                                                         Visibility="{Binding IsStandardText, Converter={StaticResource BoolToVis}}"
                                                                         Style="{StaticResource ChatSelectableRichTextStyle}"
                                                                         FontSize="{Binding DataContext.Host.ChatFontSize, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
-                                                <Button Grid.Column="1" Content="📋"
-                                                        Command="{Binding DataContext.Host.CopyMessageTextCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                        CommandParameter="{Binding}"
-                                                        ToolTip="{Binding [Chat.CopyTextToolTip], Source={x:Static loc:LocalizationService.Instance}}" FontSize="12" Padding="5,2" Margin="8,0,0,0" VerticalAlignment="Top">
-                                                    <Button.Style>
-                                                        <Style TargetType="Button" BasedOn="{StaticResource GhostButtonStyle}">
-                                                            <Setter Property="Opacity" Value="0"/>
-                                                            <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding IsMouseOver, ElementName=BubbleCard}" Value="True">
-                                                                    <Setter Property="Opacity" Value="1"/>
-                                                                </DataTrigger>
-                                                            </Style.Triggers>
-                                                        </Style>
-                                                    </Button.Style>
-                                                </Button>
                                             </Grid>
 
                                             <!-- Compact Clickable Image Thumbnail -> Lightbox -->
@@ -445,6 +489,19 @@
                                                                   CommandParameter="{Binding}"/>
                                                         <MenuItem Header="{Binding [Chat.MenuCopyPath], Source={x:Static loc:LocalizationService.Instance}}"
                                                                   Command="{Binding PlacementTarget.Tag.Host.CopyFilePathCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                                  CommandParameter="{Binding}"/>
+                                                        <Separator/>
+                                                        <MenuItem Header="{Binding [Chat.ResendMessage], Source={x:Static loc:LocalizationService.Instance}}"
+                                                                  Visibility="{Binding CanResendAny, Converter={StaticResource BoolToVis}}"
+                                                                  Command="{Binding PlacementTarget.Tag.Host.ResendMessageCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                                  CommandParameter="{Binding}"/>
+                                                        <MenuItem Header="{Binding [Chat.RecallMessage], Source={x:Static loc:LocalizationService.Instance}}"
+                                                                  Visibility="{Binding CanRecall, Converter={StaticResource BoolToVis}}"
+                                                                  Command="{Binding PlacementTarget.Tag.Host.RecallMessageCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                                  CommandParameter="{Binding}"/>
+                                                        <MenuItem Header="{Binding [Chat.DeleteLocalMessage], Source={x:Static loc:LocalizationService.Instance}}"
+                                                                  Foreground="{DynamicResource DangerBrush}"
+                                                                  Command="{Binding PlacementTarget.Tag.Host.DeleteLocalMessageCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                                                   CommandParameter="{Binding}"/>
                                                     </ContextMenu>
                                                 </Border.ContextMenu>
@@ -515,14 +572,69 @@
                                                 </StackPanel>
                                             </Border>
 
-                                            <!-- Footer Timestamp & Delivery -->
+                                            <!-- Footer Timestamp, Delivery & Failed-Resend Pill -->
                                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,4,0,0">
                                                 <TextBlock Text="{Binding TimestampText}" ToolTip="{Binding FullTimestampText}"
-                                                           FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}"/>
-                                                <TextBlock Text="{Binding DeliveryText}" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" Margin="8,0,0,0"/>
+                                                           FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center"/>
+                                                <TextBlock Text="{Binding DeliveryText}" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                                                <Button Content="{Binding [Chat.FailedResend], Source={x:Static loc:LocalizationService.Instance}}"
+                                                        Style="{StaticResource SecondaryButtonStyle}" FontSize="10.5" Padding="7,1.5" Margin="6,0,0,0"
+                                                        Foreground="{DynamicResource DangerBrush}" BorderBrush="{DynamicResource DangerBrush}"
+                                                        Visibility="{Binding IsTextFailed, Converter={StaticResource BoolToVis}}"
+                                                        Command="{Binding DataContext.Host.ResendMessageCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        CommandParameter="{Binding}"/>
                                             </StackPanel>
                                         </StackPanel>
                                     </Border>
+
+                                    <!-- Teams-style Hover Quick-Action Pill -->
+                                    <Border Panel.ZIndex="20" VerticalAlignment="Top" Margin="6,-12,6,0"
+                                            Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                                            BorderThickness="1" CornerRadius="8" Padding="3,2">
+                                        <Border.Effect>
+                                            <DropShadowEffect BlurRadius="8" ShadowDepth="2" Opacity="0.28" Color="#000000"/>
+                                        </Border.Effect>
+                                        <Border.Style>
+                                            <Style TargetType="Border">
+                                                <Setter Property="HorizontalAlignment" Value="Left"/>
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsOutgoing}" Value="True">
+                                                        <Setter Property="HorizontalAlignment" Value="Right"/>
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding IsMouseOver, ElementName=MessageRow}" Value="True">
+                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Border.Style>
+                                        <StackPanel Orientation="Horizontal">
+                                            <Button Content="📋" Style="{StaticResource GhostButtonStyle}" FontSize="11.5" Width="25" Height="23" Padding="0"
+                                                    ToolTip="{Binding [Chat.CopyTextToolTip], Source={x:Static loc:LocalizationService.Instance}}"
+                                                    Visibility="{Binding IsText, Converter={StaticResource BoolToVis}}"
+                                                    Command="{Binding DataContext.Host.CopyMessageTextCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                            <Button Content="🔄" Style="{StaticResource GhostButtonStyle}" FontSize="11.5" Width="25" Height="23" Padding="0"
+                                                    ToolTip="{Binding [Chat.ResendMessage], Source={x:Static loc:LocalizationService.Instance}}"
+                                                    Visibility="{Binding CanResendAny, Converter={StaticResource BoolToVis}}"
+                                                    Command="{Binding DataContext.Host.ResendMessageCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                            <Button Content="↩" Style="{StaticResource GhostButtonStyle}" FontSize="12" Width="25" Height="23" Padding="0"
+                                                    ToolTip="{Binding [Chat.RecallMessage], Source={x:Static loc:LocalizationService.Instance}}"
+                                                    Visibility="{Binding CanRecall, Converter={StaticResource BoolToVis}}"
+                                                    Command="{Binding DataContext.Host.RecallMessageCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                            <Button Content="🗑" Style="{StaticResource GhostButtonStyle}" FontSize="11" Width="25" Height="23" Padding="0"
+                                                    Foreground="{DynamicResource DangerBrush}"
+                                                    ToolTip="{Binding [Chat.DeleteLocalMessage], Source={x:Static loc:LocalizationService.Instance}}"
+                                                    Command="{Binding DataContext.Host.DeleteLocalMessageCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                            <Button Content="⋯" Style="{StaticResource GhostButtonStyle}" FontSize="12" FontWeight="Bold" Width="25" Height="23" Padding="0"
+                                                    ToolTip="{Binding [Chat.MoreMessageActionsTip], Source={x:Static loc:LocalizationService.Instance}}"
+                                                    Click="OnMessageMoreActionsClicked"/>
+                                        </StackPanel>
+                                    </Border>
+                                    </Grid>
                                 </Grid>
                             </StackPanel>
                         </DataTemplate>

@@ -1587,20 +1587,13 @@ public partial class WhiteboardControl : WpfUserControl
     {
         if (_vm is null) return;
 
-        if (WpfClipboard.ContainsImage())
+        var clipImg = ClipboardImageHelper.TryExtractClipboardImagePng();
+        if (clipImg is { } extracted)
         {
-            var src = WpfClipboard.GetImage();
-            if (src is not null)
-            {
-                using var ms = new MemoryStream();
-                var enc = new PngBitmapEncoder();
-                enc.Frames.Add(BitmapFrame.Create(src));
-                enc.Save(ms);
-                await InsertImageBytesCenteredAsync(ms.ToArray(), src.PixelWidth, src.PixelHeight);
-                _vm.ActiveTool = WhiteboardTool.Select;
-                _vm.StatusMessage = "已從剪貼簿貼入圖片";
-                return;
-            }
+            await InsertImageBytesCenteredAsync(extracted.PngBytes, extracted.Width, extracted.Height);
+            _vm.ActiveTool = WhiteboardTool.Select;
+            _vm.StatusMessage = $"已從剪貼簿貼入圖片 ({extracted.Width}×{extracted.Height})";
+            return;
         }
 
         if (WpfClipboard.ContainsFileDropList())

@@ -302,5 +302,21 @@
   "Emoji.ButtonTip": "插入 Emoji 表情 (Ctrl+E) · 右键/Shift+点击可直接发送",
   "Emoji.SearchPlaceholder": "搜索表情（如 笑 / heart / ok）...",
   "Emoji.PinTip": "连选模式：选择后保持面板打开",
-  "Emoji.QuickSendHint": "左键插入 · 右键 / Shift+点击 直接发送"
+  "Emoji.QuickSendHint": "左键插入 · 右键 / Shift+点击 直接发送",
+  "Chat.RecallMessage": "↩ 撤回消息（双方）",
+  "Chat.ResendMessage": "🔄 重发消息",
+  "Chat.EditResendMessage": "✏ 编辑并重发",
+  "Chat.DeleteLocalMessage": "🗑 删除消息（仅本地）",
+  "Chat.RecallRemoveNotice": "✕ 移除此提示",
+  "Chat.RecalledSelf": "↩ 您已撤回一条消息",
+  "Chat.RecalledPeer": "↩ 对方已撤回此消息",
+  "Chat.FailedResend": "重发",
+  "Chat.ConfirmRecallPrompt": "确定要从双方聊天中撤回此消息吗？",
+  "Chat.ConfirmDeletePrompt": "确定要从本地删除此记录吗？（对方仍保留）",
+  "Chat.MoreMessageActionsTip": "更多消息操作",
+  "Peer.RecalledPreview": "[已撤回消息]",
+  "Status.RecalledSuccess": "已撤回消息（双方同步）",
+  "Status.DeletedLocalSuccess": "已从本地删除消息",
+  "Settings.KeepRecalledFiles": "消息被撤回时保留本地已接收的实体文件（默认不保留）",
+  "Settings.ConfirmRecallDelete": "撤回或删除消息前显示确认弹窗（默认不显示）"
 }

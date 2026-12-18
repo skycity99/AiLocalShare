@@ -302,5 +302,21 @@
   "Emoji.ButtonTip": "絵文字を挿入 (Ctrl+E) · 右クリック/Shift+クリックで即時送信",
   "Emoji.SearchPlaceholder": "絵文字を検索 (例: smile, heart, ok)...",
   "Emoji.PinTip": "連続選択モード（閉じずに複数挿入）",
-  "Emoji.QuickSendHint": "クリックで挿入 · 右クリック/Shiftで即時送信"
+  "Emoji.QuickSendHint": "クリックで挿入 · 右クリック/Shiftで即時送信",
+  "Chat.RecallMessage": "↩ 取り消す（双方）",
+  "Chat.ResendMessage": "🔄 再送信",
+  "Chat.EditResendMessage": "✏ 編集して再送",
+  "Chat.DeleteLocalMessage": "🗑 削除（この端末のみ）",
+  "Chat.RecallRemoveNotice": "✕ 通知を消す",
+  "Chat.RecalledSelf": "↩ メッセージを取り消しました",
+  "Chat.RecalledPeer": "↩ 相手がメッセージを取り消しました",
+  "Chat.FailedResend": "再送",
+  "Chat.ConfirmRecallPrompt": "双方のチャットからこのメッセージを取り消しますか？",
+  "Chat.ConfirmDeletePrompt": "この端末から削除しますか？（相手側の履歴には残ります）",
+  "Chat.MoreMessageActionsTip": "その他の操作",
+  "Peer.RecalledPreview": "[取り消し済み]",
+  "Status.RecalledSuccess": "双方からメッセージを取り消しました",
+  "Status.DeletedLocalSuccess": "この端末から削除しました",
+  "Settings.KeepRecalledFiles": "取り消し時に受信済みファイルを端末に残す（既定オフ）",
+  "Settings.ConfirmRecallDelete": "取り消し・削除前に確認ダイアログを表示（既定オフ）"
 }

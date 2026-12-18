@@ -159,6 +159,7 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
         _whiteboard ??= new WhiteboardViewModel(PeerDeviceId, Peer.EffectiveName, _engine);
 
     public event Action? ScrollToBottomRequested;
+    public event Action? FocusComposeRequested;
 
     public ChatRoomViewModel(PeerViewModel peer, LanMessengerEngine engine, MainViewModel host)
     {
@@ -295,6 +296,48 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
         vm?.RefreshFromModel();
     }
 
+    public void ApplyMessageRecalled(string msgId)
+    {
+        var vm = Messages.FirstOrDefault(m => m.Id == msgId);
+        vm?.RefreshFromModel();
+        if (Messages.LastOrDefault()?.Id == msgId && vm is not null)
+            Peer.UpdateLastMessage(vm.Model);
+    }
+
+    public void ApplyMessageDeletedLocally(string msgId)
+    {
+        var vm = Messages.FirstOrDefault(m => m.Id == msgId);
+        if (vm is null) return;
+
+        int idx = Messages.IndexOf(vm);
+        Messages.RemoveAt(idx);
+
+        DateTime? prevDate = idx > 0 ? Messages[idx - 1].Model.TimestampUtc.ToLocalTime().Date : null;
+        if (idx < Messages.Count)
+        {
+            var nextVm = Messages[idx];
+            var nextDate = nextVm.Model.TimestampUtc.ToLocalTime().Date;
+            bool needHeader = prevDate != nextDate;
+            if (nextVm.ShowDateHeader != needHeader)
+            {
+                nextVm.ShowDateHeader = needHeader;
+                nextVm.DateHeaderText = needHeader ? FormatDateHeader(nextDate) : string.Empty;
+                nextVm.RefreshFromModel();
+            }
+        }
+
+        Peer.UpdateLastMessage(Messages.LastOrDefault()?.Model);
+    }
+
+    public void EditAndResendMessage(ChatMessageViewModel msg)
+    {
+        string? text = msg.IsRecalled ? msg.RecalledDraftText : msg.Text;
+        if (string.IsNullOrEmpty(text)) return;
+        DraftText = text;
+        ActiveSubTab = RoomSubTab.Chat;
+        FocusComposeRequested?.Invoke();
+    }
+
     public void RefreshTransferMessage(FileTransferItem item)
     {
         var vm = Messages.FirstOrDefault(m => m.TransferId == item.TransferId);
@@ -363,17 +406,20 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
 
     public async Task HandlePastedImageAsync(BitmapSource image)
     {
+        var encoded = Services.ClipboardImageHelper.EncodeBitmapSourceToOpaqueSafePng(image);
+        if (encoded is not null)
+            await HandlePastedImageBytesAsync(encoded.Value.PngBytes);
+    }
+
+    public async Task HandlePastedImageBytesAsync(byte[] pngBytes)
+    {
         try
         {
             string tempDir = Path.Combine(Path.GetTempPath(), "AiLocalShare_Clip");
             Directory.CreateDirectory(tempDir);
             string filePath = Path.Combine(tempDir, $"Screenshot_{DateTime.Now:yyyyMMdd_HHmmss}_{Guid.NewGuid().ToString("N")[..4]}.png");
 
-            var encoder = new PngBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(image));
-            await using (var fs = File.Create(filePath))
-                encoder.Save(fs);
-
+            await File.WriteAllBytesAsync(filePath, pngBytes);
             await _engine.SendFilesOrFoldersAsync(PeerDeviceId, [filePath]);
         }
         catch (Exception ex)

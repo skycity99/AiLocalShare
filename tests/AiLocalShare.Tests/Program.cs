@@ -47,6 +47,7 @@ internal static class Program
         await RunTestAsync("22. [Media-Signaling+UDP/TCP] Call Signaling, Encrypted UDP Fragmented Video & Media TCP Fallback", TestCallSignalingAndMediaTransportAsync);
         await RunTestAsync("23. [Media-Settings] Video/Audio Codec, Hardware Accel & Media Transport Settings Persistence", TestMediaSettingsPersistence);
         await RunTestAsync("24. [DebugLog] File Debug Logger Default-On, Flush & Toggle Persistence", TestDebugLoggerPersistence);
+        await RunTestAsync("25. [Recall+Resend+Delete] Both-Side Recall (Online+Offline), File Removal, Resend & Local Delete", TestRecallResendAndLocalDeleteAsync);
 
         Console.WriteLine();
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
@@ -1449,6 +1450,8 @@ internal static class Program
             var svc = new SettingsService(tempDir);
             var s = svc.Load();
             Assert(!s.ShareSystemAudioDefault, "ShareSystemAudioDefault defaults to false for privacy");
+            Assert(!s.KeepRecalledFilesOnDisk, "KeepRecalledFilesOnDisk defaults to false");
+            Assert(!s.ConfirmBeforeRecallOrDelete, "ConfirmBeforeRecallOrDelete defaults to false");
             s.MediaTransport = MediaTransportProtocol.Tcp;
             s.PreferredVideoCodec = VideoCodecType.H265;
             s.PreferredAudioCodec = AudioCodecType.Aac;
@@ -1509,6 +1512,133 @@ internal static class Program
         finally
         {
             if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    private static async Task TestRecallResendAndLocalDeleteAsync()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "ails_recall_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var cfgA = new SettingsService(Path.Combine(root, "A"));
+            var sA = cfgA.Load();
+            sA.DeviceId = "rc-aaaa";
+            sA.DisplayName = "NodeA";
+            sA.DefaultSaveDirectory = Path.Combine(root, "A_dl");
+            sA.DiscoveryPort = 47210;
+            sA.TcpListenPort = 47211;
+            sA.UdpTransportPort = 47212;
+            cfgA.Save(sA);
+
+            var cfgB = new SettingsService(Path.Combine(root, "B"));
+            var sB = cfgB.Load();
+            sB.DeviceId = "rc-bbbb";
+            sB.DisplayName = "NodeB";
+            sB.DefaultSaveDirectory = Path.Combine(root, "B_dl");
+            sB.DiscoveryPort = 47220;
+            sB.TcpListenPort = 47221;
+            sB.UdpTransportPort = 47222;
+            sB.AutoAcceptFiles = true;
+            cfgB.Save(sB);
+
+            using var nodeA = new LanMessengerEngine(cfgA);
+            var nodeB = new LanMessengerEngine(cfgB);
+            nodeA.Start();
+            nodeB.Start();
+
+            var peerB = await nodeA.ConnectPeerAsync(nodeA.AddManualPeer("127.0.0.1", nodeB.BoundTcpPort, nodeB.BoundUdpTransportPort).DeviceId);
+
+            // 1. Send two text messages
+            var rxText1 = new TaskCompletionSource<ChatMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var rxText2 = new TaskCompletionSource<ChatMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var rxKeep = new TaskCompletionSource<ChatMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            nodeB.MessageReceived += m =>
+            {
+                if (m.Text == "secret-msg-1") rxText1.TrySetResult(m);
+                else if (m.Text == "offline-recall-2") rxText2.TrySetResult(m);
+                else if (m.Text == "keep-on-peer-3") rxKeep.TrySetResult(m);
+            };
+
+            var m1 = await nodeA.SendTextAsync(peerB.DeviceId, "secret-msg-1");
+            var m2 = await nodeA.SendTextAsync(peerB.DeviceId, "offline-recall-2");
+            var mKeep = await nodeA.SendTextAsync(peerB.DeviceId, "keep-on-peer-3");
+            await rxText1.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await rxText2.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await rxKeep.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert(nodeB.SearchChatMessages(sA.DeviceId, "secret-msg-1").Count == 1, "B finds m1 before recall");
+
+            // 2. Online both-side recall of text m1
+            var bRecalledTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            nodeB.MessageRecalled += (_, mid) => { if (mid == m1.Id) bRecalledTcs.TrySetResult(mid); };
+
+            bool okRecall1 = await nodeA.RecallMessageAsync(peerB.DeviceId, m1.Id);
+            Assert(okRecall1, "RecallMessageAsync returned true");
+            await bRecalledTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var aMsg1 = nodeA.GetChatHistory(peerB.DeviceId).First(x => x.Id == m1.Id);
+            var bMsg1 = nodeB.GetChatHistory(sA.DeviceId).First(x => x.Id == m1.Id);
+            Assert(aMsg1.IsRecalled && string.IsNullOrEmpty(aMsg1.Text), "A cleared text & marked IsRecalled");
+            Assert(bMsg1.IsRecalled && string.IsNullOrEmpty(bMsg1.Text), "B cleared text & marked IsRecalled");
+            Assert(nodeB.SearchChatMessages(sA.DeviceId, "secret-msg-1").Count == 0, "B FTS/search no longer finds recalled text");
+
+            // 3. Online recall of file (default KeepRecalledFilesOnDisk == false -> file removed on B)
+            string srcFile = Path.Combine(root, "recall_doc.txt");
+            await File.WriteAllTextAsync(srcFile, "sensitive file data");
+            var bFileDone = new TaskCompletionSource<FileTransferItem>(TaskCreationOptions.RunContinuationsAsynchronously);
+            nodeB.TransferUpdated += t => { if (!t.IsOutgoing && t.State == TransferState.Completed) bFileDone.TrySetResult(t); };
+            await nodeA.SendFilesOrFoldersAsync(peerB.DeviceId, [srcFile]);
+            var doneItem = await bFileDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(File.Exists(doneItem.LocalPath), "B downloaded file exists prior to recall");
+
+            var bFileMsg = nodeB.GetChatHistory(sA.DeviceId).First(x => x.TransferId == doneItem.TransferId);
+            var aFileMsg = nodeA.GetChatHistory(peerB.DeviceId).First(x => x.TransferId == doneItem.TransferId);
+            var bFileRecalled = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            nodeB.MessageRecalled += (_, mid) => { if (mid == bFileMsg.Id) bFileRecalled.TrySetResult(mid); };
+
+            await nodeA.RecallMessageAsync(peerB.DeviceId, aFileMsg.Id);
+            await bFileRecalled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(bFileMsg.IsRecalled && !File.Exists(doneItem.LocalPath), "Default KeepRecalledFilesOnDisk=false removes recalled file on receiver");
+
+            // 4. Local-only delete on A does NOT affect B
+            Assert(nodeA.DeleteMessageLocally(peerB.DeviceId, mKeep.Id), "Local delete removed mKeep from A");
+            Assert(nodeA.GetChatHistory(peerB.DeviceId).All(x => x.Id != mKeep.Id), "mKeep gone on A");
+            Assert(nodeB.GetChatHistory(sA.DeviceId).Any(x => x.Id == mKeep.Id && !x.IsRecalled), "mKeep untouched on B");
+
+            // 5. Offline recall queues & replays upon B reconnect, plus Failed text resend
+            nodeB.Dispose();
+            await Task.Delay(150);
+
+            bool okOfflineRecall = await nodeA.RecallMessageAsync(peerB.DeviceId, m2.Id);
+            Assert(okOfflineRecall, "Offline recall accepted on A while B is offline");
+
+            bool sendFailedAsExpected = false;
+            try { await nodeA.SendTextAsync(peerB.DeviceId, "retry-after-reconnect"); }
+            catch { sendFailedAsExpected = true; }
+            Assert(sendFailedAsExpected, "Text send while peer offline fails and marks Failed");
+            var failedMsg = nodeA.GetChatHistory(peerB.DeviceId).Last(x => x.Text == "retry-after-reconnect");
+            Assert(failedMsg.DeliveryState == MessageDeliveryState.Failed, "Failed message persisted as Failed");
+
+            using var nodeB2 = new LanMessengerEngine(cfgB);
+            var b2RecalledM2 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var b2GotResent = new TaskCompletionSource<ChatMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            nodeB2.MessageRecalled += (_, mid) => { if (mid == m2.Id) b2RecalledM2.TrySetResult(true); };
+            nodeB2.MessageReceived += m => { if (m.Id == failedMsg.Id) b2GotResent.TrySetResult(m); };
+            nodeB2.Start();
+
+            await nodeA.ConnectPeerAsync(peerB.DeviceId);
+            await b2RecalledM2.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(nodeB2.GetChatHistory(sA.DeviceId).First(x => x.Id == m2.Id).IsRecalled, "Pending offline recall synced automatically after B reconnect");
+
+            var resent = await nodeA.ResendFailedTextMessageAsync(peerB.DeviceId, failedMsg.Id);
+            Assert(resent is not null && resent.Id == failedMsg.Id, "ResendFailedTextMessageAsync sent using original message Id");
+            var rxResent = await b2GotResent.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(rxResent.Text == "retry-after-reconnect", "B received resent failed text cleanly");
+        }
+        finally
+        {
+            SqliteDatabaseStoreCleanup(root);
         }
     }
 }

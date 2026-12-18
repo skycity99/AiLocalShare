@@ -65,6 +65,8 @@ public sealed class AppSettings
     public bool ShowDesktopNotifications { get; set; } = true;
     public bool PlayNotificationSound { get; set; } = true;
     public bool SaveChatHistory { get; set; } = true;
+    public bool KeepRecalledFilesOnDisk { get; set; } = false;
+    public bool ConfirmBeforeRecallOrDelete { get; set; } = false;
     public bool EnableDebugLog { get; set; } = true;
 
     // Window Placement
