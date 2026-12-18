@@ -10,6 +10,13 @@ using WpfApp = System.Windows.Application;
 
 namespace AiLocalShare.App.ViewModels;
 
+public enum RoomSubTab
+{
+    Chat,
+    Whiteboard,
+    Video
+}
+
 /// <summary>
 /// Isolated per-peer chat room state (A↔B, A↔C, A↔D each have their own independent instance).
 /// Can be hosted inside MainWindow's tab view and/or popped out into an independent ChatRoomWindow.
@@ -86,21 +93,44 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
         set => SetProperty(ref _isActiveInMain, value);
     }
 
-    private bool _isWhiteboardOpen;
-    public bool IsWhiteboardOpen
+    private RoomSubTab _activeSubTab = RoomSubTab.Chat;
+    public RoomSubTab ActiveSubTab
     {
-        get => _isWhiteboardOpen;
+        get => _activeSubTab;
         set
         {
-            if (SetProperty(ref _isWhiteboardOpen, value))
+            if (SetProperty(ref _activeSubTab, value))
             {
                 OnPropertyChanged(nameof(IsChatSubTab));
-                if (value) HasWhiteboardActivity = false;
+                OnPropertyChanged(nameof(IsWhiteboardOpen));
+                OnPropertyChanged(nameof(IsVideoSubTab));
+                OnPropertyChanged(nameof(ShowMiniPip));
+                if (value == RoomSubTab.Whiteboard) HasWhiteboardActivity = false;
             }
         }
     }
 
-    public bool IsChatSubTab => !IsWhiteboardOpen;
+    public bool IsWhiteboardOpen
+    {
+        get => ActiveSubTab == RoomSubTab.Whiteboard;
+        set => ActiveSubTab = value ? RoomSubTab.Whiteboard : RoomSubTab.Chat;
+    }
+
+    public bool IsChatSubTab => ActiveSubTab == RoomSubTab.Chat;
+    public bool IsVideoSubTab => ActiveSubTab == RoomSubTab.Video;
+
+    private bool _isCallActiveInRoom;
+    public bool IsCallActiveInRoom
+    {
+        get => _isCallActiveInRoom;
+        set
+        {
+            if (SetProperty(ref _isCallActiveInRoom, value))
+                OnPropertyChanged(nameof(ShowMiniPip));
+        }
+    }
+
+    public bool ShowMiniPip => IsCallActiveInRoom && !IsVideoSubTab;
 
     private bool _hasWhiteboardActivity;
     public bool HasWhiteboardActivity
@@ -120,7 +150,10 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
     public ICommand PopOutCommand { get; }
     public ICommand SelectChatSubTabCommand { get; }
     public ICommand SelectWhiteboardSubTabCommand { get; }
+    public ICommand SelectVideoSubTabCommand { get; }
     public ICommand PopOutWhiteboardCommand { get; }
+    public ICommand StartVideoCallCommand { get; }
+    public ICommand StartAudioCallCommand { get; }
 
     public WhiteboardViewModel GetOrCreateWhiteboard() =>
         _whiteboard ??= new WhiteboardViewModel(PeerDeviceId, Peer.EffectiveName, _engine);
@@ -163,12 +196,31 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
         });
         ToggleConnectionDetailsCommand = new RelayCommand(() => ShowConnectionDetails = !ShowConnectionDetails);
         PopOutCommand = new RelayCommand(() => Host.PopOutRoom(this));
-        SelectChatSubTabCommand = new RelayCommand(() => IsWhiteboardOpen = false);
-        SelectWhiteboardSubTabCommand = new RelayCommand(() => IsWhiteboardOpen = true);
+        SelectChatSubTabCommand = new RelayCommand(() => ActiveSubTab = RoomSubTab.Chat);
+        SelectWhiteboardSubTabCommand = new RelayCommand(() => ActiveSubTab = RoomSubTab.Whiteboard);
+        SelectVideoSubTabCommand = new RelayCommand(() => ActiveSubTab = RoomSubTab.Video);
         PopOutWhiteboardCommand = new RelayCommand(() => Host.OpenWhiteboardForPeer(PeerDeviceId));
+        StartVideoCallCommand = new AsyncRelayCommand(() => StartCallAsync(true));
+        StartAudioCallCommand = new AsyncRelayCommand(() => StartCallAsync(false));
 
         _engine.WhiteboardOpReceived += OnEngineWhiteboardActivity;
+        Host.CallManager.CallStateChanged += OnCallStateChanged;
         ReloadMessages();
+    }
+
+    public async Task StartCallAsync(bool videoEnabled)
+    {
+        ActiveSubTab = RoomSubTab.Video;
+        await Host.CallManager.StartCallAsync(PeerDeviceId, Peer.EffectiveName, Peer.Initials, videoEnabled);
+    }
+
+    private void OnCallStateChanged(string peerId, CallState state)
+    {
+        bool match = string.Equals(peerId, PeerDeviceId, StringComparison.OrdinalIgnoreCase);
+        bool live = match && state is CallState.OutgoingRinging or CallState.Connecting or CallState.Active;
+        IsCallActiveInRoom = live;
+        if (match && state is CallState.Connecting or CallState.Active)
+            ActiveSubTab = RoomSubTab.Video;
     }
 
     private void OnEngineWhiteboardActivity(string peerId, AiLocalShare.Core.Whiteboard.WhiteboardOpMessage op)
@@ -391,6 +443,7 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
         if (_disposed) return;
         _disposed = true;
         _engine.WhiteboardOpReceived -= OnEngineWhiteboardActivity;
+        Host.CallManager.CallStateChanged -= OnCallStateChanged;
         _typingStopTimer.Stop();
         _whiteboard?.Dispose();
     }

@@ -29,6 +29,13 @@ public partial class App : WpfApp
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        if (e.Args.Any(a => string.Equals(a, "--media-self-test", StringComparison.OrdinalIgnoreCase)))
+        {
+            RunHeadlessMediaSelfTest();
+            Shutdown(0);
+            return;
+        }
+
         base.OnStartup(e);
 
         if (!TryAcquireSingleInstance())
@@ -41,6 +48,7 @@ public partial class App : WpfApp
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
 
         _engine = new LanMessengerEngine();
+        AttachGlobalExceptionHandlers(_engine);
         LocalizationService.Instance.SetLanguage(_engine.Settings.Language);
         ThemeManager.ApplyTheme(_engine.Settings.ThemeName, _engine.Settings.AccentColor);
 
@@ -156,5 +164,174 @@ public partial class App : WpfApp
         _singleInstanceMutex = null;
 
         Shutdown();
+    }
+
+    private static void AttachGlobalExceptionHandlers(LanMessengerEngine engine)
+    {
+        engine.FileLogger.InstallNativeCrashHandler();
+        WpfApp.Current.DispatcherUnhandledException += (_, args) =>
+        {
+            engine.FileLogger.WriteException("DispatcherUnhandledException", args.Exception);
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        {
+            engine.FileLogger.WriteException("AppDomain.UnhandledException", args.ExceptionObject as Exception);
+            engine.FileLogger.Write("CRASH", $"IsTerminating={args.IsTerminating}, Obj={args.ExceptionObject}");
+        };
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            engine.FileLogger.WriteException("TaskScheduler.UnobservedTaskException", args.Exception);
+            args.SetObserved();
+        };
+    }
+
+    private static void RunHeadlessMediaSelfTest()
+    {
+        string outPath = Path.Combine(Path.GetTempPath(), "ails_media_selftest.txt");
+        using var testLogger = new Core.Storage.AppDebugLogger(Path.Combine(AppContext.BaseDirectory, "logs"), true);
+        testLogger.InstallNativeCrashHandler();
+        var sb = new StringBuilder();
+        void FlushLine(string line)
+        {
+            sb.AppendLine(line);
+            File.WriteAllText(outPath, sb.ToString());
+            testLogger.Write("SELFTEST", line);
+        }
+        Action<string, string> log = (cat, msg) => FlushLine($"[{cat}] {msg}");
+
+        try
+        {
+            var cams = Media.WindowsMediaProbe.EnumerateCameras();
+            sb.AppendLine($"Cameras ({cams.Count}): " + string.Join(", ", cams.Select(c => $"{c.Name} (BuiltIn={c.IsBuiltIn})")));
+            sb.AppendLine(Media.VideoCaptureSource.DiagnoseCameraFormat(cams.FirstOrDefault()?.Id ?? ""));
+
+            var mics = Media.WindowsMediaProbe.EnumerateAudioDevices(Core.Models.MediaDeviceKind.Microphone);
+            sb.AppendLine($"Mics ({mics.Count}): " + string.Join(", ", mics.Select(m => m.Name)));
+
+            var spks = Media.WindowsMediaProbe.EnumerateAudioDevices(Core.Models.MediaDeviceKind.Speaker);
+            sb.AppendLine($"Speakers ({spks.Count}): " + string.Join(", ", spks.Select(s => s.Name)));
+
+            var caps = Media.WindowsMediaProbe.ProbeNativeCodecs();
+            foreach (var cap in caps)
+                sb.AppendLine($"Codec {cap.CodecName}: HW_Enc={cap.HasHardwareEncoder}, SW_Enc={cap.HasSoftwareEncoder}, HW_Dec={cap.HasHardwareDecoder}, SW_Dec={cap.HasSoftwareDecoder} | Enc={cap.PreferredEncoderName} | Dec={cap.PreferredDecoderName}");
+
+            // Test H.264 1280x720 encode/decode roundtrip + ForceKeyframe
+            using var enc = new Media.VideoEncoderSession(log);
+            bool encOk = enc.Initialize(Core.Models.VideoCodecType.H264, 1280, 720, 30, 2500, preferHardware: true);
+            FlushLine($"H264 720p Encoder Init: {encOk} (HW={enc.IsHardware}, Backend={enc.BackendName})");
+            if (encOk)
+            {
+                var bgra = new byte[1280 * 720 * 4];
+                Array.Fill<byte>(bgra, 128);
+                var pkts = new List<Media.EncodedVideoPacket>();
+                for (int i = 0; i < 8; i++)
+                {
+                    if (i == 5) enc.RequestKeyframe();
+                    pkts.AddRange(enc.EncodeFrame(bgra));
+                    Thread.Sleep(15);
+                }
+                FlushLine($"H264 720p Encoded Packets: {pkts.Count}, Keyframes={pkts.Count(p => p.IsKeyframe)}");
+
+                if (pkts.Count > 0)
+                {
+                    using var dec = new Media.VideoDecoderSession(log);
+                    bool decOk = dec.Initialize(enc.ActualCodec, 1280, 720, preferHardware: true);
+                    FlushLine($"H264 720p Decoder Init: {decOk} (HW={dec.IsHardware}, Backend={dec.BackendName})");
+                    if (decOk)
+                    {
+                        var frames = new List<Media.DecodedVideoFrame>();
+                        foreach (var p in pkts)
+                            frames.AddRange(dec.DecodeFrame(p.Data));
+                        FlushLine($"H264 720p Decoded Frames (HW={dec.IsHardware}): {frames.Count} (size={(frames.Count > 0 ? $"{frames[0].Width}x{frames[0].Height}" : "n/a")})");
+                    }
+                }
+            }
+
+            // Test AAC audio encoder + decoder roundtrip
+            using var aenc = new Media.AudioMftEncoder(log);
+            var aCodec = aenc.Initialize(Core.Models.AudioCodecType.Aac, 96);
+            FlushLine($"AAC Audio Encoder Init: {aCodec}");
+            using var adec = new Media.AudioMftDecoder(log);
+            var silentPcm = new byte[Media.AudioEnginePipeline.PcmFrameBytes];
+            int aOutCount = 0;
+            for (int i = 0; i < 16; i++)
+            {
+                var pktsA = aenc.Encode(silentPcm);
+                foreach (var pa in pktsA)
+                {
+                    var decPcm = adec.Decode(aCodec, pa);
+                    if (decPcm is { Length: > 0 }) aOutCount++;
+                }
+            }
+            FlushLine($"AAC Audio Roundtrip Decoded Chunks: {aOutCount}");
+
+            // Test full AudioEnginePipeline (WASAPI Mic + Speaker) for 400ms
+            using (var audioPipe = new Media.AudioEnginePipeline(log))
+            {
+                int encAudioCount = 0;
+                audioPipe.AudioPacketEncoded += p => { encAudioCount++; audioPipe.PushRemoteAudioPacket(p.Codec, p.Data); };
+                audioPipe.Start("", "", Core.Models.AudioCodecType.Opus, 96, enableAec: true);
+                Thread.Sleep(450);
+                audioPipe.Stop();
+                FlushLine($"WASAPI AudioPipeline Live Encoded Packets: {encAudioCount}");
+            }
+
+            // Test 2 consecutive calls (reusing singleton encoder/decoder after Dispose) over encrypted UDP transport
+            using (var mt = new Core.Network.MediaTransportService(45981, 45982, log))
+            using (var cam = new Media.VideoCaptureSource(log))
+            using (var camEnc = new Media.VideoEncoderSession(log))
+            using (var camDec = new Media.VideoDecoderSession(log))
+            {
+                mt.Start();
+                var encLock = new object();
+                var decLock = new object();
+                string curCallId = "";
+                int capFrames = 0, encFrames = 0, rxVideo = 0, decFrames = 0;
+                bool seenKey = false;
+
+                cam.FrameCaptured += f =>
+                {
+                    capFrames++;
+                    List<Media.EncodedVideoPacket> pktsV;
+                    lock (encLock) pktsV = camEnc.EncodeFrame(f.BgraData);
+                    encFrames += pktsV.Count;
+                    foreach (var pv in pktsV)
+                        _ = mt.SendMediaFrameAsync(curCallId, Core.Network.MediaStreamKind.Video, (byte)pv.Codec, pv.IsKeyframe, (uint)f.TimestampMs, pv.Data);
+                };
+                mt.FrameReceived += rf =>
+                {
+                    if (rf.StreamKind != Core.Network.MediaStreamKind.Video || rf.CallId != curCallId) return;
+                    rxVideo++;
+                    if (!seenKey) { if (!rf.IsKeyframe) return; seenKey = true; }
+                    lock (decLock) decFrames += camDec.DecodeFrame(rf.Payload).Count;
+                };
+
+                for (int round = 1; round <= 2; round++)
+                {
+                    curCallId = $"selftest-call-{round}";
+                    capFrames = encFrames = rxVideo = decFrames = 0;
+                    seenKey = false;
+                    mt.RegisterCall(curCallId, System.Net.IPAddress.Loopback, mt.BoundUdpPort, mt.BoundTcpPort, Core.Models.MediaTransportProtocol.Udp, null, false);
+                    camEnc.Initialize(Core.Models.VideoCodecType.H264, 1280, 720, 30, 2500, preferHardware: true);
+                    camDec.Initialize(camEnc.ActualCodec, 1280, 720, preferHardware: true);
+                    cam.Start(Core.Models.VideoSourceMode.Camera, "", 1280, 720, 30);
+                    Thread.Sleep(1500);
+                    cam.Stop();
+                    lock (encLock) camEnc.Dispose();
+                    lock (decLock) camDec.Dispose();
+                    var st = mt.GetStats(curCallId);
+                    mt.UnregisterCall(curCallId);
+                    FlushLine($"UDP Call#{round} Camera->H264(HW)->Decode(HW): cap={capFrames}, enc={encFrames}, rxVideo={rxVideo}, dec={decFrames}, lost={st.VideoFramesLost}");
+                }
+                mt.Stop();
+            }
+        }
+        catch (Exception ex)
+        {
+            FlushLine($"ERROR: {ex}");
+        }
+
+        File.WriteAllText(outPath, sb.ToString());
+        Console.WriteLine(sb.ToString());
     }
 }

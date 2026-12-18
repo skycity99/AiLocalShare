@@ -29,6 +29,13 @@ public enum FrameType : byte
     WhiteboardSyncSnapshot = 42,
     WhiteboardCursor = 43,
     WhiteboardAsset = 44,
+    CallInvite = 50,
+    CallAccept = 51,
+    CallReject = 52,
+    CallHangup = 53,
+    CallMediaState = 54,
+    CallConfigUpdate = 55,
+    CallKeyframeReq = 56,
     ErrorNotice = 99
 }
 
@@ -125,6 +132,8 @@ public sealed class DiscoveryPacket
     public string MachineName { get; set; } = string.Empty;
     public int TcpPort { get; set; }
     public int UdpTransportPort { get; set; }
+    public int MediaUdpPort { get; set; }
+    public int MediaTcpPort { get; set; }
     public bool SupportsEncryption { get; set; } = true;
     public bool PrefersEncryption { get; set; } = true;
     public string? TargetDeviceId { get; set; }
@@ -140,6 +149,8 @@ public sealed class HelloPayload
     public string MachineName { get; set; } = string.Empty;
     public int TcpPort { get; set; }
     public int UdpTransportPort { get; set; }
+    public int MediaUdpPort { get; set; }
+    public int MediaTcpPort { get; set; }
     public bool SupportsEncryption { get; set; } = true;
     public bool EnableEncryption { get; set; } = true;
     public string SessionSalt { get; set; } = string.Empty;
@@ -232,6 +243,79 @@ public sealed class WhiteboardAssetPayload
     public string Base64Data { get; set; } = string.Empty;
     public int Width { get; set; }
     public int Height { get; set; }
+}
+
+public sealed class CallInvitePayload
+{
+    public string CallId { get; set; } = string.Empty;
+    public bool VideoEnabled { get; set; } = true;
+    public bool AudioEnabled { get; set; } = true;
+    public string Transport { get; set; } = "Udp";
+    public string VideoCodec { get; set; } = "H264";
+    public string AudioCodec { get; set; } = "Opus";
+    public int VideoBitrateKbps { get; set; } = 2500;
+    public int AudioBitrateKbps { get; set; } = 64;
+    public int Width { get; set; } = 1280;
+    public int Height { get; set; } = 720;
+    public int Fps { get; set; } = 30;
+    public int MediaUdpPort { get; set; }
+    public int MediaTcpPort { get; set; }
+    public List<string> SupportedVideoCodecs { get; set; } = [];
+    public List<string> SupportedAudioCodecs { get; set; } = [];
+}
+
+public sealed class CallAcceptPayload
+{
+    public string CallId { get; set; } = string.Empty;
+    public bool VideoEnabled { get; set; } = true;
+    public bool AudioEnabled { get; set; } = true;
+    public string Transport { get; set; } = "Udp";
+    public string VideoCodec { get; set; } = "H264";
+    public string AudioCodec { get; set; } = "Opus";
+    public int VideoBitrateKbps { get; set; } = 2500;
+    public int AudioBitrateKbps { get; set; } = 64;
+    public int Width { get; set; } = 1280;
+    public int Height { get; set; } = 720;
+    public int Fps { get; set; } = 30;
+    public int MediaUdpPort { get; set; }
+    public int MediaTcpPort { get; set; }
+}
+
+public sealed class CallRejectPayload
+{
+    public string CallId { get; set; } = string.Empty;
+    public string Reason { get; set; } = "Rejected";
+}
+
+public sealed class CallHangupPayload
+{
+    public string CallId { get; set; } = string.Empty;
+    public string Reason { get; set; } = "Ended";
+}
+
+public sealed class CallMediaStatePayload
+{
+    public string CallId { get; set; } = string.Empty;
+    public bool MicMuted { get; set; }
+    public bool CameraEnabled { get; set; }
+    public bool ScreenSharing { get; set; }
+}
+
+public sealed class CallConfigUpdatePayload
+{
+    public string CallId { get; set; } = string.Empty;
+    public string Transport { get; set; } = "Udp";
+    public string VideoCodec { get; set; } = "H264";
+    public string AudioCodec { get; set; } = "Opus";
+    public int VideoBitrateKbps { get; set; } = 2500;
+    public int Width { get; set; } = 1280;
+    public int Height { get; set; } = 720;
+    public int Fps { get; set; } = 30;
+}
+
+public sealed class CallKeyframeReqPayload
+{
+    public string CallId { get; set; } = string.Empty;
 }
 
 public static class FileChunkCodec

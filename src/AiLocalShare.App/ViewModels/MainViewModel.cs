@@ -7,6 +7,7 @@ using System.Windows.Input;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using AiLocalShare.App.Localization;
+using AiLocalShare.App.Media;
 using AiLocalShare.App.Services;
 using AiLocalShare.App.Themes;
 using AiLocalShare.App.Views;
@@ -35,9 +36,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private readonly Dictionary<string, ChatRoomViewModel> _rooms = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ChatRoomWindow> _poppedWindows = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, WhiteboardWindow> _whiteboardWindows = new(StringComparer.OrdinalIgnoreCase);
+    private IncomingCallToastWindow? _incomingCallToast;
     private bool _disposed;
 
     public LanMessengerEngine Engine => _engine;
+    public CallManagerService CallManager { get; }
     public event Action? GlobalCaptureHotkeyChanged;
 
     public ObservableCollection<PeerViewModel> Peers { get; } = [];
@@ -46,6 +49,16 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public ObservableCollection<TransferViewModel> Transfers { get; } = [];
     public ObservableCollection<LocalNetworkEndpoint> LocalInterfaces { get; } = [];
     public ObservableCollection<DiagnosticEvent> DiagnosticLogs { get; } = [];
+    public ObservableCollection<MediaDeviceInfo> AvailableCameras { get; } = [];
+    public ObservableCollection<MediaDeviceInfo> AvailableMicrophones { get; } = [];
+    public ObservableCollection<MediaDeviceInfo> AvailableSpeakers { get; } = [];
+    public ObservableCollection<CodecCapabilityInfo> NativeCodecCapabilities { get; } = [];
+
+    public MediaTransportProtocol[] MediaTransportOptions { get; } = Enum.GetValues<MediaTransportProtocol>();
+    public VideoCodecType[] VideoCodecOptions { get; } = Enum.GetValues<VideoCodecType>();
+    public AudioCodecType[] AudioCodecOptions { get; } = Enum.GetValues<AudioCodecType>();
+    public VideoResolutionPreset[] VideoResolutionOptions { get; } = [VideoResolutionPreset.P480, VideoResolutionPreset.P720, VideoResolutionPreset.P1080];
+    public int[] VideoFpsOptions { get; } = [15, 24, 30, 60];
 
     public string[] AvailableThemes => ThemeManager.AvailableThemes;
     public AccentPreset[] AccentPresets => ThemeManager.AccentPresets;
@@ -135,6 +148,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(IsDiagnosticsTab));
                 OnPropertyChanged(nameof(IsSettingsTab));
                 if (value == NavTab.Diagnostics) RefreshDiagnostics();
+                if (value != NavTab.Settings && IsTestingMediaDevices)
+                {
+                    CallManager.StopSettingsPreview();
+                    IsTestingMediaDevices = false;
+                }
+                if (value == NavTab.Settings && AvailableCameras.Count == 0 && NativeCodecCapabilities.Count == 0)
+                    RefreshMediaDevicesAndCapabilities();
             }
         }
     }
@@ -447,12 +467,17 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public ICommand AddBroadcastFilesCommand { get; }
     public ICommand ClearBroadcastFilesCommand { get; }
     public ICommand SendBroadcastCommand { get; }
+    public ICommand RefreshMediaDevicesCommand { get; }
+    public ICommand ToggleMediaTestCommand { get; }
+    public ICommand TestSpeakerToneCommand { get; }
+    public ICommand OpenDebugLogFolderCommand { get; }
 
     public MainViewModel(LanMessengerEngine engine, TrayAndToastService tray)
     {
         _engine = engine;
         _tray = tray;
         _dispatcher = WpfApp.Current.Dispatcher;
+        CallManager = new CallManagerService(engine);
         LocalizationService.Instance.LanguageChanged += OnLanguageChanged;
 
         SwitchTabCommand = new RelayCommand(p =>
@@ -703,6 +728,86 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         ClearBroadcastFilesCommand = new RelayCommand(() => BroadcastQueuedPaths.Clear());
         SendBroadcastCommand = new AsyncRelayCommand(SendBroadcastAsync);
+        RefreshMediaDevicesCommand = new RelayCommand(RefreshMediaDevicesAndCapabilities);
+        ToggleMediaTestCommand = new RelayCommand(() =>
+        {
+            if (IsTestingMediaDevices)
+            {
+                CallManager.StopSettingsPreview();
+                IsTestingMediaDevices = false;
+            }
+            else
+            {
+                CallManager.StartSettingsPreview(_engine.Settings.PreferredCameraId, _engine.Settings.PreferredMicId);
+                IsTestingMediaDevices = true;
+            }
+        });
+        TestSpeakerToneCommand = new RelayCommand(() => AudioEnginePipeline.PlayTestTone());
+        OpenDebugLogFolderCommand = new RelayCommand(() =>
+        {
+            string logFile = _engine.FileLogger.CurrentLogFilePath;
+            if (File.Exists(logFile))
+                Process.Start("explorer.exe", $"/select,\"{logFile}\"");
+            else
+                OpenFolderInExplorer(_engine.FileLogger.LogDirectory);
+        });
+
+        CallManager.IncomingCallArrived += (peerId, invite) =>
+        {
+            _incomingCallToast?.DismissWithoutAction();
+            string sub = invite.VideoEnabled
+                ? LocalizationService.Instance["Call.IncomingVideoSubtitle"]
+                : LocalizationService.Instance["Call.IncomingAudioSubtitle"];
+
+            _incomingCallToast = new IncomingCallToastWindow(
+                CallManager.RemoteDisplayName,
+                CallManager.RemoteInitials,
+                sub,
+                onAccept: async withVideo =>
+                {
+                    try
+                    {
+                        var mw = WpfApp.Current.MainWindow;
+                        if (mw is not null)
+                        {
+                            if (!mw.IsVisible) mw.Show();
+                            if (mw.WindowState == WindowState.Minimized) mw.WindowState = WindowState.Normal;
+                            mw.Activate();
+                        }
+
+                        var peerVm = Peers.FirstOrDefault(p => string.Equals(p.DeviceId, peerId, StringComparison.OrdinalIgnoreCase));
+                        if (peerVm is not null)
+                        {
+                            CurrentTab = NavTab.Chat;
+                            ActivateRoomForPeer(peerVm);
+                            if (ActiveRoom is not null)
+                                ActiveRoom.ActiveSubTab = RoomSubTab.Video;
+                        }
+                        await CallManager.AcceptIncomingCallAsync(withVideo);
+                    }
+                    catch (Exception ex)
+                    {
+                        _engine.FileLogger.WriteException("ToastOnAccept", ex);
+                    }
+                },
+                onDecline: async () =>
+                {
+                    try { await CallManager.RejectIncomingCallAsync(); }
+                    catch (Exception ex) { _engine.FileLogger.WriteException("ToastOnDecline", ex); }
+                });
+            _incomingCallToast.Show();
+        };
+
+        CallManager.CallStateChanged += (_, state) =>
+        {
+            if (state != CallState.IncomingRinging)
+            {
+                _incomingCallToast?.DismissWithoutAction();
+                _incomingCallToast = null;
+            }
+        };
+
+        CallManager.CallToastNotice += msg => StatusBanner = msg;
 
         // Engine event subscriptions
         _engine.PeerUpdated += peer => _dispatcher.BeginInvoke(() => UpsertPeer(peer));
@@ -742,6 +847,211 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     }
 
     public AppSettings Settings => _engine.Settings;
+
+    private bool _isTestingMediaDevices;
+    public bool IsTestingMediaDevices
+    {
+        get => _isTestingMediaDevices;
+        set
+        {
+            if (SetProperty(ref _isTestingMediaDevices, value))
+                OnPropertyChanged(nameof(MediaTestButtonLabel));
+        }
+    }
+
+    public string MediaTestButtonLabel => IsTestingMediaDevices
+        ? LocalizationService.Instance["Settings.MediaStopTest"]
+        : LocalizationService.Instance["Settings.MediaStartTest"];
+
+    public string SelectedCameraId
+    {
+        get => _engine.Settings.PreferredCameraId;
+        set
+        {
+            if (_engine.Settings.PreferredCameraId != (value ?? string.Empty))
+            {
+                _engine.Settings.PreferredCameraId = value ?? string.Empty;
+                _engine.SaveSettings();
+                OnPropertyChanged();
+                if (IsTestingMediaDevices)
+                    CallManager.StartSettingsPreview(_engine.Settings.PreferredCameraId, _engine.Settings.PreferredMicId);
+            }
+        }
+    }
+
+    public string SelectedMicId
+    {
+        get => _engine.Settings.PreferredMicId;
+        set
+        {
+            if (_engine.Settings.PreferredMicId != (value ?? string.Empty))
+            {
+                _engine.Settings.PreferredMicId = value ?? string.Empty;
+                _engine.SaveSettings();
+                OnPropertyChanged();
+                if (IsTestingMediaDevices)
+                    CallManager.StartSettingsPreview(_engine.Settings.PreferredCameraId, _engine.Settings.PreferredMicId);
+            }
+        }
+    }
+
+    public string SelectedSpeakerId
+    {
+        get => _engine.Settings.PreferredSpeakerId;
+        set
+        {
+            if (_engine.Settings.PreferredSpeakerId != (value ?? string.Empty))
+            {
+                _engine.Settings.PreferredSpeakerId = value ?? string.Empty;
+                _engine.SaveSettings();
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    public MediaTransportProtocol SelectedMediaTransport
+    {
+        get => _engine.Settings.MediaTransport;
+        set { if (_engine.Settings.MediaTransport != value) { _engine.Settings.MediaTransport = value; _engine.SaveSettings(); OnPropertyChanged(); } }
+    }
+
+    public VideoCodecType SelectedVideoCodec
+    {
+        get => _engine.Settings.PreferredVideoCodec;
+        set { if (_engine.Settings.PreferredVideoCodec != value) { _engine.Settings.PreferredVideoCodec = value; _engine.SaveSettings(); OnPropertyChanged(); } }
+    }
+
+    public AudioCodecType SelectedAudioCodec
+    {
+        get => _engine.Settings.PreferredAudioCodec;
+        set { if (_engine.Settings.PreferredAudioCodec != value) { _engine.Settings.PreferredAudioCodec = value; _engine.SaveSettings(); OnPropertyChanged(); } }
+    }
+
+    public VideoResolutionPreset SelectedVideoResolution
+    {
+        get => _engine.Settings.VideoResolution;
+        set { if (_engine.Settings.VideoResolution != value) { _engine.Settings.VideoResolution = value; _engine.SaveSettings(); OnPropertyChanged(); } }
+    }
+
+    public int SelectedVideoFps
+    {
+        get => _engine.Settings.VideoFps;
+        set { if (_engine.Settings.VideoFps != value) { _engine.Settings.VideoFps = value; _engine.SaveSettings(); OnPropertyChanged(); } }
+    }
+
+    public int VideoBitrateKbps
+    {
+        get => _engine.Settings.VideoBitrateKbps;
+        set { int v = Math.Clamp(value, 300, 15000); if (_engine.Settings.VideoBitrateKbps != v) { _engine.Settings.VideoBitrateKbps = v; _engine.SaveSettings(); OnPropertyChanged(); OnPropertyChanged(nameof(VideoBitrateLabel)); } }
+    }
+
+    public string VideoBitrateLabel => $"{VideoBitrateKbps} kbps";
+
+    public int AudioBitrateKbps
+    {
+        get => _engine.Settings.AudioBitrateKbps;
+        set { int v = Math.Clamp(value, 16, 256); if (_engine.Settings.AudioBitrateKbps != v) { _engine.Settings.AudioBitrateKbps = v; _engine.SaveSettings(); OnPropertyChanged(); } }
+    }
+
+    public bool EnableHardwareAccel
+    {
+        get => _engine.Settings.EnableHardwareAccel;
+        set { if (_engine.Settings.EnableHardwareAccel != value) { _engine.Settings.EnableHardwareAccel = value; _engine.SaveSettings(); OnPropertyChanged(); } }
+    }
+
+    public bool EnableAudioAec
+    {
+        get => _engine.Settings.EnableAudioAec;
+        set { if (_engine.Settings.EnableAudioAec != value) { _engine.Settings.EnableAudioAec = value; _engine.SaveSettings(); OnPropertyChanged(); } }
+    }
+
+    public bool EnableAdaptiveBitrate
+    {
+        get => _engine.Settings.EnableAdaptiveBitrate;
+        set { if (_engine.Settings.EnableAdaptiveBitrate != value) { _engine.Settings.EnableAdaptiveBitrate = value; _engine.SaveSettings(); OnPropertyChanged(); } }
+    }
+
+    public bool MirrorLocalPreview
+    {
+        get => _engine.Settings.MirrorLocalPreview;
+        set { if (_engine.Settings.MirrorLocalPreview != value) { _engine.Settings.MirrorLocalPreview = value; _engine.SaveSettings(); OnPropertyChanged(); } }
+    }
+
+    public bool PushToTalkEnabled
+    {
+        get => _engine.Settings.PushToTalkEnabled;
+        set { if (_engine.Settings.PushToTalkEnabled != value) { _engine.Settings.PushToTalkEnabled = value; _engine.SaveSettings(); OnPropertyChanged(); } }
+    }
+
+    public int MediaUdpPort
+    {
+        get => _engine.Settings.MediaUdpPort;
+        set { if (value is > 0 and <= 65535 && _engine.Settings.MediaUdpPort != value) { _engine.Settings.MediaUdpPort = value; _engine.SaveSettings(); OnPropertyChanged(); } }
+    }
+
+    public int MediaTcpPort
+    {
+        get => _engine.Settings.MediaTcpPort;
+        set { if (value is > 0 and <= 65535 && _engine.Settings.MediaTcpPort != value) { _engine.Settings.MediaTcpPort = value; _engine.SaveSettings(); OnPropertyChanged(); } }
+    }
+
+    public bool EnableDebugLog
+    {
+        get => _engine.Settings.EnableDebugLog;
+        set
+        {
+            if (_engine.Settings.EnableDebugLog != value)
+            {
+                _engine.Settings.EnableDebugLog = value;
+                _engine.SaveSettings();
+                if (value) _engine.FileLogger.Write("SYS", "Debug file logging enabled by user.");
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    public string DebugLogFilePath => _engine.FileLogger.CurrentLogFilePath;
+
+    public void RefreshMediaDevicesAndCapabilities()
+    {
+        _ = Task.Run(() =>
+        {
+            var cams = WindowsMediaProbe.EnumerateCameras();
+            var mics = WindowsMediaProbe.EnumerateAudioDevices(MediaDeviceKind.Microphone);
+            var spks = WindowsMediaProbe.EnumerateAudioDevices(MediaDeviceKind.Speaker);
+            var caps = WindowsMediaProbe.ProbeNativeCodecs();
+
+            _dispatcher.BeginInvoke(() =>
+            {
+                AvailableCameras.Clear();
+                foreach (var c in cams) AvailableCameras.Add(c);
+                if (string.IsNullOrEmpty(SelectedCameraId) && AvailableCameras.Count > 0)
+                {
+                    _engine.Settings.PreferredCameraId = AvailableCameras[0].Id;
+                    OnPropertyChanged(nameof(SelectedCameraId));
+                }
+
+                AvailableMicrophones.Clear();
+                foreach (var m in mics) AvailableMicrophones.Add(m);
+                if (string.IsNullOrEmpty(SelectedMicId) && AvailableMicrophones.Count > 0)
+                {
+                    _engine.Settings.PreferredMicId = AvailableMicrophones[0].Id;
+                    OnPropertyChanged(nameof(SelectedMicId));
+                }
+
+                AvailableSpeakers.Clear();
+                foreach (var s in spks) AvailableSpeakers.Add(s);
+                if (string.IsNullOrEmpty(SelectedSpeakerId) && AvailableSpeakers.Count > 0)
+                {
+                    _engine.Settings.PreferredSpeakerId = AvailableSpeakers[0].Id;
+                    OnPropertyChanged(nameof(SelectedSpeakerId));
+                }
+
+                NativeCodecCapabilities.Clear();
+                foreach (var cap in caps) NativeCodecCapabilities.Add(cap);
+            });
+        });
+    }
 
     public void AdjustChatFontSize(double delta) => ChatFontSize += delta;
 
@@ -1174,6 +1484,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         if (_disposed) return;
         _disposed = true;
         LocalizationService.Instance.LanguageChanged -= OnLanguageChanged;
+        _incomingCallToast?.DismissWithoutAction();
+        CallManager.Dispose();
         foreach (var room in _rooms.Values)
             room.Dispose();
         _rooms.Clear();

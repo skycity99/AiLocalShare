@@ -13,6 +13,8 @@ public sealed class SessionCrypto : IDisposable
     private readonly ECDiffieHellman _ecdh;
     private AesGcm? _txAes;
     private AesGcm? _rxAes;
+    private byte[]? _mediaTxKey;
+    private byte[]? _mediaRxKey;
     private uint _txDirectionTag;
     private uint _rxDirectionTag;
     private long _txCounter;
@@ -72,9 +74,35 @@ public sealed class SessionCrypto : IDisposable
         _rxAes = new AesGcm(rxKey, TagSize);
         _txCounter = 0;
 
+        byte[] mediaL2H = HKDF.DeriveKey(
+            HashAlgorithmName.SHA256,
+            sharedSecret,
+            KeySize,
+            saltBytes,
+            Encoding.UTF8.GetBytes($"AiLocalShare:MediaL2H:{lowId}->{highId}"));
+
+        byte[] mediaH2L = HKDF.DeriveKey(
+            HashAlgorithmName.SHA256,
+            sharedSecret,
+            KeySize,
+            saltBytes,
+            Encoding.UTF8.GetBytes($"AiLocalShare:MediaH2L:{highId}->{lowId}"));
+
+        if (_mediaTxKey is not null) CryptographicOperations.ZeroMemory(_mediaTxKey);
+        if (_mediaRxKey is not null) CryptographicOperations.ZeroMemory(_mediaRxKey);
+        _mediaTxKey = localIsLow ? mediaL2H : mediaH2L;
+        _mediaRxKey = localIsLow ? mediaH2L : mediaL2H;
+
         CryptographicOperations.ZeroMemory(sharedSecret);
         CryptographicOperations.ZeroMemory(lowToHighKey);
         CryptographicOperations.ZeroMemory(highToLowKey);
+    }
+
+    public MediaPacketCrypto? CreateMediaCrypto()
+    {
+        if (_mediaTxKey is null || _mediaRxKey is null || _disposed)
+            return null;
+        return new MediaPacketCrypto(_mediaTxKey, _mediaRxKey, _txDirectionTag ^ 0x4D454400u, _rxDirectionTag ^ 0x4D454400u);
     }
 
     /// <summary>
@@ -127,7 +155,80 @@ public sealed class SessionCrypto : IDisposable
         _disposed = true;
         _txAes?.Dispose();
         _rxAes?.Dispose();
+        if (_mediaTxKey is not null) CryptographicOperations.ZeroMemory(_mediaTxKey);
+        if (_mediaRxKey is not null) CryptographicOperations.ZeroMemory(_mediaRxKey);
         _ecdh.Dispose();
+    }
+}
+
+/// <summary>
+/// Thread-safe AES-256-GCM context dedicated to real-time media packets (UDP/TCP)
+/// so media encryption does not contend with control/file frame counters.
+/// </summary>
+public sealed class MediaPacketCrypto : IDisposable
+{
+    private const int NonceSize = 12;
+    private const int TagSize = 16;
+
+    private readonly AesGcm _txAes;
+    private readonly AesGcm _rxAes;
+    private readonly uint _txTag;
+    private readonly uint _rxTag;
+    private readonly object _txLock = new();
+    private readonly object _rxLock = new();
+    private long _txCounter;
+    private bool _disposed;
+
+    internal MediaPacketCrypto(byte[] txKey, byte[] rxKey, uint txTag, uint rxTag)
+    {
+        _txAes = new AesGcm(txKey, TagSize);
+        _rxAes = new AesGcm(rxKey, TagSize);
+        _txTag = txTag;
+        _rxTag = rxTag;
+    }
+
+    public byte[] Encrypt(ReadOnlySpan<byte> plaintext, ReadOnlySpan<byte> aad = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        long counter = Interlocked.Increment(ref _txCounter);
+        Span<byte> nonce = stackalloc byte[NonceSize];
+        BinaryPrimitives.WriteUInt32BigEndian(nonce[..4], _txTag);
+        BinaryPrimitives.WriteInt64BigEndian(nonce[4..], counter);
+
+        var output = new byte[8 + TagSize + plaintext.Length];
+        BinaryPrimitives.WriteInt64BigEndian(output.AsSpan(0, 8), counter);
+        lock (_txLock)
+        {
+            _txAes.Encrypt(nonce, plaintext, output.AsSpan(8 + TagSize), output.AsSpan(8, TagSize), aad);
+        }
+        return output;
+    }
+
+    public byte[] Decrypt(ReadOnlySpan<byte> encrypted, ReadOnlySpan<byte> aad = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (encrypted.Length < 8 + TagSize)
+            throw new CryptographicException("Encrypted media packet too short.");
+
+        long counter = BinaryPrimitives.ReadInt64BigEndian(encrypted[..8]);
+        Span<byte> nonce = stackalloc byte[NonceSize];
+        BinaryPrimitives.WriteUInt32BigEndian(nonce[..4], _rxTag);
+        BinaryPrimitives.WriteInt64BigEndian(nonce[4..], counter);
+
+        var plaintext = new byte[encrypted.Length - (8 + TagSize)];
+        lock (_rxLock)
+        {
+            _rxAes.Decrypt(nonce, encrypted[(8 + TagSize)..], encrypted.Slice(8, TagSize), plaintext, aad);
+        }
+        return plaintext;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _txAes.Dispose();
+        _rxAes.Dispose();
     }
 }
 

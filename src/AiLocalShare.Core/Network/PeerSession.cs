@@ -37,6 +37,8 @@ public sealed class PeerSession : IDisposable
     public string RemoteDisplayName { get; private set; } = string.Empty;
     public string RemoteMachineName { get; private set; } = string.Empty;
     public string RemoteIpAddress { get; set; } = string.Empty;
+    public int RemoteMediaUdpPort { get; private set; }
+    public int RemoteMediaTcpPort { get; private set; }
     public TransportMode Mode { get; }
     public bool IsEncrypted { get; private set; }
     public string CipherName => IsEncrypted ? "ECDH-P256 + AES-256-GCM" : "Plaintext";
@@ -44,6 +46,8 @@ public sealed class PeerSession : IDisposable
     public DateTime CreatedUtc { get; } = DateTime.UtcNow;
     public int RttMs { get; private set; } = -1;
     public DateTime LastHeartbeatUtc => _lastInboundUtc;
+
+    public MediaPacketCrypto? CreateMediaCrypto() => IsEncrypted ? _crypto.CreateMediaCrypto() : null;
 
     public (int Cwnd, int RtoMs, long Sent, long Retransmitted) RudpStats =>
         _underlyingTransport is ReliableUdpStream rudp
@@ -75,6 +79,8 @@ public sealed class PeerSession : IDisposable
         MachineName = Environment.MachineName,
         TcpPort = _settings.TcpListenPort,
         UdpTransportPort = _settings.UdpTransportPort,
+        MediaUdpPort = _settings.MediaUdpPort,
+        MediaTcpPort = _settings.MediaTcpPort,
         SupportsEncryption = true,
         EnableEncryption = _settings.EnableEncryption,
         SessionSalt = sessionSalt,
@@ -86,6 +92,8 @@ public sealed class PeerSession : IDisposable
         RemoteDeviceId = remoteHello.DeviceId;
         RemoteDisplayName = remoteHello.DisplayName;
         RemoteMachineName = remoteHello.MachineName;
+        RemoteMediaUdpPort = remoteHello.MediaUdpPort > 0 ? remoteHello.MediaUdpPort : _settings.MediaUdpPort;
+        RemoteMediaTcpPort = remoteHello.MediaTcpPort > 0 ? remoteHello.MediaTcpPort : _settings.MediaTcpPort;
 
         bool useEncryption = (_settings.EnableEncryption || remoteHello.EnableEncryption)
             && remoteHello.SupportsEncryption

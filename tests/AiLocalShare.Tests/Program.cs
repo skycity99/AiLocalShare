@@ -43,6 +43,10 @@ internal static class Program
         await RunTestAsync("18. [Half-Open-Fix] Simultaneous Dual-Connect (TCP + RUDP) & RUDP New-Epoch Reconnect", TestSimultaneousConnectAndRudpEpochReconnectAsync);
         await RunTestAsync("19. [Whiteboard-Geo] True Geometric Eraser Cut, Split Transform & Per-Author Undo/Redo", TestWhiteboardGeometryAndCutTransformAsync);
         await RunTestAsync("20. [Whiteboard-Sync] Live Encrypted Whiteboard Op Sync, Asset Transfer & .ailswb Save/Load", TestWhiteboardEncryptedSyncAndPackageAsync);
+        await RunTestAsync("21. [Media-Crypto] Independent MediaPacketCrypto Out-of-Order AES-GCM & Tamper Check", TestMediaPacketCrypto);
+        await RunTestAsync("22. [Media-Signaling+UDP/TCP] Call Signaling, Encrypted UDP Fragmented Video & Media TCP Fallback", TestCallSignalingAndMediaTransportAsync);
+        await RunTestAsync("23. [Media-Settings] Video/Audio Codec, Hardware Accel & Media Transport Settings Persistence", TestMediaSettingsPersistence);
+        await RunTestAsync("24. [DebugLog] File Debug Logger Default-On, Flush & Toggle Persistence", TestDebugLoggerPersistence);
 
         Console.WriteLine();
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
@@ -1299,6 +1303,205 @@ internal static class Program
         finally
         {
             SqliteDatabaseStoreCleanup(root);
+        }
+    }
+
+    private static void TestMediaPacketCrypto()
+    {
+        using var alice = new SessionCrypto();
+        using var bob = new SessionCrypto();
+        string salt = Guid.NewGuid().ToString("N");
+        alice.DeriveSessionKeys(bob.LocalPublicKeySpki, "devA", "devB", salt);
+        bob.DeriveSessionKeys(alice.LocalPublicKeySpki, "devB", "devA", salt);
+
+        using var mAlice = alice.CreateMediaCrypto() ?? throw new Exception("Media crypto null");
+        using var mBob = bob.CreateMediaCrypto() ?? throw new Exception("Media crypto null");
+
+        byte[] p1 = Encoding.UTF8.GetBytes("video-frame-1");
+        byte[] p2 = Encoding.UTF8.GetBytes("video-frame-2");
+        byte[] e1 = mAlice.Encrypt(p1);
+        byte[] e2 = mAlice.Encrypt(p2);
+
+        // Out-of-order decryption (UDP reordering)
+        Assert(mBob.Decrypt(e2).SequenceEqual(p2), "Bob decrypted out-of-order packet 2");
+        Assert(mBob.Decrypt(e1).SequenceEqual(p1), "Bob decrypted packet 1");
+
+        e1[^1] ^= 0x55;
+        bool threw = false;
+        try { mBob.Decrypt(e1); } catch (CryptographicException) { threw = true; }
+        Assert(threw, "Tampered media ciphertext must fail authentication");
+    }
+
+    private static async Task TestCallSignalingAndMediaTransportAsync()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "ails_media_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var cfgA = new SettingsService(Path.Combine(root, "A"));
+            var sA = cfgA.Load();
+            sA.DeviceId = "call-node-A";
+            sA.DisplayName = "CallerA";
+            sA.EnableEncryption = true;
+            sA.DiscoveryPort = 0;
+            sA.TcpListenPort = 0;
+            sA.UdpTransportPort = 0;
+            sA.MediaUdpPort = 0;
+            sA.MediaTcpPort = 0;
+            cfgA.Save(sA);
+
+            var cfgB = new SettingsService(Path.Combine(root, "B"));
+            var sB = cfgB.Load();
+            sB.DeviceId = "call-node-B";
+            sB.DisplayName = "CalleeB";
+            sB.EnableEncryption = true;
+            sB.DiscoveryPort = 0;
+            sB.TcpListenPort = 0;
+            sB.UdpTransportPort = 0;
+            sB.MediaUdpPort = 0;
+            sB.MediaTcpPort = 0;
+            cfgB.Save(sB);
+
+            using var nodeA = new LanMessengerEngine(cfgA);
+            using var nodeB = new LanMessengerEngine(cfgB);
+            nodeA.Start();
+            nodeB.Start();
+
+            var inviteTcs = new TaskCompletionSource<CallInvitePayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var acceptTcs = new TaskCompletionSource<CallAcceptPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var udpVideoTcs = new TaskCompletionSource<ReceivedMediaFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var tcpAudioTcs = new TaskCompletionSource<ReceivedMediaFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            nodeB.CallInviteReceived += (pid, inv) => { if (pid == sA.DeviceId) inviteTcs.TrySetResult(inv); };
+            nodeA.CallAccepted += (pid, acc) => { if (pid == sB.DeviceId) acceptTcs.TrySetResult(acc); };
+            nodeB.MediaTransport.FrameReceived += f =>
+            {
+                if (f.StreamKind == MediaStreamKind.Video) udpVideoTcs.TrySetResult(f);
+                else if (f.StreamKind == MediaStreamKind.Audio) tcpAudioTcs.TrySetResult(f);
+            };
+
+            var peerB = await nodeA.ConnectPeerAsync(nodeA.AddManualPeer("127.0.0.1", nodeB.BoundTcpPort, nodeB.BoundUdpTransportPort).DeviceId);
+            string callId = Guid.NewGuid().ToString("N");
+
+            await nodeA.SendCallInviteAsync(peerB.DeviceId, new CallInvitePayload
+            {
+                CallId = callId,
+                VideoEnabled = true,
+                AudioEnabled = true,
+                Transport = "Udp",
+                VideoCodec = "H264",
+                AudioCodec = "Opus"
+            });
+
+            var recvInvite = await inviteTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(recvInvite.CallId == callId && recvInvite.MediaUdpPort == nodeA.BoundMediaUdpPort, "CallInvite delivered with Media ports");
+
+            var sessA = nodeA.GetActivePeerSession(peerB.DeviceId)!;
+            var sessB = nodeB.GetActivePeerSession(sA.DeviceId)!;
+
+            nodeB.MediaTransport.RegisterCall(callId, IPAddress.Loopback, recvInvite.MediaUdpPort, recvInvite.MediaTcpPort, MediaTransportProtocol.Udp, sessB.CreateMediaCrypto(), connectTcpOutbound: false);
+            await nodeB.SendCallAcceptAsync(sA.DeviceId, new CallAcceptPayload
+            {
+                CallId = callId,
+                VideoEnabled = true,
+                AudioEnabled = true,
+                Transport = "Udp",
+                VideoCodec = "H264",
+                AudioCodec = "Opus"
+            });
+
+            var recvAccept = await acceptTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            nodeA.MediaTransport.RegisterCall(callId, IPAddress.Loopback, recvAccept.MediaUdpPort, recvAccept.MediaTcpPort, MediaTransportProtocol.Udp, sessA.CreateMediaCrypto(), connectTcpOutbound: false);
+
+            // Send large multi-fragment UDP video frame (48 KB > 40 MTU chunks) encrypted with AES-256-GCM
+            byte[] fakeKeyframe = new byte[48 * 1024];
+            Random.Shared.NextBytes(fakeKeyframe);
+            await nodeA.MediaTransport.SendMediaFrameAsync(callId, MediaStreamKind.Video, (byte)VideoCodecType.H264, isKeyframe: true, 1000, fakeKeyframe);
+
+            var rxVideo = await udpVideoTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(rxVideo.IsKeyframe && rxVideo.Payload.SequenceEqual(fakeKeyframe), "Encrypted fragmented UDP video keyframe reconstructed losslessly");
+
+            // Switch live to TCP and send audio frame over dedicated Media TCP socket
+            nodeB.MediaTransport.UpdateCallProtocol(callId, MediaTransportProtocol.Tcp, connectTcpOutbound: false);
+            nodeA.MediaTransport.UpdateCallProtocol(callId, MediaTransportProtocol.Tcp, connectTcpOutbound: true);
+            await Task.Delay(250);
+
+            byte[] fakeOpus = Encoding.UTF8.GetBytes("opus-audio-packet-20ms");
+            await nodeA.MediaTransport.SendMediaFrameAsync(callId, MediaStreamKind.Audio, (byte)AudioCodecType.Opus, isKeyframe: true, 1020, fakeOpus);
+
+            var rxAudio = await tcpAudioTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(rxAudio.Payload.SequenceEqual(fakeOpus), "Encrypted Media TCP audio packet received cleanly");
+
+            nodeA.MediaTransport.UnregisterCall(callId);
+            nodeB.MediaTransport.UnregisterCall(callId);
+        }
+        finally
+        {
+            SqliteDatabaseStoreCleanup(root);
+        }
+    }
+
+    private static void TestMediaSettingsPersistence()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "ails_mcfg_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var svc = new SettingsService(tempDir);
+            var s = svc.Load();
+            s.MediaTransport = MediaTransportProtocol.Tcp;
+            s.PreferredVideoCodec = VideoCodecType.H265;
+            s.PreferredAudioCodec = AudioCodecType.Aac;
+            s.VideoBitrateKbps = 4800;
+            s.VideoResolution = VideoResolutionPreset.P1080;
+            s.VideoFps = 60;
+            s.EnableHardwareAccel = false;
+            s.EnableAudioAec = true;
+            s.MediaUdpPort = 46001;
+            s.MediaTcpPort = 46002;
+            svc.Save(s);
+
+            var s2 = new SettingsService(tempDir).Load();
+            Assert(s2.MediaTransport == MediaTransportProtocol.Tcp, "MediaTransport persisted");
+            Assert(s2.PreferredVideoCodec == VideoCodecType.H265, "PreferredVideoCodec persisted");
+            Assert(s2.PreferredAudioCodec == AudioCodecType.Aac, "PreferredAudioCodec persisted");
+            Assert(s2.VideoBitrateKbps == 4800, "VideoBitrateKbps persisted");
+            Assert(s2.VideoResolution == VideoResolutionPreset.P1080, "VideoResolution persisted");
+            Assert(s2.VideoFps == 60, "VideoFps persisted");
+            Assert(!s2.EnableHardwareAccel, "EnableHardwareAccel persisted");
+            Assert(s2.MediaUdpPort == 46001 && s2.MediaTcpPort == 46002, "Media ports persisted");
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    private static void TestDebugLoggerPersistence()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "ails_dbglog_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var svc = new SettingsService(tempDir);
+            var s = svc.Load();
+            Assert(s.EnableDebugLog, "EnableDebugLog must default to true");
+
+            using (var logger = new AppDebugLogger(tempDir, s.EnableDebugLog))
+            {
+                logger.Write("CALL", "Line1-Enabled");
+                logger.IsEnabled = false;
+                logger.Write("CALL", "Line2-Disabled");
+                logger.IsEnabled = true;
+                logger.Write("CALL", "Line3-Reenabled");
+                using var fs = new FileStream(logger.CurrentLogFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var sr = new StreamReader(fs);
+                string text = sr.ReadToEnd();
+                Assert(text.Contains("Line1-Enabled") && !text.Contains("Line2-Disabled") && text.Contains("Line3-Reenabled"),
+                    "AppDebugLogger honors EnableDebugLog toggle and auto-flushes");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
         }
     }
 }

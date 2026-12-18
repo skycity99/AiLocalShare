@@ -16,9 +16,11 @@ public sealed class SettingsService
 
     public string DataDirectory { get; }
     public string SettingsFilePath { get; }
+    public bool IsCustomDirectory { get; }
 
     public SettingsService(string? customDataDirectory = null)
     {
+        IsCustomDirectory = !string.IsNullOrWhiteSpace(customDataDirectory);
         if (!string.IsNullOrWhiteSpace(customDataDirectory))
         {
             DataDirectory = customDataDirectory;

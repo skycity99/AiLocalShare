@@ -16,6 +16,10 @@ namespace AiLocalShare.App.Views;
 public partial class ChatRoomControl : WpfUserControl
 {
     private ChatRoomViewModel? _boundRoom;
+    private bool _draggingMiniPip;
+    private System.Windows.Point _miniPipDragStart;
+    private double _miniPipOrigX;
+    private double _miniPipOrigY;
 
     public bool ShowPopOutButton
     {
@@ -54,16 +58,66 @@ public partial class ChatRoomControl : WpfUserControl
     private void OnSelectChatSubTabClicked(object sender, RoutedEventArgs e)
     {
         if (_boundRoom is not null)
-            _boundRoom.IsWhiteboardOpen = false;
+            _boundRoom.ActiveSubTab = RoomSubTab.Chat;
     }
 
     private void OnSelectWhiteboardSubTabClicked(object sender, RoutedEventArgs e)
     {
         if (_boundRoom is not null)
         {
-            _boundRoom.IsWhiteboardOpen = true;
+            _boundRoom.ActiveSubTab = RoomSubTab.Whiteboard;
             Dispatcher.BeginInvoke(() => EmbeddedWhiteboard.Focus());
         }
+    }
+
+    private void OnSelectVideoSubTabClicked(object sender, RoutedEventArgs e)
+    {
+        if (_boundRoom is not null)
+            _boundRoom.ActiveSubTab = RoomSubTab.Video;
+    }
+
+    private void OnMiniPipMicClicked(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        _boundRoom?.Host.CallManager.ToggleMicMute();
+    }
+
+    private void OnMiniPipCamClicked(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        _boundRoom?.Host.CallManager.ToggleCamera();
+    }
+
+    private async void OnMiniPipHangupClicked(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (_boundRoom is not null)
+            await _boundRoom.Host.CallManager.HangupAsync();
+    }
+
+    private void OnMiniPipMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is FrameworkElement fe && fe.TemplatedParent is System.Windows.Controls.Button) return;
+        _draggingMiniPip = true;
+        _miniPipDragStart = e.GetPosition(this);
+        _miniPipOrigX = MiniPipTransform.X;
+        _miniPipOrigY = MiniPipTransform.Y;
+        MiniPipWindow.CaptureMouse();
+    }
+
+    private void OnMiniPipMouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (!_draggingMiniPip) return;
+        var pos = e.GetPosition(this);
+        MiniPipTransform.X = Math.Clamp(_miniPipOrigX + (pos.X - _miniPipDragStart.X), -(ActualWidth - MiniPipWindow.Width - 28), 10);
+        MiniPipTransform.Y = Math.Clamp(_miniPipOrigY + (pos.Y - _miniPipDragStart.Y), -(ActualHeight - MiniPipWindow.Height - 120), 60);
+    }
+
+    private void OnMiniPipMouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_draggingMiniPip) return;
+        _draggingMiniPip = false;
+        MiniPipWindow.ReleaseMouseCapture();
     }
 
     private void ScrollToBottom()
@@ -82,10 +136,24 @@ public partial class ChatRoomControl : WpfUserControl
 
     private void OnControlPreviewKeyDown(object sender, WpfKeyEventArgs e)
     {
-        if (_boundRoom is null || (Keyboard.Modifiers & ModifierKeys.Control) == 0)
+        if (_boundRoom is null) return;
+
+        if (_boundRoom.IsVideoSubTab && _boundRoom.Host.PushToTalkEnabled && e.Key == Key.Space)
+        {
+            _boundRoom.Host.CallManager.SetPushToTalkHeld(true);
+            e.Handled = true;
+            return;
+        }
+
+        if ((Keyboard.Modifiers & ModifierKeys.Control) == 0)
             return;
 
-        if (e.Key is Key.D0 or Key.NumPad0)
+        if (e.Key == Key.M && _boundRoom.IsCallActiveInRoom)
+        {
+            _boundRoom.Host.CallManager.ToggleMicMute();
+            e.Handled = true;
+        }
+        else if (e.Key is Key.D0 or Key.NumPad0)
         {
             _boundRoom.Host.ChatFontSize = 13.5;
             e.Handled = true;
@@ -100,6 +168,12 @@ public partial class ChatRoomControl : WpfUserControl
             _boundRoom.Host.AdjustChatFontSize(-1.0);
             e.Handled = true;
         }
+    }
+
+    private void OnControlPreviewKeyUp(object sender, WpfKeyEventArgs e)
+    {
+        if (_boundRoom is not null && _boundRoom.IsVideoSubTab && e.Key == Key.Space)
+            _boundRoom.Host.CallManager.SetPushToTalkHeld(false);
     }
 
     private void OnFileCardClicked(object sender, MouseButtonEventArgs e)

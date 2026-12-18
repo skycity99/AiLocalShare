@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net;
 using AiLocalShare.Core.Models;
 using AiLocalShare.Core.Network;
 using AiLocalShare.Core.Storage;
@@ -14,7 +15,9 @@ public sealed class LanMessengerEngine : IDisposable
     private readonly ReliableUdpTransport _rudp;
     private readonly PeerConnectionManager _connManager;
     private readonly FileTransferManager _transfers;
+    private readonly MediaTransportService _mediaTransport;
     private readonly SqliteDatabaseStore _db;
+    private readonly AppDebugLogger _fileLogger;
     private readonly WhiteboardSyncManager _whiteboards = new();
 
     private readonly ConcurrentDictionary<string, PeerInfo> _peers = new(StringComparer.OrdinalIgnoreCase);
@@ -27,13 +30,18 @@ public sealed class LanMessengerEngine : IDisposable
 
     public AppSettings Settings { get; }
     public string DatabasePath => _db.DatabasePath;
+    public AppDebugLogger FileLogger => _fileLogger;
 
     public bool IsUdpDiscoveryListening => _discovery.IsListening;
     public bool IsTcpListening => _connManager.IsTcpListening;
     public int BoundTcpPort => _connManager.BoundTcpPort;
     public int BoundUdpTransportPort => _rudp.BoundPort;
+    public int BoundMediaUdpPort => _mediaTransport.BoundUdpPort;
+    public int BoundMediaTcpPort => _mediaTransport.BoundTcpPort;
     public string? DiscoveryError => _discovery.LastBindError;
     public string? TcpListenError => _connManager.LastTcpListenError;
+
+    public MediaTransportService MediaTransport => _mediaTransport;
 
     public event Action<PeerInfo>? PeerUpdated;
     public event Action<string, string>? PeerMerged; // oldManualId, realDeviceId
@@ -48,6 +56,13 @@ public sealed class LanMessengerEngine : IDisposable
     public event Action<string, WhiteboardSnapshotMessage>? WhiteboardSnapshotReceived;
     public event Action<string, WhiteboardCursorPayload>? WhiteboardCursorReceived;
     public event Action<string, WhiteboardAssetPayload>? WhiteboardAssetReceived;
+    public event Action<string, CallInvitePayload>? CallInviteReceived;
+    public event Action<string, CallAcceptPayload>? CallAccepted;
+    public event Action<string, CallRejectPayload>? CallRejected;
+    public event Action<string, CallHangupPayload>? CallEnded;
+    public event Action<string, CallMediaStatePayload>? CallMediaStateReceived;
+    public event Action<string, CallConfigUpdatePayload>? CallConfigUpdated;
+    public event Action<string, CallKeyframeReqPayload>? CallKeyframeRequested;
 
     public WhiteboardDocument GetWhiteboard(string peerDeviceId) => _whiteboards.GetOrCreateBoard(peerDeviceId);
 
@@ -56,11 +71,16 @@ public sealed class LanMessengerEngine : IDisposable
         _settingsService = settingsService ?? new SettingsService();
         Settings = _settingsService.Load();
 
+        string logDir = _settingsService.IsCustomDirectory
+            ? Path.Combine(_settingsService.DataDirectory, "logs")
+            : Path.Combine(AppContext.BaseDirectory, "logs");
+        _fileLogger = new AppDebugLogger(logDir, Settings.EnableDebugLog);
         _db = new SqliteDatabaseStore(_settingsService.DataDirectory);
         _discovery = new UdpDiscoveryService(Settings, LogDiagnostic);
         _rudp = new ReliableUdpTransport(Settings.UdpTransportPort, LogDiagnostic);
         _connManager = new PeerConnectionManager(Settings, _discovery, _rudp, LogDiagnostic);
         _transfers = new FileTransferManager(Settings, LogDiagnostic);
+        _mediaTransport = new MediaTransportService(Settings.MediaUdpPort, Settings.MediaTcpPort, LogDiagnostic);
 
         _discovery.PeerDiscovered += OnPeerDiscovered;
         _discovery.PeerOfflineSignaled += OnPeerOfflineSignaled;
@@ -91,6 +111,9 @@ public sealed class LanMessengerEngine : IDisposable
     {
         _rudp.Start();
         Settings.UdpTransportPort = _rudp.BoundPort;
+        _mediaTransport.Start();
+        Settings.MediaUdpPort = _mediaTransport.BoundUdpPort;
+        Settings.MediaTcpPort = _mediaTransport.BoundTcpPort;
         _connManager.Start();
         _discovery.Start();
         LogDiagnostic("SYS", $"Engine started. DeviceId={Settings.DeviceId}, Name={Settings.DisplayName}, DB={_db.DatabasePath}");
@@ -100,10 +123,15 @@ public sealed class LanMessengerEngine : IDisposable
     {
         _discovery.Stop();
         _connManager.Stop();
+        _mediaTransport.Stop();
         _rudp.Stop();
     }
 
-    public void SaveSettings() => _settingsService.Save(Settings);
+    public void SaveSettings()
+    {
+        _fileLogger.IsEnabled = Settings.EnableDebugLog;
+        _settingsService.Save(Settings);
+    }
 
     public async Task ApplyTransportPreferenceChangeAsync()
     {
@@ -758,6 +786,55 @@ public sealed class LanMessengerEngine : IDisposable
                         WhiteboardCursorReceived?.Invoke(session.RemoteDeviceId, cursor);
                     break;
                 }
+                case FrameType.CallInvite:
+                {
+                    var invite = FrameCodec.DeserializeJson<CallInvitePayload>(payload);
+                    if (invite is not null)
+                        CallInviteReceived?.Invoke(session.RemoteDeviceId, invite);
+                    break;
+                }
+                case FrameType.CallAccept:
+                {
+                    var accept = FrameCodec.DeserializeJson<CallAcceptPayload>(payload);
+                    if (accept is not null)
+                        CallAccepted?.Invoke(session.RemoteDeviceId, accept);
+                    break;
+                }
+                case FrameType.CallReject:
+                {
+                    var reject = FrameCodec.DeserializeJson<CallRejectPayload>(payload);
+                    if (reject is not null)
+                        CallRejected?.Invoke(session.RemoteDeviceId, reject);
+                    break;
+                }
+                case FrameType.CallHangup:
+                {
+                    var hangup = FrameCodec.DeserializeJson<CallHangupPayload>(payload);
+                    if (hangup is not null)
+                        CallEnded?.Invoke(session.RemoteDeviceId, hangup);
+                    break;
+                }
+                case FrameType.CallMediaState:
+                {
+                    var state = FrameCodec.DeserializeJson<CallMediaStatePayload>(payload);
+                    if (state is not null)
+                        CallMediaStateReceived?.Invoke(session.RemoteDeviceId, state);
+                    break;
+                }
+                case FrameType.CallConfigUpdate:
+                {
+                    var cfg = FrameCodec.DeserializeJson<CallConfigUpdatePayload>(payload);
+                    if (cfg is not null)
+                        CallConfigUpdated?.Invoke(session.RemoteDeviceId, cfg);
+                    break;
+                }
+                case FrameType.CallKeyframeReq:
+                {
+                    var req = FrameCodec.DeserializeJson<CallKeyframeReqPayload>(payload);
+                    if (req is not null)
+                        CallKeyframeRequested?.Invoke(session.RemoteDeviceId, req);
+                    break;
+                }
             }
         }
         catch (Exception ex)
@@ -967,8 +1044,88 @@ public sealed class LanMessengerEngine : IDisposable
         });
     }
 
+    public PeerSession? GetActivePeerSession(string peerDeviceId) => _connManager.GetActiveSession(peerDeviceId);
+
+    public async Task<PeerSession> EnsurePeerSessionAsync(string peerDeviceId, CancellationToken ct = default)
+    {
+        if (!_peers.TryGetValue(peerDeviceId, out var peer))
+            throw new KeyNotFoundException($"Unknown peer: {peerDeviceId}");
+
+        ClearManualDisconnectState(peer);
+        var session = _connManager.GetActiveSession(peerDeviceId)
+            ?? await _connManager.EnsureConnectedAsync(peer, ct).ConfigureAwait(false);
+        if (!session.IsAlive)
+            session = await _connManager.EnsureConnectedAsync(peer, ct).ConfigureAwait(false);
+        var actual = ResolveAndMergePeer(peer, session);
+        _autoReconnectPeers[actual.DeviceId] = 1;
+        return session;
+    }
+
+    public async Task SendCallInviteAsync(string peerDeviceId, CallInvitePayload invite, CancellationToken ct = default)
+    {
+        var session = await EnsurePeerSessionAsync(peerDeviceId, ct).ConfigureAwait(false);
+        invite.MediaUdpPort = _mediaTransport.BoundUdpPort;
+        invite.MediaTcpPort = _mediaTransport.BoundTcpPort;
+        await session.SendControlAsync(FrameType.CallInvite, invite, ct).ConfigureAwait(false);
+    }
+
+    public async Task SendCallAcceptAsync(string peerDeviceId, CallAcceptPayload accept, CancellationToken ct = default)
+    {
+        var session = await EnsurePeerSessionAsync(peerDeviceId, ct).ConfigureAwait(false);
+        accept.MediaUdpPort = _mediaTransport.BoundUdpPort;
+        accept.MediaTcpPort = _mediaTransport.BoundTcpPort;
+        await session.SendControlAsync(FrameType.CallAccept, accept, ct).ConfigureAwait(false);
+    }
+
+    public async Task SendCallRejectAsync(string peerDeviceId, CallRejectPayload reject)
+    {
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is null || !session.IsAlive) return;
+        try { await session.SendControlAsync(FrameType.CallReject, reject).ConfigureAwait(false); } catch { }
+    }
+
+    public async Task SendCallHangupAsync(string peerDeviceId, CallHangupPayload hangup)
+    {
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is null || !session.IsAlive) return;
+        try { await session.SendControlAsync(FrameType.CallHangup, hangup).ConfigureAwait(false); } catch { }
+    }
+
+    public void SendCallMediaState(string peerDeviceId, CallMediaStatePayload state)
+    {
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is null || !session.IsAlive) return;
+        _ = Task.Run(async () =>
+        {
+            try { await session.SendControlAsync(FrameType.CallMediaState, state).ConfigureAwait(false); } catch { }
+        });
+    }
+
+    public void SendCallConfigUpdate(string peerDeviceId, CallConfigUpdatePayload config)
+    {
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is null || !session.IsAlive) return;
+        _ = Task.Run(async () =>
+        {
+            try { await session.SendControlAsync(FrameType.CallConfigUpdate, config).ConfigureAwait(false); } catch { }
+        });
+    }
+
+    public void SendCallKeyframeReq(string peerDeviceId, string callId)
+    {
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is null || !session.IsAlive) return;
+        _ = Task.Run(async () =>
+        {
+            try { await session.SendControlAsync(FrameType.CallKeyframeReq, new CallKeyframeReqPayload { CallId = callId }).ConfigureAwait(false); } catch { }
+        });
+    }
+
+    public void LogMediaDiagnostic(string category, string message) => LogDiagnostic(category, message);
+
     private void LogDiagnostic(string category, string message)
     {
+        _fileLogger.Write(category, message);
         var evt = new DiagnosticEvent { Category = category, Message = message };
         _diagnostics.Enqueue(evt);
         while (_diagnostics.Count > 300)
@@ -981,10 +1138,12 @@ public sealed class LanMessengerEngine : IDisposable
         if (_disposed) return;
         _disposed = true;
         _offlineSweepTimer.Dispose();
+        _mediaTransport.Dispose();
         _transfers.Dispose();
         _connManager.Dispose();
         _rudp.Dispose();
         _discovery.Dispose();
         _db.Dispose();
+        _fileLogger.Dispose();
     }
 }

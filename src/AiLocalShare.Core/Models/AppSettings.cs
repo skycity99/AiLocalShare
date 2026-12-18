@@ -65,6 +65,7 @@ public sealed class AppSettings
     public bool ShowDesktopNotifications { get; set; } = true;
     public bool PlayNotificationSound { get; set; } = true;
     public bool SaveChatHistory { get; set; } = true;
+    public bool EnableDebugLog { get; set; } = true;
 
     // Window Placement
     public double? WindowLeft { get; set; }
@@ -88,4 +89,24 @@ public sealed class AppSettings
         "#EF4444", "#F97316", "#FACC15", "#22C55E",
         "#06B6D4", "#3B82F6", "#8B5CF6", "#EC4899"
     ];
+
+    // Real-time Video & Voice Call Preferences
+    public int MediaUdpPort { get; set; } = 45681;
+    public int MediaTcpPort { get; set; } = 45682;
+    public MediaTransportProtocol MediaTransport { get; set; } = MediaTransportProtocol.Udp;
+    public string PreferredCameraId { get; set; } = string.Empty;
+    public string PreferredMicId { get; set; } = string.Empty;
+    public string PreferredSpeakerId { get; set; } = string.Empty;
+    public VideoCodecType PreferredVideoCodec { get; set; } = VideoCodecType.H264;
+    public AudioCodecType PreferredAudioCodec { get; set; } = AudioCodecType.Opus;
+    public int VideoBitrateKbps { get; set; } = 2500;
+    public int AudioBitrateKbps { get; set; } = 96;
+    public VideoResolutionPreset VideoResolution { get; set; } = VideoResolutionPreset.P720;
+    public int VideoFps { get; set; } = 30;
+    public bool EnableHardwareAccel { get; set; } = true;
+    public bool EnableAudioAec { get; set; } = true;
+    public bool EnableAdaptiveBitrate { get; set; } = true;
+    public bool MirrorLocalPreview { get; set; } = true;
+    public bool PushToTalkEnabled { get; set; } = false;
+    public double SpeakerVolume { get; set; } = 1.0;
 }
