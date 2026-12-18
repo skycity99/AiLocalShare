@@ -7,6 +7,7 @@ using AiLocalShare.Core.Models;
 using AiLocalShare.Core.Network;
 using AiLocalShare.Core.Storage;
 using AiLocalShare.Core.Transfers;
+using AiLocalShare.Core.Whiteboard;
 
 namespace AiLocalShare.Tests;
 
@@ -40,6 +41,8 @@ internal static class Program
         await RunTestAsync("16. [Transfer-Fail] Peer Disconnect Transitions Active Transfer to Failed (Resend)", TestTransferFailOnPeerDisconnectAsync);
         await RunTestAsync("17. [Disconnect-Sync] Repeated A Disconnects -> B Immediately Disconnected", TestRepeatedDisconnectPropagationToRemoteAsync);
         await RunTestAsync("18. [Half-Open-Fix] Simultaneous Dual-Connect (TCP + RUDP) & RUDP New-Epoch Reconnect", TestSimultaneousConnectAndRudpEpochReconnectAsync);
+        await RunTestAsync("19. [Whiteboard-Geo] True Geometric Eraser Cut, Split Transform & Per-Author Undo/Redo", TestWhiteboardGeometryAndCutTransformAsync);
+        await RunTestAsync("20. [Whiteboard-Sync] Live Encrypted Whiteboard Op Sync, Asset Transfer & .ailswb Save/Load", TestWhiteboardEncryptedSyncAndPackageAsync);
 
         Console.WriteLine();
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
@@ -1123,6 +1126,175 @@ internal static class Program
             {
                 throw new Exception($"{ex.Message}\n--- Diag ---\n{string.Join("\n", diagTrace.TakeLast(30))}", ex);
             }
+        }
+        finally
+        {
+            SqliteDatabaseStoreCleanup(root);
+        }
+    }
+
+    private static Task TestWhiteboardGeometryAndCutTransformAsync()
+    {
+        var template = new WhiteboardElement
+        {
+            AuthorDeviceId = "node-a",
+            StrokeColorHex = "#EF4444",
+            StrokeWidth = 4,
+            BrushStyle = WhiteboardBrushStyle.Neon
+        };
+
+        // 1. Horizontal stroke from X=0..200 at Y=50 -> erase across middle (X=100, Y=50, R=20)
+        var stroke = WhiteboardGeometry.CreateStrokeFromWorldPoints(template, [
+            new WhiteboardPoint(0, 50),
+            new WhiteboardPoint(100, 50),
+            new WhiteboardPoint(200, 50)
+        ]);
+
+        var (cut, fragments) = WhiteboardGeometry.CutElementByEraserPath(
+            stroke,
+            [(100, 35), (100, 65)],
+            eraserRadius: 20,
+            authorDeviceId: "node-a");
+
+        Assert(cut, "Stroke middle cut must detect intersection");
+        Assert(fragments.Count == 2, $"Expected 2 split independent fragments, got {fragments.Count}");
+        Assert(fragments[0].Id != stroke.Id && fragments[1].Id != stroke.Id && fragments[0].Id != fragments[1].Id,
+            "Cut fragments must receive unique IDs");
+        Assert(fragments[0].X < 10 && fragments[0].X + fragments[0].Width <= 82,
+            $"Left fragment must terminate near X=80, got [{fragments[0].X:0.#}..{fragments[0].X + fragments[0].Width:0.#}]");
+        Assert(fragments[1].X >= 118 && fragments[1].X + fragments[1].Width >= 198,
+            $"Right fragment must start near X=120, got [{fragments[1].X:0.#}..{fragments[1].X + fragments[1].Width:0.#}]");
+        Assert(fragments[0].BrushStyle == WhiteboardBrushStyle.Neon, "Cut fragments preserve rich brush style");
+
+        // 2. Transform split fragment independently (Move + Resize + Rotate) + test Undo/Redo
+        var doc = new WhiteboardDocument("peer-b");
+        doc.CommitLocalElements("node-a", [stroke]);
+
+        var beforeCut = stroke.Clone();
+        var del = stroke.Clone();
+        del.IsDeleted = true;
+        doc.CommitLocalElements("node-a", [del, fragments[0], fragments[1]], [beforeCut]);
+        Assert(doc.GetLiveElements().Count == 2, "Board should contain 2 live split fragments");
+
+        var movedFrag = fragments[0].Clone();
+        movedFrag.X += 40;
+        movedFrag.Y += 30;
+        movedFrag.Width *= 1.5;
+        movedFrag.Height = 25;
+        movedFrag.RotationDeg = 45;
+        doc.CommitLocalElements("node-a", [movedFrag], [fragments[0]]);
+
+        var liveMoved = doc.GetElement(movedFrag.Id);
+        Assert(liveMoved is not null && Math.Abs(liveMoved.RotationDeg - 45) < 0.01 && liveMoved.Width > fragments[0].Width,
+            "Split fragment retained independent move/resize/rotate transform");
+
+        // Undo transform, then Undo geometric cut -> original uncut stroke is restored cleanly!
+        doc.Undo("node-a");
+        doc.Undo("node-a");
+        var restored = doc.GetLiveElements();
+        Assert(restored.Count == 1 && restored[0].Id == stroke.Id, "Double Undo restored original uncut stroke");
+
+        doc.Redo("node-a");
+        Assert(doc.GetLiveElements().Count == 2, "Redo re-applied geometric cut cleanly");
+
+        return Task.CompletedTask;
+    }
+
+    private static async Task TestWhiteboardEncryptedSyncAndPackageAsync()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "ails_wb_sync_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var cfgA = new SettingsService(Path.Combine(root, "A"));
+            var sA = cfgA.Load();
+            sA.DeviceId = "wb-aaaa";
+            sA.DisplayName = "WBNodeA";
+            sA.DiscoveryPort = 47050;
+            sA.TcpListenPort = 47051;
+            sA.UdpTransportPort = 47052;
+            sA.EnableEncryption = true;
+            cfgA.Save(sA);
+
+            var cfgB = new SettingsService(Path.Combine(root, "B"));
+            var sB = cfgB.Load();
+            sB.DeviceId = "wb-bbbb";
+            sB.DisplayName = "WBNodeB";
+            sB.DiscoveryPort = 47050;
+            sB.TcpListenPort = 47061;
+            sB.UdpTransportPort = 47062;
+            sB.EnableEncryption = true;
+            cfgB.Save(sB);
+
+            using var nodeA = new LanMessengerEngine(cfgA);
+            using var nodeB = new LanMessengerEngine(cfgB);
+            nodeA.Start();
+            nodeB.Start();
+
+            var opOnB = new TaskCompletionSource<WhiteboardOpMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var assetOnB = new TaskCompletionSource<WhiteboardAssetPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+            nodeB.WhiteboardOpReceived += (pid, op) => { if (pid == sA.DeviceId && op.OpType != WhiteboardOpType.StrokePreview) opOnB.TrySetResult(op); };
+            nodeB.WhiteboardAssetReceived += (pid, a) => { if (pid == sA.DeviceId) assetOnB.TrySetResult(a); };
+
+            var peerB = await nodeA.ConnectPeerAsync(nodeA.AddManualPeer("127.0.0.1", nodeB.BoundTcpPort, nodeB.BoundUdpTransportPort).DeviceId);
+
+            // A sends an image asset + editable text + rotated arrow over AES-256-GCM
+            byte[] fakePng = [0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4, 5, 6];
+            string assetId = "img-asset-01";
+            var boardA = nodeA.GetWhiteboard(peerB.DeviceId);
+            boardA.StoreAsset(assetId, fakePng);
+            await nodeA.SendWhiteboardAssetAsync(peerB.DeviceId, new WhiteboardAssetPayload
+            {
+                AssetId = assetId,
+                Base64Data = Convert.ToBase64String(fakePng),
+                Width = 320,
+                Height = 200
+            });
+
+            var textEl = new WhiteboardElement
+            {
+                AuthorDeviceId = sA.DeviceId,
+                Kind = WhiteboardElementKind.Text,
+                X = 120,
+                Y = 90,
+                Width = 220,
+                Height = 54,
+                RotationDeg = 12,
+                Text = "確認此架構圖",
+                FontSize = 20,
+                HasTextBackground = true
+            };
+            var imgEl = new WhiteboardElement
+            {
+                AuthorDeviceId = sA.DeviceId,
+                Kind = WhiteboardElementKind.Image,
+                X = 50,
+                Y = 180,
+                Width = 320,
+                Height = 200,
+                ImageAssetId = assetId
+            };
+            var commitOp = boardA.CommitLocalElements(sA.DeviceId, [textEl, imgEl]);
+            await nodeA.SendWhiteboardOpAsync(peerB.DeviceId, commitOp);
+
+            var recvAsset = await assetOnB.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var recvOp = await opOnB.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(recvAsset.AssetId == assetId, "Encrypted WhiteboardAsset received on B");
+            Assert(recvOp.Elements.Count == 2, "Encrypted WhiteboardOp batch received on B");
+
+            var boardB = nodeB.GetWhiteboard(sA.DeviceId);
+            var bItems = boardB.GetLiveElements();
+            Assert(bItems.Count == 2 && bItems.Any(x => x.Text == "確認此架構圖" && Math.Abs(x.RotationDeg - 12) < 0.01),
+                "Node B board holds synced editable text + image");
+
+            // Save as .ailswb ZIP package & reopen cleanly into fresh snapshot + assets
+            string pkgPath = Path.Combine(root, "saved_board.ailswb");
+            WhiteboardPackageStorage.SavePackage(pkgPath, boardB.CreateSnapshot(), boardB.SnapshotAssets());
+            var (loadedSnap, loadedAssets) = WhiteboardPackageStorage.LoadPackage(pkgPath);
+
+            Assert(loadedSnap.Elements.Count == 2, ".ailswb package restored all editable vector objects");
+            Assert(loadedAssets.TryGetValue(assetId, out var loadedPng) && loadedPng.SequenceEqual(fakePng),
+                ".ailswb package restored binary asset losslessly");
         }
         finally
         {

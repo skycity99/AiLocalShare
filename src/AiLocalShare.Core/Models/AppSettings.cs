@@ -72,4 +72,20 @@ public sealed class AppSettings
     public double WindowWidth { get; set; } = 1180;
     public double WindowHeight { get; set; } = 760;
     public bool WindowMaximized { get; set; } = false;
+
+    // Whiteboard & Capture Preferences
+    public string WhiteboardPaperStyle { get; set; } = "LightPaper";
+    public double? WhiteboardToolBarX { get; set; }
+    public double? WhiteboardToolBarY { get; set; }
+    public bool WhiteboardToolBarVertical { get; set; } = false;
+    public double? WhiteboardInspectorX { get; set; }
+    public double? WhiteboardInspectorY { get; set; }
+    public bool EnableGlobalCaptureHotkey { get; set; } = true;
+    public bool CaptureHideWindow { get; set; } = true;
+    public int CaptureCountdownSeconds { get; set; } = 3;
+    public List<string> RecentWhiteboardColors { get; set; } =
+    [
+        "#EF4444", "#F97316", "#FACC15", "#22C55E",
+        "#06B6D4", "#3B82F6", "#8B5CF6", "#EC4899"
+    ];
 }

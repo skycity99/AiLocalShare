@@ -44,11 +44,27 @@ public partial class ChatRoomControl : WpfUserControl
             _boundRoom.ScrollToBottomRequested += ScrollToBottom;
             if (_boundRoom.Messages is INotifyCollectionChanged newNcc)
                 newNcc.CollectionChanged += OnMessagesChanged;
+            EmbeddedWhiteboard.BindWithEngine(_boundRoom.GetOrCreateWhiteboard(), _boundRoom.Host.Engine);
             ScrollToBottom();
         }
     }
 
     private void OnMessagesChanged(object? sender, NotifyCollectionChangedEventArgs e) => ScrollToBottom();
+
+    private void OnSelectChatSubTabClicked(object sender, RoutedEventArgs e)
+    {
+        if (_boundRoom is not null)
+            _boundRoom.IsWhiteboardOpen = false;
+    }
+
+    private void OnSelectWhiteboardSubTabClicked(object sender, RoutedEventArgs e)
+    {
+        if (_boundRoom is not null)
+        {
+            _boundRoom.IsWhiteboardOpen = true;
+            Dispatcher.BeginInvoke(() => EmbeddedWhiteboard.Focus());
+        }
+    }
 
     private void ScrollToBottom()
     {

@@ -24,6 +24,11 @@ public enum FrameType : byte
     FileDoneAck = 26,
     TrustPrompt = 30,
     TrustResponse = 31,
+    WhiteboardOp = 40,
+    WhiteboardSyncReq = 41,
+    WhiteboardSyncSnapshot = 42,
+    WhiteboardCursor = 43,
+    WhiteboardAsset = 44,
     ErrorNotice = 99
 }
 
@@ -208,6 +213,25 @@ public sealed class ErrorNoticePayload
 {
     public string Code { get; set; } = string.Empty;
     public string Message { get; set; } = string.Empty;
+}
+
+public sealed class WhiteboardCursorPayload
+{
+    public double X { get; set; }
+    public double Y { get; set; }
+    public bool IsVisible { get; set; }
+    public bool IsLaser { get; set; }
+    public string ColorHex { get; set; } = "#EF4444";
+    public string? ActiveStrokeId { get; set; }
+}
+
+public sealed class WhiteboardAssetPayload
+{
+    public string AssetId { get; set; } = string.Empty;
+    public string MimeType { get; set; } = "image/png";
+    public string Base64Data { get; set; } = string.Empty;
+    public int Width { get; set; }
+    public int Height { get; set; }
 }
 
 public static class FileChunkCodec

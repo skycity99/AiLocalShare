@@ -796,6 +796,14 @@
                                         <CheckBox DockPanel.Dock="Right" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding SaveChatHistory}"/>
                                         <TextBlock Text="{Binding [Settings.SaveHistory], Source={x:Static loc:LocalizationService.Instance}}" VerticalAlignment="Center"/>
                                     </DockPanel>
+                                    <DockPanel Margin="0,5">
+                                        <CheckBox DockPanel.Dock="Right" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding EnableGlobalCaptureHotkey}"/>
+                                        <TextBlock Text="啟用全域白板截圖熱鍵 (Ctrl+Shift+A 區域 / Ctrl+Shift+F 全螢幕)" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="0,5">
+                                        <CheckBox DockPanel.Dock="Right" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding CaptureHideWindow}"/>
+                                        <TextBlock Text="螢幕截圖前自動隱藏主視窗（便於擷取背景畫面）" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                    </DockPanel>
 
                                     <DockPanel Margin="0,8,0,2">
                                         <ComboBox DockPanel.Dock="Right" Width="250"

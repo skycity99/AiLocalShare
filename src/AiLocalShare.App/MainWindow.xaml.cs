@@ -12,6 +12,7 @@ public partial class MainWindow : Window
 {
     private readonly MainViewModel _vm;
     private readonly AppSettings _settings;
+    private readonly ScreenCaptureService _captureService = new();
     private bool _forceClosing;
 
     public MainWindow(MainViewModel vm, AppSettings settings)
@@ -24,6 +25,11 @@ public partial class MainWindow : Window
         WindowPlacementHelper.AttachTaskbarSafeMaximize(this);
         RestoreWindowPlacement();
         UpdateMaximizeChrome();
+
+        _captureService.GlobalRegionCaptureTriggered += () => _ = _vm.TriggerGlobalScreenshotToWhiteboardAsync(regionMode: true);
+        _captureService.GlobalFullCaptureTriggered += () => _ = _vm.TriggerGlobalScreenshotToWhiteboardAsync(regionMode: false);
+        _vm.GlobalCaptureHotkeyChanged += () => _captureService.AttachGlobalHotkeys(this, _settings.EnableGlobalCaptureHotkey);
+        SourceInitialized += (_, _) => _captureService.AttachGlobalHotkeys(this, _settings.EnableGlobalCaptureHotkey);
     }
 
     public void ForceClose()
@@ -103,7 +109,12 @@ public partial class MainWindow : Window
         }
         else if (!_forceClosing)
         {
+            _captureService.Dispose();
             (WpfApp.Current as App)?.ExitApplication();
+        }
+        else
+        {
+            _captureService.Dispose();
         }
     }
 }

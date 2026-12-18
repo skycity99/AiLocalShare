@@ -3,6 +3,7 @@ using AiLocalShare.Core.Models;
 using AiLocalShare.Core.Network;
 using AiLocalShare.Core.Storage;
 using AiLocalShare.Core.Transfers;
+using AiLocalShare.Core.Whiteboard;
 
 namespace AiLocalShare.Core;
 
@@ -14,6 +15,7 @@ public sealed class LanMessengerEngine : IDisposable
     private readonly PeerConnectionManager _connManager;
     private readonly FileTransferManager _transfers;
     private readonly SqliteDatabaseStore _db;
+    private readonly WhiteboardSyncManager _whiteboards = new();
 
     private readonly ConcurrentDictionary<string, PeerInfo> _peers = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, List<ChatMessage>> _chatCache = new(StringComparer.OrdinalIgnoreCase);
@@ -42,6 +44,12 @@ public sealed class LanMessengerEngine : IDisposable
     public event Action<FileTransferItem>? TransferUpdated;
     public event Action<FileTransferItem>? IncomingApprovalRequired;
     public event Action<DiagnosticEvent>? DiagnosticLogged;
+    public event Action<string, WhiteboardOpMessage>? WhiteboardOpReceived;
+    public event Action<string, WhiteboardSnapshotMessage>? WhiteboardSnapshotReceived;
+    public event Action<string, WhiteboardCursorPayload>? WhiteboardCursorReceived;
+    public event Action<string, WhiteboardAssetPayload>? WhiteboardAssetReceived;
+
+    public WhiteboardDocument GetWhiteboard(string peerDeviceId) => _whiteboards.GetOrCreateBoard(peerDeviceId);
 
     public LanMessengerEngine(SettingsService? settingsService = null)
     {
@@ -408,6 +416,7 @@ public sealed class LanMessengerEngine : IDisposable
 
         if (sourcePeer.IsManual)
         {
+            _whiteboards.MergePeerId(sourcePeer.DeviceId, targetPeer.DeviceId);
             _peers.TryRemove(sourcePeer.DeviceId, out _);
             PeerMerged?.Invoke(sourcePeer.DeviceId, targetPeer.DeviceId);
         }
@@ -561,6 +570,7 @@ public sealed class LanMessengerEngine : IDisposable
         {
             if (_peers.TryRemove(candidate.DeviceId, out _))
             {
+                _whiteboards.MergePeerId(candidate.DeviceId, realPeer.DeviceId);
                 if (_chatCache.TryRemove(candidate.DeviceId, out var oldMsgs) && oldMsgs.Count > 0)
                 {
                     var targetList = GetChatHistory(realPeer.DeviceId);
@@ -691,6 +701,63 @@ public sealed class LanMessengerEngine : IDisposable
                 case FrameType.FileCancel:
                     await _transfers.HandleFrameAsync(session, type, payload).ConfigureAwait(false);
                     break;
+                case FrameType.WhiteboardOp:
+                {
+                    var op = FrameCodec.DeserializeJson<WhiteboardOpMessage>(payload);
+                    if (op is null) return;
+                    var board = _whiteboards.GetOrCreateBoard(session.RemoteDeviceId);
+                    if (op.OpType == WhiteboardOpType.StrokePreview)
+                    {
+                        foreach (var el in op.Elements)
+                            board.ApplyLivePreview(el);
+                    }
+                    else
+                    {
+                        board.ApplyRemoteOp(op);
+                    }
+                    WhiteboardOpReceived?.Invoke(session.RemoteDeviceId, op);
+                    break;
+                }
+                case FrameType.WhiteboardAsset:
+                {
+                    var asset = FrameCodec.DeserializeJson<WhiteboardAssetPayload>(payload);
+                    if (asset is null || string.IsNullOrWhiteSpace(asset.AssetId)) return;
+                    byte[] raw = Convert.FromBase64String(asset.Base64Data);
+                    var board = _whiteboards.GetOrCreateBoard(session.RemoteDeviceId);
+                    board.StoreAsset(asset.AssetId, raw);
+                    WhiteboardAssetReceived?.Invoke(session.RemoteDeviceId, asset);
+                    break;
+                }
+                case FrameType.WhiteboardSyncReq:
+                {
+                    var board = _whiteboards.GetOrCreateBoard(session.RemoteDeviceId);
+                    foreach (var (assetId, bytes) in board.SnapshotAssets())
+                    {
+                        await session.SendControlAsync(FrameType.WhiteboardAsset, new WhiteboardAssetPayload
+                        {
+                            AssetId = assetId,
+                            Base64Data = Convert.ToBase64String(bytes)
+                        }).ConfigureAwait(false);
+                    }
+                    await session.SendControlAsync(FrameType.WhiteboardSyncSnapshot, board.CreateSnapshot()).ConfigureAwait(false);
+                    break;
+                }
+                case FrameType.WhiteboardSyncSnapshot:
+                {
+                    var snap = FrameCodec.DeserializeJson<WhiteboardSnapshotMessage>(payload);
+                    if (snap is null) return;
+                    var board = _whiteboards.GetOrCreateBoard(session.RemoteDeviceId);
+                    board.ApplyRemoteOrSnapshot(snap, replaceExisting: false);
+                    WhiteboardSnapshotReceived?.Invoke(session.RemoteDeviceId, snap);
+                    break;
+                }
+                case FrameType.WhiteboardCursor:
+                {
+                    var cursor = FrameCodec.DeserializeJson<WhiteboardCursorPayload>(payload);
+                    if (cursor is not null)
+                        WhiteboardCursorReceived?.Invoke(session.RemoteDeviceId, cursor);
+                    break;
+                }
             }
         }
         catch (Exception ex)
@@ -824,6 +891,80 @@ public sealed class LanMessengerEngine : IDisposable
                 PeerUpdated?.Invoke(peer);
             }
         }
+    }
+
+    public void SendWhiteboardPreviewNonBlocking(string peerDeviceId, WhiteboardOpMessage op)
+    {
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is null || !session.IsAlive) return;
+        _ = Task.Run(async () =>
+        {
+            try { await session.SendControlAsync(FrameType.WhiteboardOp, op).ConfigureAwait(false); } catch { }
+        });
+    }
+
+    public async Task SendWhiteboardOpAsync(string peerDeviceId, WhiteboardOpMessage op, CancellationToken ct = default)
+    {
+        if (!_peers.TryGetValue(peerDeviceId, out var peer))
+            return;
+
+        ClearManualDisconnectState(peer);
+        var session = _connManager.GetActiveSession(peerDeviceId)
+            ?? await _connManager.EnsureConnectedAsync(peer, ct).ConfigureAwait(false);
+        var actual = ResolveAndMergePeer(peer, session);
+        _autoReconnectPeers[actual.DeviceId] = 1;
+        await session.SendControlAsync(FrameType.WhiteboardOp, op, ct).ConfigureAwait(false);
+    }
+
+    public async Task SendWhiteboardAssetAsync(string peerDeviceId, WhiteboardAssetPayload asset, CancellationToken ct = default)
+    {
+        if (!_peers.TryGetValue(peerDeviceId, out var peer))
+            return;
+
+        ClearManualDisconnectState(peer);
+        var session = _connManager.GetActiveSession(peerDeviceId)
+            ?? await _connManager.EnsureConnectedAsync(peer, ct).ConfigureAwait(false);
+        var actual = ResolveAndMergePeer(peer, session);
+        _autoReconnectPeers[actual.DeviceId] = 1;
+        await session.SendControlAsync(FrameType.WhiteboardAsset, asset, ct).ConfigureAwait(false);
+    }
+
+    public async Task RequestWhiteboardSyncAsync(string peerDeviceId, CancellationToken ct = default)
+    {
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is null || !session.IsAlive) return;
+        try
+        {
+            await session.SendControlAsync(FrameType.WhiteboardSyncReq, new { req = 1 }, ct).ConfigureAwait(false);
+        }
+        catch { }
+    }
+
+    public async Task SendWhiteboardSnapshotAsync(string peerDeviceId, CancellationToken ct = default)
+    {
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is null || !session.IsAlive) return;
+
+        var board = _whiteboards.GetOrCreateBoard(peerDeviceId);
+        foreach (var (assetId, bytes) in board.SnapshotAssets())
+        {
+            await session.SendControlAsync(FrameType.WhiteboardAsset, new WhiteboardAssetPayload
+            {
+                AssetId = assetId,
+                Base64Data = Convert.ToBase64String(bytes)
+            }, ct).ConfigureAwait(false);
+        }
+        await session.SendControlAsync(FrameType.WhiteboardSyncSnapshot, board.CreateSnapshot(), ct).ConfigureAwait(false);
+    }
+
+    public void SendWhiteboardCursor(string peerDeviceId, WhiteboardCursorPayload cursor)
+    {
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is null || !session.IsAlive) return;
+        _ = Task.Run(async () =>
+        {
+            try { await session.SendControlAsync(FrameType.WhiteboardCursor, cursor).ConfigureAwait(false); } catch { }
+        });
     }
 
     private void LogDiagnostic(string category, string message)

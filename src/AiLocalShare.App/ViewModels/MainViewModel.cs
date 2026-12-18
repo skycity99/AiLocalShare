@@ -34,7 +34,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private readonly Dispatcher _dispatcher;
     private readonly Dictionary<string, ChatRoomViewModel> _rooms = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ChatRoomWindow> _poppedWindows = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, WhiteboardWindow> _whiteboardWindows = new(StringComparer.OrdinalIgnoreCase);
     private bool _disposed;
+
+    public LanMessengerEngine Engine => _engine;
+    public event Action? GlobalCaptureHotkeyChanged;
 
     public ObservableCollection<PeerViewModel> Peers { get; } = [];
     public ObservableCollection<PeerViewModel> FilteredPeers { get; } = [];
@@ -381,6 +385,24 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         get => _engine.Settings.SaveChatHistory;
         set { _engine.Settings.SaveChatHistory = value; OnPropertyChanged(); _engine.SaveSettings(); }
+    }
+
+    public bool EnableGlobalCaptureHotkey
+    {
+        get => _engine.Settings.EnableGlobalCaptureHotkey;
+        set
+        {
+            _engine.Settings.EnableGlobalCaptureHotkey = value;
+            OnPropertyChanged();
+            _engine.SaveSettings();
+            GlobalCaptureHotkeyChanged?.Invoke();
+        }
+    }
+
+    public bool CaptureHideWindow
+    {
+        get => _engine.Settings.CaptureHideWindow;
+        set { _engine.Settings.CaptureHideWindow = value; OnPropertyChanged(); _engine.SaveSettings(); }
     }
 
     public string UdpDiscoveryStatus => _engine.IsUdpDiscoveryListening
@@ -784,11 +806,81 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             _ = room.ConnectAsync();
     }
 
+    public void OpenWhiteboardForPeer(string peerDeviceId)
+    {
+        if (_whiteboardWindows.TryGetValue(peerDeviceId, out var existing))
+        {
+            if (existing.WindowState == WindowState.Minimized)
+                existing.WindowState = WindowState.Normal;
+            existing.Activate();
+            return;
+        }
+
+        ChatRoomViewModel? room = null;
+        if (!_rooms.TryGetValue(peerDeviceId, out room))
+        {
+            var peer = Peers.FirstOrDefault(p => p.DeviceId == peerDeviceId);
+            if (peer is not null)
+            {
+                ActivateRoomForPeer(peer);
+                _rooms.TryGetValue(peerDeviceId, out room);
+            }
+        }
+
+        WhiteboardViewModel wbVm = room is not null
+            ? room.GetOrCreateWhiteboard()
+            : new WhiteboardViewModel(peerDeviceId, "本機草稿白板", _engine);
+
+        var win = new WhiteboardWindow(wbVm, _engine);
+        _whiteboardWindows[peerDeviceId] = win;
+        win.Closed += (_, _) => _whiteboardWindows.Remove(peerDeviceId);
+        win.Show();
+    }
+
+    public async Task TriggerGlobalScreenshotToWhiteboardAsync(bool regionMode)
+    {
+        var result = await ScreenCaptureService.CaptureAsync(regionMode, countdownSeconds: 0, CaptureHideWindow);
+        if (result is null) return;
+
+        // If user has an independent WhiteboardWindow open, route there; otherwise switch active room to Whiteboard tab!
+        if (ActiveRoom is not null && !_whiteboardWindows.ContainsKey(ActiveRoom.PeerDeviceId))
+        {
+            CurrentTab = NavTab.Chat;
+            ActiveRoom.IsWhiteboardOpen = true;
+            var wbVm = ActiveRoom.GetOrCreateWhiteboard();
+            await _dispatcher.InvokeAsync(async () =>
+            {
+                await wbVm.RequestScreenshotPasteAsync(result.PngBytes, result.PixelWidth, result.PixelHeight);
+            });
+            return;
+        }
+
+        string targetId = ActiveRoom?.PeerDeviceId
+            ?? _whiteboardWindows.Keys.FirstOrDefault()
+            ?? SelectedPeer?.DeviceId
+            ?? "local-scratch";
+
+        if (!_whiteboardWindows.ContainsKey(targetId))
+            OpenWhiteboardForPeer(targetId);
+
+        if (_whiteboardWindows.TryGetValue(targetId, out var wbWin))
+        {
+            if (wbWin.WindowState == WindowState.Minimized)
+                wbWin.WindowState = WindowState.Normal;
+            wbWin.Activate();
+            await wbWin.BoardControl.PasteCapturedScreenshotAsync(result.PngBytes, result.PixelWidth, result.PixelHeight);
+        }
+    }
+
     public void CloseAllPoppedWindows()
     {
         foreach (var win in _poppedWindows.Values.ToList())
             win.Close();
         _poppedWindows.Clear();
+
+        foreach (var win in _whiteboardWindows.Values.ToList())
+            win.Close();
+        _whiteboardWindows.Clear();
     }
 
     public void SelectPeerById(string peerDeviceId)

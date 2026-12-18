@@ -19,6 +19,7 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
     private readonly LanMessengerEngine _engine;
     private readonly Dispatcher _dispatcher;
     private readonly DispatcherTimer _typingStopTimer;
+    private WhiteboardViewModel? _whiteboard;
     private bool _isTypingSent;
     private bool _disposed;
 
@@ -85,6 +86,29 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
         set => SetProperty(ref _isActiveInMain, value);
     }
 
+    private bool _isWhiteboardOpen;
+    public bool IsWhiteboardOpen
+    {
+        get => _isWhiteboardOpen;
+        set
+        {
+            if (SetProperty(ref _isWhiteboardOpen, value))
+            {
+                OnPropertyChanged(nameof(IsChatSubTab));
+                if (value) HasWhiteboardActivity = false;
+            }
+        }
+    }
+
+    public bool IsChatSubTab => !IsWhiteboardOpen;
+
+    private bool _hasWhiteboardActivity;
+    public bool HasWhiteboardActivity
+    {
+        get => _hasWhiteboardActivity;
+        set => SetProperty(ref _hasWhiteboardActivity, value);
+    }
+
     public ICommand SendTextCommand { get; }
     public ICommand PickAndSendFilesCommand { get; }
     public ICommand PickAndSendFolderCommand { get; }
@@ -94,6 +118,12 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
     public ICommand ClearHistoryCommand { get; }
     public ICommand ToggleConnectionDetailsCommand { get; }
     public ICommand PopOutCommand { get; }
+    public ICommand SelectChatSubTabCommand { get; }
+    public ICommand SelectWhiteboardSubTabCommand { get; }
+    public ICommand PopOutWhiteboardCommand { get; }
+
+    public WhiteboardViewModel GetOrCreateWhiteboard() =>
+        _whiteboard ??= new WhiteboardViewModel(PeerDeviceId, Peer.EffectiveName, _engine);
 
     public event Action? ScrollToBottomRequested;
 
@@ -133,8 +163,18 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
         });
         ToggleConnectionDetailsCommand = new RelayCommand(() => ShowConnectionDetails = !ShowConnectionDetails);
         PopOutCommand = new RelayCommand(() => Host.PopOutRoom(this));
+        SelectChatSubTabCommand = new RelayCommand(() => IsWhiteboardOpen = false);
+        SelectWhiteboardSubTabCommand = new RelayCommand(() => IsWhiteboardOpen = true);
+        PopOutWhiteboardCommand = new RelayCommand(() => Host.OpenWhiteboardForPeer(PeerDeviceId));
 
+        _engine.WhiteboardOpReceived += OnEngineWhiteboardActivity;
         ReloadMessages();
+    }
+
+    private void OnEngineWhiteboardActivity(string peerId, AiLocalShare.Core.Whiteboard.WhiteboardOpMessage op)
+    {
+        if (string.Equals(peerId, PeerDeviceId, StringComparison.OrdinalIgnoreCase) && !IsWhiteboardOpen)
+            _dispatcher.BeginInvoke(() => HasWhiteboardActivity = true);
     }
 
     public void ReloadMessages()
@@ -350,6 +390,8 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _engine.WhiteboardOpReceived -= OnEngineWhiteboardActivity;
         _typingStopTimer.Stop();
+        _whiteboard?.Dispose();
     }
 }

@@ -1,0 +1,38 @@
+<Window x:Class="AiLocalShare.App.Views.CaptureCountdownWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Width="230" Height="74"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ResizeMode="NoResize">
+    <Border CornerRadius="12" Padding="14,10"
+            Background="{DynamicResource BgCardBrush}"
+            BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1.5">
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+
+            <Border Width="40" Height="40" CornerRadius="20" Background="{DynamicResource AccentBrush}">
+                <TextBlock x:Name="SecondsText" Text="3" Foreground="White" FontSize="20" FontWeight="Bold"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+
+            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="12,0,8,0">
+                <TextBlock x:Name="ModeLabel" Text="倒數螢幕截圖" FontWeight="Bold" FontSize="13"
+                           Foreground="{DynamicResource TextPrimaryBrush}"/>
+                <TextBlock Text="請切換或準備目標畫面" FontSize="11"
+                           Foreground="{DynamicResource TextSecondaryBrush}"/>
+            </StackPanel>
+
+            <Button Grid.Column="2" Content="✕" Click="OnCancelClicked"
+                    Background="Transparent" BorderThickness="0" Foreground="{DynamicResource TextMutedBrush}"
+                    FontSize="14" Cursor="Hand" VerticalAlignment="Center" ToolTip="取消截圖"/>
+        </Grid>
+    </Border>
+</Window>
