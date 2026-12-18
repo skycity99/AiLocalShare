@@ -1448,6 +1448,7 @@ internal static class Program
         {
             var svc = new SettingsService(tempDir);
             var s = svc.Load();
+            Assert(!s.ShareSystemAudioDefault, "ShareSystemAudioDefault defaults to false for privacy");
             s.MediaTransport = MediaTransportProtocol.Tcp;
             s.PreferredVideoCodec = VideoCodecType.H265;
             s.PreferredAudioCodec = AudioCodecType.Aac;
@@ -1456,6 +1457,10 @@ internal static class Program
             s.VideoFps = 60;
             s.EnableHardwareAccel = false;
             s.EnableAudioAec = true;
+            s.ShareSystemAudioDefault = true;
+            s.SystemAudioVolume = 0.75;
+            s.EmojiStayOpen = true;
+            s.RecentEmojis = ["🚀", "👍", "❤️"];
             s.MediaUdpPort = 46001;
             s.MediaTcpPort = 46002;
             svc.Save(s);
@@ -1468,6 +1473,8 @@ internal static class Program
             Assert(s2.VideoResolution == VideoResolutionPreset.P1080, "VideoResolution persisted");
             Assert(s2.VideoFps == 60, "VideoFps persisted");
             Assert(!s2.EnableHardwareAccel, "EnableHardwareAccel persisted");
+            Assert(s2.ShareSystemAudioDefault && Math.Abs(s2.SystemAudioVolume - 0.75) < 0.01, "SystemAudio settings persisted");
+            Assert(s2.EmojiStayOpen && s2.RecentEmojis.SequenceEqual(["🚀", "👍", "❤️"]), "Emoji settings persisted");
             Assert(s2.MediaUdpPort == 46001 && s2.MediaTcpPort == 46002, "Media ports persisted");
         }
         finally

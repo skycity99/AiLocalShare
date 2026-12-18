@@ -108,5 +108,15 @@ public sealed class AppSettings
     public bool EnableAdaptiveBitrate { get; set; } = true;
     public bool MirrorLocalPreview { get; set; } = true;
     public bool PushToTalkEnabled { get; set; } = false;
+    public bool ShareSystemAudioDefault { get; set; } = false;
+    public double SystemAudioVolume { get; set; } = 1.0;
     public double SpeakerVolume { get; set; } = 1.0;
+
+    // Emoji Picker Preferences
+    public bool EmojiStayOpen { get; set; } = false;
+    public List<string> RecentEmojis { get; set; } =
+    [
+        "👍", "❤️", "😂", "🎉", "👌", "🙏", "🔥", "👀",
+        "😊", "🤝", "✅", "💡"
+    ];
 }

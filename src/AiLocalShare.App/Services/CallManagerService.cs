@@ -138,6 +138,20 @@ public sealed class CallManagerService : ObservableObject, IDisposable
         private set => SetProperty(ref _remoteScreenSharing, value);
     }
 
+    private bool _isSystemAudioEnabled;
+    public bool IsSystemAudioEnabled
+    {
+        get => _isSystemAudioEnabled;
+        private set => SetProperty(ref _isSystemAudioEnabled, value);
+    }
+
+    private bool _remoteSystemAudioEnabled;
+    public bool RemoteSystemAudioEnabled
+    {
+        get => _remoteSystemAudioEnabled;
+        private set => SetProperty(ref _remoteSystemAudioEnabled, value);
+    }
+
     private bool _isRecording;
     public bool IsRecording
     {
@@ -305,9 +319,11 @@ public sealed class CallManagerService : ObservableObject, IDisposable
         IsMicMuted = false;
         IsSpeakerMuted = false;
         IsScreenSharing = false;
+        IsSystemAudioEnabled = s.ShareSystemAudioDefault;
         RemoteCameraEnabled = true;
         RemoteMicMuted = false;
         RemoteScreenSharing = false;
+        RemoteSystemAudioEnabled = false;
 
         SetState(CallState.OutgoingRinging, "正在撥號中...");
         _ringTimer.Start();
@@ -359,7 +375,9 @@ public sealed class CallManagerService : ObservableObject, IDisposable
         IsMicMuted = false;
         IsSpeakerMuted = false;
         IsScreenSharing = false;
+        IsSystemAudioEnabled = _engine.Settings.ShareSystemAudioDefault;
         RemoteCameraEnabled = invite.VideoEnabled;
+        RemoteSystemAudioEnabled = false;
 
         Enum.TryParse<MediaTransportProtocol>(invite.Transport, true, out _activeTransport);
         Enum.TryParse<VideoCodecType>(invite.VideoCodec, true, out _activeVideoCodec);
@@ -439,6 +457,23 @@ public sealed class CallManagerService : ObservableObject, IDisposable
     {
         IsMicMuted = !IsMicMuted;
         BroadcastMediaState();
+    }
+
+    public void ToggleSystemAudio()
+    {
+        IsSystemAudioEnabled = !IsSystemAudioEnabled;
+        _audio.SystemAudioVolume = (float)_engine.Settings.SystemAudioVolume;
+        _audio.SetSystemAudioEnabled(IsSystemAudioEnabled);
+        _engine.LogMediaDiagnostic("AUDIO", $"System Audio share toggled: {(IsSystemAudioEnabled ? "ON" : "OFF")}");
+        BroadcastMediaState();
+    }
+
+    public void SetSystemAudioVolume(double volume)
+    {
+        double clamped = Math.Clamp(volume, 0.0, 2.0);
+        _audio.SystemAudioVolume = (float)clamped;
+        _engine.Settings.SystemAudioVolume = clamped;
+        _engine.SaveSettings();
     }
 
     public void ToggleSpeakerMute()
@@ -528,10 +563,11 @@ public sealed class CallManagerService : ObservableObject, IDisposable
         _engine.SaveSettings();
         if (State == CallState.Active)
         {
-            _audio.Start(micId, speakerId, _activeAudioCodec, _audioBitrateKbps, _engine.Settings.EnableAudioAec);
+            _audio.Start(micId, speakerId, _activeAudioCodec, _audioBitrateKbps, _engine.Settings.EnableAudioAec, systemAudioEnabled: IsSystemAudioEnabled);
             _audio.MicMuted = IsMicMuted;
             _audio.SpeakerMuted = IsSpeakerMuted;
             _audio.SpeakerVolume = (float)_engine.Settings.SpeakerVolume;
+            _audio.SystemAudioVolume = (float)_engine.Settings.SystemAudioVolume;
         }
     }
 
@@ -593,7 +629,11 @@ public sealed class CallManagerService : ObservableObject, IDisposable
 
         if (restartAudio)
         {
-            _audio.Start(_engine.Settings.PreferredMicId, _engine.Settings.PreferredSpeakerId, _activeAudioCodec, _audioBitrateKbps, _engine.Settings.EnableAudioAec);
+            _audio.Start(_engine.Settings.PreferredMicId, _engine.Settings.PreferredSpeakerId, _activeAudioCodec, _audioBitrateKbps, _engine.Settings.EnableAudioAec, systemAudioEnabled: IsSystemAudioEnabled);
+            _audio.MicMuted = IsMicMuted;
+            _audio.SpeakerMuted = IsSpeakerMuted;
+            _audio.SpeakerVolume = (float)_engine.Settings.SpeakerVolume;
+            _audio.SystemAudioVolume = (float)_engine.Settings.SystemAudioVolume;
             _activeAudioCodec = _audio.ActualCodec;
         }
 
@@ -747,7 +787,10 @@ public sealed class CallManagerService : ObservableObject, IDisposable
 
         _audio.PushToTalkMode = _engine.Settings.PushToTalkEnabled;
         _audio.SpeakerVolume = (float)_engine.Settings.SpeakerVolume;
-        _audio.Start(_engine.Settings.PreferredMicId, _engine.Settings.PreferredSpeakerId, _activeAudioCodec, _audioBitrateKbps, _engine.Settings.EnableAudioAec);
+        _audio.SystemAudioVolume = (float)_engine.Settings.SystemAudioVolume;
+        _audio.Start(_engine.Settings.PreferredMicId, _engine.Settings.PreferredSpeakerId, _activeAudioCodec, _audioBitrateKbps, _engine.Settings.EnableAudioAec, systemAudioEnabled: IsSystemAudioEnabled);
+        _audio.MicMuted = IsMicMuted;
+        _audio.SpeakerMuted = IsSpeakerMuted;
         _activeAudioCodec = _audio.ActualCodec;
 
         if (IsCameraEnabled)
@@ -842,7 +885,8 @@ public sealed class CallManagerService : ObservableObject, IDisposable
             CallId = _activeCallId,
             MicMuted = IsMicMuted,
             CameraEnabled = IsCameraEnabled,
-            ScreenSharing = IsScreenSharing
+            ScreenSharing = IsScreenSharing,
+            SystemAudioEnabled = IsSystemAudioEnabled
         });
     }
 
@@ -1213,6 +1257,7 @@ public sealed class CallManagerService : ObservableObject, IDisposable
             RemoteMicMuted = state.MicMuted;
             RemoteCameraEnabled = state.CameraEnabled;
             RemoteScreenSharing = state.ScreenSharing;
+            RemoteSystemAudioEnabled = state.SystemAudioEnabled;
             if (!state.CameraEnabled)
                 RemoteVideoBitmap = null;
         });
@@ -1306,8 +1351,15 @@ public sealed class CallManagerService : ObservableObject, IDisposable
             }
 
             string hwTag = _videoEncoder.IsHardware ? "HW" : "SW";
+            string audioSrcTag = (IsMicMuted, IsSystemAudioEnabled) switch
+            {
+                (false, true) => "🎤+💻",
+                (true, true) => "💻",
+                (false, false) => "🎤",
+                (true, false) => "🔇"
+            };
             string rttStr = LatestStats.RttMs >= 0 ? $"{LatestStats.RttMs}ms" : "--";
-            TelemetryHudText = $"{_activeTransport.ToString().ToUpperInvariant()} · {_activeVideoCodec} ({hwTag}) + {_activeAudioCodec} · {_videoHeight}p{_videoFps} · {_currentBitrateKbps / 1000.0:F1} Mbps · RTT {rttStr} · Loss {stats.PacketLossPercent:F1}%";
+            TelemetryHudText = $"{_activeTransport.ToString().ToUpperInvariant()} · {_videoEncoder.ActualCodec} ({hwTag}) + {_activeAudioCodec} {audioSrcTag} · {_videoHeight}p{_videoFps} · {_currentBitrateKbps / 1000.0:F1} Mbps · RTT {rttStr} · Loss {stats.PacketLossPercent:F1}%";
 
             long nowTicks = Environment.TickCount64;
             if (nowTicks - _lastStatLogTicks >= 5000)

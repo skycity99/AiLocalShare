@@ -29,6 +29,7 @@ public partial class WhiteboardControl : WpfUserControl
 {
     private LanMessengerEngine? _hostEngine;
     private WhiteboardViewModel? _vm;
+    private bool _isPickingEmoji;
     private readonly DispatcherTimer _laserTimer;
     private readonly Dictionary<string, LaserStrokeTrail> _remoteLaserByPeer = new();
 
@@ -1386,10 +1387,24 @@ public partial class WhiteboardControl : WpfUserControl
         _editingTextModel.TextBackgroundHex = _vm.TextBackgroundHex;
         _editingTextModel.StrokeColorHex = _vm.SelectedColorHex;
 
-        // Auto-measure height cleanly for multiline wrapping
+        // Auto-measure height cleanly for multiline wrapping (including color emojis)
         int lines = Math.Max(1, txt.Split('\n').Length);
         _editingTextModel.Width = Math.Max(_editingTextModel.Width, 160);
-        _editingTextModel.Height = Math.Max(_editingTextModel.Height, lines * (_editingTextModel.FontSize * 1.45) + 14);
+        double minH = lines * (_editingTextModel.FontSize * 1.45) + 14;
+        if (ColorEmojiRenderer.ContainsEmoji(txt))
+        {
+            var measured = ColorEmojiRenderer.RenderTextBlockWithColorEmoji(
+                txt,
+                _editingTextModel.FontFamily,
+                _editingTextModel.FontSize,
+                _editingTextModel.FontBold,
+                _editingTextModel.FontItalic,
+                System.Windows.Media.Colors.White,
+                Math.Max(24, _editingTextModel.Width - 12));
+            if (measured.HasValue)
+                minH = Math.Max(minH, measured.Value.LogicalHeight + 10);
+        }
+        _editingTextModel.Height = Math.Max(_editingTextModel.Height, minH);
 
         _vm.CommitAndBroadcast([_editingTextModel], beforeState is not null ? [beforeState] : null);
         Surface.SelectedIds.Clear();
@@ -1409,6 +1424,11 @@ public partial class WhiteboardControl : WpfUserControl
             Surface.Redraw();
             e.Handled = true;
         }
+        else if (e.Key == Key.E && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
+        {
+            e.Handled = true;
+            OnWbEmojiClicked(sender, e);
+        }
         else if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
         {
             CommitInlineTextIfOpen();
@@ -1416,8 +1436,78 @@ public partial class WhiteboardControl : WpfUserControl
         }
     }
 
-    private void OnInlineTextLostFocus(object sender, RoutedEventArgs e) => CommitInlineTextIfOpen();
+    private void OnEyedropperClicked(object sender, RoutedEventArgs e) => LaunchGlobalEyedropper();
+
+    private void LaunchGlobalEyedropper()
+    {
+        if (_vm is null) return;
+
+        var preTool = (_vm.IsAnyDrawBrush || _vm.IsAnyShapeTool || _vm.IsTextTool || _vm.IsCalloutTool)
+            ? _vm.ActiveTool
+            : WhiteboardTool.Pen;
+
+        _vm.ActiveTool = WhiteboardTool.Eyedropper;
+        var picked = ScreenColorPickerWindow.PickColor(Window.GetWindow(this));
+        if (picked is { } c)
+        {
+            _vm.SelectedColorHex = $"#{c.R:X2}{c.G:X2}{c.B:X2}";
+            _vm.StatusMessage = $"已吸取全域螢幕顏色 {_vm.SelectedColorHex}";
+        }
+        else
+        {
+            _vm.StatusMessage = "已取消吸管取色";
+        }
+
+        _vm.ActiveTool = preTool;
+    }
+
+    private void OnInlineTextLostFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (_isPickingEmoji || WbEmojiPopup.IsOpen || WbEmojiBtn.IsKeyboardFocusWithin || WbEmojiBtn.IsMouseOver)
+            return;
+        CommitInlineTextIfOpen();
+    }
+
     private void OnCommitInlineTextClicked(object sender, RoutedEventArgs e) => CommitInlineTextIfOpen();
+
+    private void OnWbEmojiClicked(object sender, RoutedEventArgs e)
+    {
+        _isPickingEmoji = true;
+        if (WbEmojiPicker.Tag is null)
+        {
+            WbEmojiPicker.Tag = true;
+            WbEmojiPicker.BindEngine(_hostEngine, allowQuickSend: true);
+            WbEmojiPicker.EmojiPicked += args =>
+            {
+                EmojiPickerControl.InsertInto(InlineTextBox, args.Emoji);
+                if (args.SubmitImmediately)
+                {
+                    _isPickingEmoji = false;
+                    WbEmojiPopup.IsOpen = false;
+                    CommitInlineTextIfOpen();
+                    return;
+                }
+                if (!args.StayOpen)
+                {
+                    _isPickingEmoji = false;
+                    WbEmojiPopup.IsOpen = false;
+                    Dispatcher.BeginInvoke(() => InlineTextBox.Focus());
+                }
+            };
+        }
+        WbEmojiPopup.IsOpen = !WbEmojiPopup.IsOpen;
+        if (WbEmojiPopup.IsOpen)
+            WbEmojiPicker.RefreshView();
+        else
+            _isPickingEmoji = false;
+    }
+
+    private void OnWbEmojiPopupClosed(object? sender, EventArgs e)
+    {
+        _isPickingEmoji = false;
+        if (TextEditOverlay.Visibility == Visibility.Visible)
+            Dispatcher.BeginInvoke(() => InlineTextBox.Focus());
+    }
 
     private void PlaceCalloutBadge(WpfPoint worldPt)
     {
@@ -1886,7 +1976,7 @@ public partial class WhiteboardControl : WpfUserControl
                 case Key.R: _vm.ActiveTool = WhiteboardTool.Rect; e.Handled = true; break;
                 case Key.O: _vm.ActiveTool = WhiteboardTool.Ellipse; e.Handled = true; break;
                 case Key.T: _vm.ActiveTool = WhiteboardTool.Text; e.Handled = true; break;
-                case Key.I: _vm.ActiveTool = WhiteboardTool.Eyedropper; e.Handled = true; break;
+                case Key.I: LaunchGlobalEyedropper(); e.Handled = true; break;
                 case Key.OemOpenBrackets:
                     if (_vm.IsAnyEraserTool) _vm.EraserSize -= 4;
                     else _vm.BrushSize -= 2;

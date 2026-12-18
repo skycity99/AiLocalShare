@@ -92,6 +92,9 @@ public partial class VideoCallControl : System.Windows.Controls.UserControl
         MicBtn.Background = new WpfBrush(mgr.IsMicMuted ? WpfColor.FromRgb(220, 38, 38) : WpfColor.FromArgb(40, 255, 255, 255));
         MicBtn.Content = mgr.IsMicMuted ? "🔇" : "🎤";
 
+        SystemAudioBtn.Background = new WpfBrush(mgr.IsSystemAudioEnabled ? WpfColor.FromRgb(34, 197, 94) : WpfColor.FromArgb(40, 255, 255, 255));
+        SystemAudioBtn.Content = mgr.IsSystemAudioEnabled ? "🎵" : "💻";
+
         CamBtn.Background = new WpfBrush(!mgr.IsCameraEnabled ? WpfColor.FromRgb(220, 38, 38) : WpfColor.FromArgb(40, 255, 255, 255));
         CamBtn.Content = mgr.IsCameraEnabled ? "📷" : "🚫";
 
@@ -150,6 +153,7 @@ public partial class VideoCallControl : System.Windows.Controls.UserControl
     }
 
     private void OnToggleMicClicked(object sender, RoutedEventArgs e) => CallMgr?.ToggleMicMute();
+    private void OnToggleSystemAudioClicked(object sender, RoutedEventArgs e) => CallMgr?.ToggleSystemAudio();
     private void OnToggleCamClicked(object sender, RoutedEventArgs e) => CallMgr?.ToggleCamera();
     private void OnToggleSpeakerClicked(object sender, RoutedEventArgs e) => CallMgr?.ToggleSpeakerMute();
     private void OnToggleScreenShareClicked(object sender, RoutedEventArgs e) => CallMgr?.ToggleScreenShare();

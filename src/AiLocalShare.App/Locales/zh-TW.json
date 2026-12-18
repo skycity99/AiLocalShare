@@ -269,7 +269,8 @@
   "Call.ResolutionLabel": "視訊解析度",
   "Call.BitrateLabel": "視訊目標位元率 (Bitrate)",
   "Call.ApplyLiveConfig": "✓ 即時套用設定",
-  "Call.ToggleMicTip": "靜音 / 解除靜音 (Ctrl+M)",
+  "Call.ToggleMicTip": "麥克風 靜音 / 解除靜音 (Ctrl+M)",
+  "Call.ToggleSystemAudioTip": "傳送本機電腦聲音 On / Off（可與麥克風同時混音送出）",
   "Call.ToggleCamTip": "開啟 / 關閉鏡頭",
   "Call.ToggleSpeakerTip": "靜音 / 開啟喇叭",
   "Call.ScreenShareTip": "切換鏡頭 / 分享螢幕畫面",
@@ -293,7 +294,13 @@
   "Settings.EnableAbr": "啟用自適應位元率 (ABR：偵測掉包自動平滑降載)",
   "Settings.MirrorPreview": "本機自拍預覽水平鏡像",
   "Settings.PushToTalk": "啟用 Push-to-Talk（於視訊分頁按住空白鍵說話）",
+  "Settings.ShareSystemAudioDefault": "通話時預設同時傳送本機電腦聲音 (WASAPI Loopback 混音)",
+  "Settings.SystemAudioVolume": "本機電腦聲音混音音量比例",
   "Settings.NativeCodecProbeTitle": "本機 Windows 原生編解碼與硬體加速偵測狀態",
   "Settings.EnableDebugLog": "啟用 Debug Log 輸出至文字檔 (.txt，即時寫入協助除錯)",
-  "Settings.OpenDebugLog": "📂 開啟 Debug Log 檔"
+  "Settings.OpenDebugLog": "📂 開啟 Debug Log 檔",
+  "Emoji.ButtonTip": "插入 Emoji 表情 (Ctrl+E) · 右鍵/Shift+點選可直接送出",
+  "Emoji.SearchPlaceholder": "搜尋表情（如 笑 / heart / ok）...",
+  "Emoji.PinTip": "連選模式：選取後保持面板開啟",
+  "Emoji.QuickSendHint": "左鍵插入 · 右鍵 / Shift+點選 直接送出"
 }

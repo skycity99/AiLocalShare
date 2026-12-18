@@ -27,11 +27,16 @@ public sealed class AudioEnginePipeline : IDisposable
     private Task? _renderTask;
 
     private readonly ConcurrentQueue<(AudioCodecType Codec, byte[] Payload)> _incomingAudioQueue = new();
+    private readonly ConcurrentQueue<byte[]> _loopbackAudioQueue = new();
+    private CancellationTokenSource? _loopbackCts;
+    private Task? _loopbackTask;
     private long _remotePlaybackEnergyTicks;
     private volatile float _remotePlaybackRms;
     private volatile bool _hasEncoderReady;
+    private volatile bool _isRunningPipeline;
     private long _encodedAudioCount;
     private long _decodedAudioCount;
+    private long _loopbackPcmFrames;
     private AudioCodecType _requestedCodec = AudioCodecType.Opus;
     private int _requestedBitrateKbps = 96;
     private bool _disposed;
@@ -47,6 +52,8 @@ public sealed class AudioEnginePipeline : IDisposable
     public volatile bool EnableAec = true;
     public volatile bool PushToTalkMode;
     public volatile bool PushToTalkHeld;
+    public volatile bool SystemAudioEnabled;
+    public volatile float SystemAudioVolume = 1.0f;
     public volatile float SpeakerVolume = 1.0f;
 
     public float LocalInputLevel { get; private set; }
@@ -62,7 +69,7 @@ public sealed class AudioEnginePipeline : IDisposable
         _log = log;
     }
 
-    public void Start(string micId, string speakerId, AudioCodecType codec, int bitrateKbps, bool enableAec, bool receiveOnly = false)
+    public void Start(string micId, string speakerId, AudioCodecType codec, int bitrateKbps, bool enableAec, bool receiveOnly = false, bool systemAudioEnabled = false)
     {
         Stop();
 
@@ -76,6 +83,8 @@ public sealed class AudioEnginePipeline : IDisposable
             BitrateKbps = Math.Clamp(bitrateKbps, 16, 256);
             _requestedBitrateKbps = BitrateKbps;
             EnableAec = enableAec;
+            SystemAudioEnabled = !receiveOnly && systemAudioEnabled;
+            _isRunningPipeline = true;
             ActualCodec = codec == AudioCodecType.Opus ? AudioCodecType.Aac : codec;
 
             _cts = new CancellationTokenSource();
@@ -84,7 +93,38 @@ public sealed class AudioEnginePipeline : IDisposable
             if (!receiveOnly)
                 _captureTask = Task.Run(() => CaptureLoop(ct), ct);
             _renderTask = Task.Run(() => RenderLoop(ct), ct);
+            if (!receiveOnly && SystemAudioEnabled)
+                StartLoopbackWorkerLocked();
         }
+    }
+
+    public void SetSystemAudioEnabled(bool enabled)
+    {
+        lock (_lifecycleLock)
+        {
+            SystemAudioEnabled = enabled;
+            if (!_isRunningPipeline || _disposed) return;
+            if (enabled)
+                StartLoopbackWorkerLocked();
+            else
+                StopLoopbackWorkerLocked();
+        }
+    }
+
+    private void StartLoopbackWorkerLocked()
+    {
+        if (_loopbackTask is not null && !_loopbackTask.IsCompleted) return;
+        try { _loopbackCts?.Dispose(); } catch { }
+        _loopbackCts = new CancellationTokenSource();
+        var lct = _loopbackCts.Token;
+        while (_loopbackAudioQueue.TryDequeue(out _)) { }
+        _loopbackTask = Task.Run(() => LoopbackCaptureLoop(lct), lct);
+    }
+
+    private void StopLoopbackWorkerLocked()
+    {
+        try { _loopbackCts?.Cancel(); } catch { }
+        while (_loopbackAudioQueue.TryDequeue(out _)) { }
     }
 
     public void StartMicTestOnly(string micId)
@@ -104,24 +144,33 @@ public sealed class AudioEnginePipeline : IDisposable
     {
         Task? cap = null;
         Task? ren = null;
+        Task? lb = null;
         lock (_lifecycleLock)
         {
+            _isRunningPipeline = false;
             try { _cts?.Cancel(); } catch { }
+            try { _loopbackCts?.Cancel(); } catch { }
             cap = _captureTask;
             ren = _renderTask;
+            lb = _loopbackTask;
             _captureTask = null;
             _renderTask = null;
+            _loopbackTask = null;
         }
 
         try { cap?.Wait(600); } catch { }
         try { ren?.Wait(600); } catch { }
+        try { lb?.Wait(600); } catch { }
 
         lock (_lifecycleLock)
         {
             _hasEncoderReady = false;
             while (_incomingAudioQueue.TryDequeue(out _)) { }
+            while (_loopbackAudioQueue.TryDequeue(out _)) { }
             try { _cts?.Dispose(); } catch { }
+            try { _loopbackCts?.Dispose(); } catch { }
             _cts = null;
+            _loopbackCts = null;
             LocalInputLevel = 0;
             RemoteOutputLevel = 0;
         }
@@ -255,7 +304,13 @@ public sealed class AudioEnginePipeline : IDisposable
 
             if (device is null)
             {
-                _log("AUDIO", "No microphone capture device available.");
+                _log("AUDIO", "No microphone capture device available; running software clock for System Audio.");
+                var silence = new byte[PcmFrameBytes];
+                while (!ct.IsCancellationRequested)
+                {
+                    ProcessCapturedFrame(silence, testLevelOnly, localEncoder, noMicDevice: true);
+                    Thread.Sleep(FrameDurationMs);
+                }
                 return;
             }
 
@@ -343,37 +398,356 @@ public sealed class AudioEnginePipeline : IDisposable
         }
     }
 
-    private void ProcessCapturedFrame(byte[] pcmFrame, bool testLevelOnly, AudioMftEncoder? encoder)
+    private void ProcessCapturedFrame(byte[] pcmFrame, bool testLevelOnly, AudioMftEncoder? encoder, bool noMicDevice = false)
     {
-        float rms = ComputePcmRms(pcmFrame);
+        float rms = noMicDevice ? 0f : ComputePcmRms(pcmFrame);
         LocalInputLevel = LocalInputLevel * 0.6f + Math.Min(1.0f, rms * 4.0f) * 0.4f;
 
         if (testLevelOnly) return;
 
-        bool gatedOut = MicMuted || (PushToTalkMode && !PushToTalkHeld);
-        if (gatedOut) return;
+        bool micActive = !noMicDevice && !(MicMuted || (PushToTalkMode && !PushToTalkHeld));
+        bool sysActive = SystemAudioEnabled;
 
-        // Lightweight adaptive echo suppression when remote speaker is actively loud
-        if (EnableAec && Environment.TickCount64 - Interlocked.Read(ref _remotePlaybackEnergyTicks) < 120)
+        if (!micActive && !sysActive)
         {
-            float farRms = _remotePlaybackRms;
-            if (farRms > 0.03f && rms < farRms * 0.9f)
-                ScalePcmInPlace(pcmFrame, 0.15f);
+            while (_loopbackAudioQueue.TryDequeue(out _)) { }
+            return;
         }
 
-        LocalPcmCaptured?.Invoke(pcmFrame);
+        byte[]? micSlice = null;
+        if (micActive)
+        {
+            // Lightweight adaptive echo suppression when remote speaker is actively loud
+            if (EnableAec && Environment.TickCount64 - Interlocked.Read(ref _remotePlaybackEnergyTicks) < 120)
+            {
+                float farRms = _remotePlaybackRms;
+                if (farRms > 0.03f && rms < farRms * 0.9f)
+                    ScalePcmInPlace(pcmFrame, 0.15f);
+            }
+            micSlice = pcmFrame;
+        }
+
+        byte[]? sysSlice = null;
+        if (sysActive)
+            _loopbackAudioQueue.TryDequeue(out sysSlice);
+
+        if (micSlice is null && sysSlice is null)
+            return;
+
+        byte[] mixedPcm = MixPcm16(micSlice, sysSlice, SystemAudioVolume);
+
+        LocalPcmCaptured?.Invoke(mixedPcm);
 
         if (encoder is not null && _hasEncoderReady)
         {
-            var packets = encoder.Encode(pcmFrame);
+            var packets = encoder.Encode(mixedPcm);
             foreach (var pkt in packets)
             {
                 long aEnc = Interlocked.Increment(ref _encodedAudioCount);
                 if (aEnc <= 3 || aEnc % 150 == 0)
-                    _log("AENC", $"Encoded AUDIO #{aEnc}: codec={ActualCodec}, bytes={pkt.Length}");
+                    _log("AENC", $"Encoded AUDIO #{aEnc}: codec={ActualCodec}, bytes={pkt.Length}, mic={micActive}, sys={sysSlice is not null}");
                 AudioPacketEncoded?.Invoke(new EncodedAudioPacket(pkt, ActualCodec));
             }
         }
+    }
+
+    private void LoopbackCaptureLoop(CancellationToken ct)
+    {
+        IntPtr avrt = WasapiNative.AvSetMmThreadCharacteristicsW("Pro Audio", out _);
+        IMMDeviceEnumerator? enumerator = null;
+        IMMDevice? device = null;
+        IAudioClient? client = null;
+        IAudioCaptureClient? capClient = null;
+        IntPtr fmtPtr = IntPtr.Zero;
+        bool fmtCoTask = false;
+
+        try
+        {
+            int srcRate = SampleRate;
+            int srcChannels = Channels;
+            int srcBits = BitsPerSample;
+            bool srcIsFloat = false;
+            string modeLabel = "ProcessExcludeSelf";
+
+            // 1. Prefer Windows 10 20348+ / Windows 11 process-isolated loopback (excludes our own remote voice)
+            client = WasapiNative.TryCreateProcessLoopbackClient((uint)Environment.ProcessId);
+            bool initialized = false;
+            if (client is not null)
+            {
+                fmtPtr = AllocPcmWaveFormat(SampleRate, Channels, BitsPerSample);
+                uint flags = WasapiConstants.AUDCLNT_STREAMFLAGS_LOOPBACK
+                           | WasapiConstants.AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+                           | WasapiConstants.AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+                if (client.Initialize(AudioClientShareMode.Shared, flags, 1_000_000, 0, fmtPtr, IntPtr.Zero) >= 0)
+                {
+                    initialized = true;
+                }
+                else
+                {
+                    Marshal.FreeHGlobal(fmtPtr);
+                    fmtPtr = AllocFloatWaveFormat(SampleRate, Channels);
+                    srcBits = 32;
+                    srcIsFloat = true;
+                    if (client.Initialize(AudioClientShareMode.Shared, WasapiConstants.AUDCLNT_STREAMFLAGS_LOOPBACK, 1_000_000, 0, fmtPtr, IntPtr.Zero) >= 0)
+                    {
+                        initialized = true;
+                    }
+                    else
+                    {
+                        Marshal.ReleaseComObject(client);
+                        client = null;
+                        Marshal.FreeHGlobal(fmtPtr);
+                        fmtPtr = IntPtr.Zero;
+                    }
+                }
+            }
+
+            // 2. Fallback to standard eRender endpoint loopback on older Windows builds
+            if (!initialized)
+            {
+                modeLabel = "EndpointLoopback";
+                srcBits = BitsPerSample;
+                srcIsFloat = false;
+                enumerator = WasapiNative.CreateEnumerator();
+                int hr = string.IsNullOrWhiteSpace(SpeakerDeviceId)
+                    ? enumerator.GetDefaultAudioEndpoint(EDataFlow.eRender, ERole.eMultimedia, out device)
+                    : enumerator.GetDevice(SpeakerDeviceId, out device);
+                if (hr < 0 || device is null)
+                    enumerator.GetDefaultAudioEndpoint(EDataFlow.eRender, ERole.eConsole, out device);
+                if (device is null)
+                {
+                    _log("AUDIO", "Loopback failed: no render endpoint available.");
+                    return;
+                }
+
+                var iidClient = WasapiConstants.IID_IAudioClient;
+                if (device.Activate(ref iidClient, 1, IntPtr.Zero, out object clientObj) < 0) return;
+                client = (IAudioClient)clientObj;
+
+                fmtPtr = AllocPcmWaveFormat(SampleRate, Channels, BitsPerSample);
+                uint flags = WasapiConstants.AUDCLNT_STREAMFLAGS_LOOPBACK
+                           | WasapiConstants.AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+                           | WasapiConstants.AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+                if (client.Initialize(AudioClientShareMode.Shared, flags, 1_000_000, 0, fmtPtr, IntPtr.Zero) >= 0)
+                {
+                    initialized = true;
+                }
+                else
+                {
+                    Marshal.FreeHGlobal(fmtPtr);
+                    fmtPtr = IntPtr.Zero;
+                    if (client.GetMixFormat(out IntPtr mixPtr) >= 0 && mixPtr != IntPtr.Zero)
+                    {
+                        fmtPtr = mixPtr;
+                        fmtCoTask = true;
+                        ParseWaveFormat(mixPtr, out srcRate, out srcChannels, out srcBits, out srcIsFloat);
+                        if (client.Initialize(AudioClientShareMode.Shared, WasapiConstants.AUDCLNT_STREAMFLAGS_LOOPBACK, 1_000_000, 0, fmtPtr, IntPtr.Zero) >= 0)
+                            initialized = true;
+                    }
+                }
+            }
+
+            if (!initialized || client is null)
+            {
+                _log("AUDIO", "WASAPI System Audio loopback initialization failed.");
+                return;
+            }
+
+            var iidCap = WasapiConstants.IID_IAudioCaptureClient;
+            if (client.GetService(ref iidCap, out object capObj) < 0) return;
+            capClient = (IAudioCaptureClient)capObj;
+
+            client.Start();
+            _log("AUDIO", $"WASAPI System Audio loopback started (mode={modeLabel}, fmt={srcRate}Hz/{srcChannels}ch/{srcBits}bit{(srcIsFloat ? "F" : "")})");
+
+            var accum = new byte[PcmFrameBytes * 4];
+            int accumLen = 0;
+
+            while (!ct.IsCancellationRequested && SystemAudioEnabled)
+            {
+                if (capClient.GetNextPacketSize(out uint packetFrames) < 0) break;
+                if (packetFrames == 0)
+                {
+                    Thread.Sleep(5);
+                    continue;
+                }
+
+                while (packetFrames > 0 && !ct.IsCancellationRequested && SystemAudioEnabled)
+                {
+                    int hr = capClient.GetBuffer(out IntPtr pData, out uint numFrames, out uint bufFlags, out _, out _);
+                    if (hr < 0) break;
+
+                    try
+                    {
+                        if ((bufFlags & 2 /* AUDCLNT_BUFFERFLAGS_SILENT */) == 0 && pData != IntPtr.Zero && numFrames > 0)
+                        {
+                            byte[] converted = ConvertToPcm48kStereo16(pData, (int)numFrames, srcRate, srcChannels, srcBits, srcIsFloat);
+                            if (accumLen + converted.Length > accum.Length)
+                                Array.Resize(ref accum, accumLen + converted.Length + PcmFrameBytes);
+                            Buffer.BlockCopy(converted, 0, accum, accumLen, converted.Length);
+                            accumLen += converted.Length;
+
+                            while (accumLen >= PcmFrameBytes)
+                            {
+                                var chunk = new byte[PcmFrameBytes];
+                                Buffer.BlockCopy(accum, 0, chunk, 0, PcmFrameBytes);
+                                Buffer.BlockCopy(accum, PcmFrameBytes, accum, 0, accumLen - PcmFrameBytes);
+                                accumLen -= PcmFrameBytes;
+
+                                while (_loopbackAudioQueue.Count >= 10)
+                                    _loopbackAudioQueue.TryDequeue(out _);
+                                _loopbackAudioQueue.Enqueue(chunk);
+                                long lbN = Interlocked.Increment(ref _loopbackPcmFrames);
+                                if (lbN <= 3 || lbN % 150 == 0)
+                                    _log("AUDIO", $"Loopback captured frame #{lbN} (mode={modeLabel})");
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        capClient.ReleaseBuffer(numFrames);
+                    }
+
+                    if (capClient.GetNextPacketSize(out packetFrames) < 0) break;
+                }
+            }
+
+            client.Stop();
+            _log("AUDIO", "WASAPI System Audio loopback stopped.");
+        }
+        catch (Exception ex)
+        {
+            _log("AUDIO", $"Loopback capture error: {ex.Message}");
+        }
+        finally
+        {
+            if (fmtPtr != IntPtr.Zero)
+            {
+                if (fmtCoTask) Marshal.FreeCoTaskMem(fmtPtr);
+                else Marshal.FreeHGlobal(fmtPtr);
+            }
+            if (capClient is not null) Marshal.ReleaseComObject(capClient);
+            if (client is not null) Marshal.ReleaseComObject(client);
+            if (device is not null) Marshal.ReleaseComObject(device);
+            if (enumerator is not null) Marshal.ReleaseComObject(enumerator);
+            if (avrt != IntPtr.Zero) WasapiNative.AvRevertMmThreadCharacteristics(avrt);
+        }
+    }
+
+    public static byte[] MixPcm16(byte[]? micPcm, byte[]? sysPcm, float sysGain = 1.0f)
+    {
+        if (micPcm is null && sysPcm is null) return [];
+        if (micPcm is not null && sysPcm is null) return micPcm;
+        if (micPcm is null && sysPcm is not null)
+        {
+            if (Math.Abs(sysGain - 1.0f) <= 0.02f) return sysPcm;
+            var scaled = new byte[sysPcm.Length];
+            Buffer.BlockCopy(sysPcm, 0, scaled, 0, sysPcm.Length);
+            ScalePcmInPlace(scaled, sysGain);
+            return scaled;
+        }
+
+        int len = Math.Min(micPcm!.Length, sysPcm!.Length);
+        var mixed = new byte[len];
+        int samples = len / 2;
+        for (int i = 0; i < samples; i++)
+        {
+            short m = BitConverter.ToInt16(micPcm, i * 2);
+            short s = BitConverter.ToInt16(sysPcm, i * 2);
+            int sum = m + (int)(s * sysGain);
+            short clamped = (short)Math.Clamp(sum, short.MinValue, short.MaxValue);
+            BitConverter.TryWriteBytes(mixed.AsSpan(i * 2, 2), clamped);
+        }
+        return mixed;
+    }
+
+    private static void ParseWaveFormat(IntPtr ptr, out int rate, out int ch, out int bits, out bool isFloat)
+    {
+        var wf = Marshal.PtrToStructure<WaveFormatEx>(ptr);
+        rate = (int)wf.nSamplesPerSec;
+        ch = wf.nChannels;
+        bits = wf.wBitsPerSample;
+        isFloat = wf.wFormatTag == WasapiConstants.WAVE_FORMAT_IEEE_FLOAT;
+        if (wf.wFormatTag == WasapiConstants.WAVE_FORMAT_EXTENSIBLE && wf.cbSize >= 22)
+        {
+            var ext = Marshal.PtrToStructure<WaveFormatExtensible>(ptr);
+            isFloat = ext.SubFormat == WasapiConstants.KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+        }
+    }
+
+    private static unsafe byte[] ConvertToPcm48kStereo16(IntPtr pData, int numFrames, int srcRate, int srcCh, int srcBits, bool isFloat)
+    {
+        if (numFrames <= 0 || srcCh <= 0 || srcRate <= 0) return [];
+        if (srcRate == SampleRate && srcCh == Channels && srcBits == BitsPerSample && !isFloat)
+        {
+            var direct = new byte[numFrames * Channels * 2];
+            Marshal.Copy(pData, direct, 0, direct.Length);
+            return direct;
+        }
+
+        int outFrames = srcRate == SampleRate
+            ? numFrames
+            : Math.Max(1, (int)((long)numFrames * SampleRate / srcRate));
+        var output = new byte[outFrames * Channels * 2];
+        byte* raw = (byte*)pData;
+        int bytesPerSample = Math.Max(1, srcBits / 8);
+        int srcBlockAlign = srcCh * bytesPerSample;
+
+        short ReadSampleAsPcm16(int frameIdx, int chIdx)
+        {
+            byte* p = raw + frameIdx * srcBlockAlign + chIdx * bytesPerSample;
+            if (isFloat && srcBits == 32)
+            {
+                float f = Math.Clamp(*(float*)p, -1f, 1f);
+                return (short)(f * 32767f);
+            }
+            if (srcBits == 16)
+                return *(short*)p;
+            if (srcBits == 24)
+            {
+                int v = p[0] | (p[1] << 8) | ((sbyte)p[2] << 16);
+                return (short)(v >> 8);
+            }
+            if (srcBits == 32)
+            {
+                int v = *(int*)p;
+                return (short)(v >> 16);
+            }
+            return 0;
+        }
+
+        for (int i = 0; i < outFrames; i++)
+        {
+            int srcIdx = srcRate == SampleRate
+                ? i
+                : Math.Min(numFrames - 1, (int)((long)i * srcRate / SampleRate));
+            short l = ReadSampleAsPcm16(srcIdx, 0);
+            short r = srcCh >= 2 ? ReadSampleAsPcm16(srcIdx, 1) : l;
+            int oIdx = i * 4;
+            output[oIdx] = (byte)(l & 0xFF);
+            output[oIdx + 1] = (byte)((l >> 8) & 0xFF);
+            output[oIdx + 2] = (byte)(r & 0xFF);
+            output[oIdx + 3] = (byte)((r >> 8) & 0xFF);
+        }
+        return output;
+    }
+
+    internal static IntPtr AllocFloatWaveFormat(int sampleRate, int channels)
+    {
+        int blockAlign = channels * 4;
+        var wf = new WaveFormatEx
+        {
+            wFormatTag = WasapiConstants.WAVE_FORMAT_IEEE_FLOAT,
+            nChannels = (ushort)channels,
+            nSamplesPerSec = (uint)sampleRate,
+            wBitsPerSample = 32,
+            nBlockAlign = (ushort)blockAlign,
+            nAvgBytesPerSec = (uint)(sampleRate * blockAlign),
+            cbSize = 0
+        };
+        IntPtr ptr = Marshal.AllocHGlobal(Marshal.SizeOf<WaveFormatEx>());
+        Marshal.StructureToPtr(wf, ptr, false);
+        return ptr;
     }
 
     private void RenderLoop(CancellationToken ct)

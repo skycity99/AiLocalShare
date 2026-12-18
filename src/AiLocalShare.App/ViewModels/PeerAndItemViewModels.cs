@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.IO;
+using System.Text;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using AiLocalShare.App.Localization;
@@ -211,6 +213,41 @@ public sealed class ChatMessageViewModel : ObservableObject
     public BitmapImage? Thumbnail => _thumbnail;
 
     public string Text => Model.Text;
+    public bool IsEmojiOnly => IsText && DetectEmojiOnly(Model.Text);
+    public bool IsStandardText => IsText && !IsEmojiOnly;
+    public IReadOnlyList<BitmapSource> EmojiBubbleIcons => IsEmojiOnly
+        ? Views.ColorEmojiRenderer.RenderGraphemes(Model.Text, 44)
+        : [];
+
+    private static bool DetectEmojiOnly(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        string trimmed = text.Trim();
+        int count = 0;
+        var enumerator = StringInfo.GetTextElementEnumerator(trimmed);
+        while (enumerator.MoveNext())
+        {
+            string elem = enumerator.GetTextElement();
+            if (string.IsNullOrWhiteSpace(elem)) continue;
+            bool hasEmojiScalar = false;
+            foreach (var rune in elem.EnumerateRunes())
+            {
+                int v = rune.Value;
+                if (v is >= 0x1F000 and <= 0x1FAFF ||
+                    v is >= 0x2600 and <= 0x27BF ||
+                    v is >= 0x2300 and <= 0x23FF ||
+                    v == 0x2B50 || v == 0x2B55 || v == 0x203C || v == 0x2049)
+                {
+                    hasEmojiScalar = true;
+                    break;
+                }
+            }
+            if (!hasEmojiScalar) return false;
+            count++;
+            if (count > 3) return false;
+        }
+        return count is >= 1 and <= 3;
+    }
     public string TimestampText => Model.TimestampUtc.ToLocalTime().ToString("HH:mm");
     public string FullTimestampText => Model.TimestampUtc.ToLocalTime().ToString("yyyy/MM/dd HH:mm:ss");
     public string DeliveryText => !Model.IsOutgoing ? "" : Model.DeliveryState switch

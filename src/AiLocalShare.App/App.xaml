@@ -1,7 +1,8 @@
 <Application x:Class="AiLocalShare.App.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:conv="clr-namespace:AiLocalShare.App.Converters">
+             xmlns:conv="clr-namespace:AiLocalShare.App.Converters"
+             xmlns:views="clr-namespace:AiLocalShare.App.Views">
     <Application.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
@@ -14,6 +15,7 @@
             <conv:NotNullOrEmptyToVisibilityConverter x:Key="NotEmptyToVis"/>
             <conv:IntGreaterThanZeroToVisibilityConverter x:Key="IntPosToVis"/>
             <conv:StringEqualsConverter x:Key="StringEq"/>
+            <views:ColorEmojiConverter x:Key="EmojiIconConv"/>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

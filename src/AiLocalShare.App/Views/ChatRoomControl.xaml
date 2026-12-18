@@ -14,255 +14,222 @@
 
     <Grid>
         <DockPanel>
-            <!-- Chat Top Header (Zero-overlap 2-row responsive layout) -->
+            <!-- Chat Top Header (Single-row ultra-compact layout: ~46px height) -->
             <Border DockPanel.Dock="Top" Background="{DynamicResource BgSecondaryBrush}"
-                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="18,10">
+                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="12,6">
                 <Grid>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
-                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" MinWidth="135"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
 
-                    <!-- Row 0: Avatar + Name + Connection Badges (Left) | Action Buttons (Right) -->
-                    <Grid Grid.Row="0">
+                    <!-- Left: Compact Avatar + Name + One-line Status Pill -->
+                    <Grid Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
 
-                        <Grid Grid.Column="0" ClipToBounds="True" VerticalAlignment="Center" Margin="0,0,12,0">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="*" MinWidth="60"/>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-
-                            <Border Grid.Column="0" Width="36" Height="36" CornerRadius="18" Background="{DynamicResource AccentBrush}" Margin="0,0,10,0">
-                                <TextBlock Text="{Binding Peer.Initials}" Foreground="White" FontWeight="Bold"
+                        <Grid Grid.Column="0" Width="30" Height="30" Margin="0,0,9,0" VerticalAlignment="Center">
+                            <Border Width="30" Height="30" CornerRadius="15" Background="{DynamicResource AccentBrush}">
+                                <TextBlock Text="{Binding Peer.Initials}" Foreground="White" FontWeight="Bold" FontSize="11.5"
                                            HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Border>
+                            <Ellipse Width="9" Height="9" Fill="{Binding Peer.ConnectionStateBrush}"
+                                     Stroke="{DynamicResource BgSecondaryBrush}" StrokeThickness="1.5"
+                                     HorizontalAlignment="Right" VerticalAlignment="Bottom"/>
+                        </Grid>
 
-                            <TextBlock Grid.Column="1" Text="{Binding Peer.EffectiveName}" FontSize="15.5" FontWeight="Bold"
-                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding Peer.EffectiveName}" FontSize="13.5" FontWeight="Bold"
+                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                <TextBlock Text=" 📌" FontSize="10.5" VerticalAlignment="Center" Margin="3,0,0,0"
+                                           Visibility="{Binding Peer.IsPinned, Converter={StaticResource BoolToVis}}"/>
+                            </StackPanel>
 
-                            <Button Grid.Column="2" Command="{Binding ToggleConnectionDetailsCommand}"
-                                    ToolTip="{Binding [Chat.ConnectionDetailsToolTip], Source={x:Static loc:LocalizationService.Instance}}"
-                                    Cursor="Hand" Margin="10,0,0,0" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,1,0,0">
+                                <Button Command="{Binding ToggleConnectionDetailsCommand}"
+                                        ToolTip="{Binding [Chat.ConnectionDetailsToolTip], Source={x:Static loc:LocalizationService.Instance}}"
+                                        Cursor="Hand" VerticalAlignment="Center">
+                                    <Button.Template>
+                                        <ControlTemplate TargetType="Button">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="{Binding Peer.TransportLabel}" FontSize="10.5" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource AccentBrush}"/>
+                                                <TextBlock Text=" · " FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}"/>
+                                                <TextBlock Text="{Binding Peer.RttLabel}" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                            </StackPanel>
+                                        </ControlTemplate>
+                                    </Button.Template>
+                                </Button>
+                                <TextBlock Text=" · 🔒" FontSize="10" Foreground="{DynamicResource SuccessBrush}" VerticalAlignment="Center"
+                                           ToolTip="AES-256-GCM 端對端加密"
+                                           Visibility="{Binding Peer.IsEncrypted, Converter={StaticResource BoolToVis}}"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- Center: Compact Segmented Workspace Tabs -->
+                    <Border Grid.Column="1" Background="{DynamicResource BgPrimaryBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                            BorderThickness="1" CornerRadius="7" Padding="2" VerticalAlignment="Center" Margin="0,0,8,0">
+                        <StackPanel Orientation="Horizontal">
+                            <Button Click="OnSelectChatSubTabClicked" Cursor="Hand" Margin="0,0,2,0" ToolTip="對話與傳檔">
                                 <Button.Template>
                                     <ControlTemplate TargetType="Button">
-                                        <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="5" Padding="8,2.5">
-                                            <StackPanel Orientation="Horizontal">
-                                                <Ellipse Width="7" Height="7" Fill="{Binding Peer.ConnectionStateBrush}" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                                                <TextBlock Text="{Binding Peer.ConnectionStateLabel}" FontSize="11.5" FontWeight="Bold"
-                                                           Foreground="{DynamicResource TextPrimaryBrush}"/>
-                                                <TextBlock Text=" · " FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}"/>
-                                                <TextBlock Text="{Binding Peer.TransportLabel}" FontSize="11.5" FontWeight="SemiBold"
-                                                           Foreground="{DynamicResource AccentBrush}"/>
-                                                <TextBlock Text=" · " FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}"/>
-                                                <TextBlock Text="{Binding Peer.RttLabel}" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                            </StackPanel>
+                                        <Border CornerRadius="5" Padding="10,4">
+                                            <Border.Style>
+                                                <Style TargetType="Border">
+                                                    <Setter Property="Background" Value="Transparent"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsChatSubTab}" Value="True">
+                                                            <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Border.Style>
+                                            <TextBlock Text="💬 對話" FontSize="11.5" FontWeight="SemiBold">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsChatSubTab}" Value="True">
+                                                                <Setter Property="Foreground" Value="White"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
                                         </Border>
                                     </ControlTemplate>
                                 </Button.Template>
                             </Button>
 
-                            <Border Grid.Column="3" Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
-                                    CornerRadius="5" Padding="7,2.5" Margin="6,0,0,0" VerticalAlignment="Center"
-                                    Visibility="{Binding Peer.IsEncrypted, Converter={StaticResource BoolToVis}}">
-                                <TextBlock Text="🔒 AES-256-GCM" FontSize="11" Foreground="{DynamicResource SuccessBrush}"/>
-                            </Border>
-                        </Grid>
-
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button Content="{Binding [Call.HeaderVideoBtn], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource PrimaryButtonStyle}"
-                                    Command="{Binding StartVideoCallCommand}" Margin="0,0,4,0" Padding="9,5"
-                                    ToolTip="{Binding [Call.StartVideoCall], Source={x:Static loc:LocalizationService.Instance}}"/>
-                            <Button Content="📞" Style="{StaticResource SecondaryButtonStyle}"
-                                    Command="{Binding StartAudioCallCommand}" Margin="0,0,6,0" Padding="9,5"
-                                    ToolTip="{Binding [Call.StartAudioCall], Source={x:Static loc:LocalizationService.Instance}}"/>
-                            <Button Content="{Binding [Peers.Connect], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource PrimaryButtonStyle}"
-                                    Command="{Binding ConnectCommand}" Margin="0,0,4,0" Padding="10,5"
-                                    Visibility="{Binding Peer.IsDisconnected, Converter={StaticResource BoolToVis}}"
-                                    ToolTip="{Binding [Chat.ConnectToolTip], Source={x:Static loc:LocalizationService.Instance}}"/>
-                            <Button Content="{Binding [Peers.Connecting], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource SecondaryButtonStyle}"
-                                    IsEnabled="False" Margin="0,0,4,0" Padding="10,5"
-                                    Visibility="{Binding Peer.IsConnecting, Converter={StaticResource BoolToVis}}"/>
-                            <Button Content="{Binding [Peers.Disconnect], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource SecondaryButtonStyle}"
-                                    Command="{Binding DisconnectCommand}" Margin="0,0,4,0" Padding="10,5"
-                                    Visibility="{Binding Peer.IsConnected, Converter={StaticResource BoolToVis}}"
-                                    ToolTip="{Binding [Chat.DisconnectToolTip], Source={x:Static loc:LocalizationService.Instance}}"/>
-                            <Button Content="{Binding [Chat.Reconnect], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource GhostButtonStyle}"
-                                    Command="{Binding ConnectCommand}" Margin="0,0,4,0" Padding="8,5"
-                                    Visibility="{Binding Peer.IsConnected, Converter={StaticResource BoolToVis}}"
-                                    ToolTip="{Binding [Chat.ReconnectToolTip], Source={x:Static loc:LocalizationService.Instance}}"/>
-                            <Button x:Name="PopOutBtn" Content="{Binding [Chat.PopOut], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource SecondaryButtonStyle}"
-                                    Command="{Binding PopOutCommand}" Margin="0,0,4,0" Padding="10,5"
-                                    ToolTip="{Binding [Chat.PopOutToolTip], Source={x:Static loc:LocalizationService.Instance}}"/>
-                            <Button Content="🖼 獨立白板" Style="{StaticResource SecondaryButtonStyle}"
-                                    Command="{Binding PopOutWhiteboardCommand}" Margin="0,0,4,0" Padding="10,5"
-                                    ToolTip="將此對話的互動白板彈出為獨立視窗（適合雙螢幕對照）"/>
-                            <Button Content="📌" Style="{StaticResource GhostButtonStyle}"
-                                    Command="{Binding TogglePinCommand}" ToolTip="{Binding [Chat.PinToolTip], Source={x:Static loc:LocalizationService.Instance}}"/>
-                            <Button Content="📝" Style="{StaticResource GhostButtonStyle}"
-                                    Click="OnRenamePeerClicked" ToolTip="{Binding [Chat.RenameToolTip], Source={x:Static loc:LocalizationService.Instance}}"/>
-                            <Button Content="🗑" Style="{StaticResource GhostButtonStyle}"
-                                    Command="{Binding ClearHistoryCommand}" ToolTip="{Binding [Chat.ClearHistoryToolTip], Source={x:Static loc:LocalizationService.Instance}}"/>
-                        </StackPanel>
-                    </Grid>
-
-                    <!-- Row 1: Room Segmented Sub-Tabs (Left) | IP + Heartbeat (Middle) | Zoom + Search (Right) -->
-                    <Grid Grid.Row="1" Margin="46,7,0,0">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-
-                        <!-- Segmented Tab Switcher: 💬 對話與傳檔 | 🎨 互動白板 -->
-                        <Border Grid.Column="0" Background="{DynamicResource BgPrimaryBrush}" BorderBrush="{DynamicResource BorderBrush}"
-                                BorderThickness="1" CornerRadius="8" Padding="3" Margin="0,0,14,0">
-                            <StackPanel Orientation="Horizontal">
-                                <Button Click="OnSelectChatSubTabClicked" Cursor="Hand" Margin="0,0,3,0">
-                                    <Button.Template>
-                                        <ControlTemplate TargetType="Button">
-                                            <Border CornerRadius="6" Padding="12,5">
-                                                <Border.Style>
-                                                    <Style TargetType="Border">
-                                                        <Setter Property="Background" Value="Transparent"/>
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding IsChatSubTab}" Value="True">
-                                                                <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </Border.Style>
-                                                <TextBlock Text="💬 對話與傳檔" FontSize="12" FontWeight="SemiBold">
+                            <Button Click="OnSelectWhiteboardSubTabClicked" Cursor="Hand" Margin="0,0,2,0" ToolTip="互動白板">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border CornerRadius="5" Padding="10,4">
+                                            <Border.Style>
+                                                <Style TargetType="Border">
+                                                    <Setter Property="Background" Value="Transparent"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsWhiteboardOpen}" Value="True">
+                                                            <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Border.Style>
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="🎨 白板" FontSize="11.5" FontWeight="SemiBold">
                                                     <TextBlock.Style>
                                                         <Style TargetType="TextBlock">
                                                             <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>
                                                             <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding IsChatSubTab}" Value="True">
+                                                                <DataTrigger Binding="{Binding IsWhiteboardOpen}" Value="True">
                                                                     <Setter Property="Foreground" Value="White"/>
                                                                 </DataTrigger>
                                                             </Style.Triggers>
                                                         </Style>
                                                     </TextBlock.Style>
                                                 </TextBlock>
-                                            </Border>
-                                        </ControlTemplate>
-                                    </Button.Template>
-                                </Button>
+                                                <Ellipse Width="6" Height="6" Fill="{DynamicResource SuccessBrush}" Margin="5,0,0,0" VerticalAlignment="Center"
+                                                         Visibility="{Binding HasWhiteboardActivity, Converter={StaticResource BoolToVis}}"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </ControlTemplate>
+                                </Button.Template>
+                            </Button>
 
-                                <Button Click="OnSelectWhiteboardSubTabClicked" Cursor="Hand" Margin="0,0,3,0">
-                                    <Button.Template>
-                                        <ControlTemplate TargetType="Button">
-                                            <Border CornerRadius="6" Padding="12,5">
-                                                <Border.Style>
-                                                    <Style TargetType="Border">
-                                                        <Setter Property="Background" Value="Transparent"/>
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding IsWhiteboardOpen}" Value="True">
-                                                                <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </Border.Style>
-                                                <StackPanel Orientation="Horizontal">
-                                                    <TextBlock Text="🎨 互動白板" FontSize="12" FontWeight="SemiBold">
-                                                        <TextBlock.Style>
-                                                            <Style TargetType="TextBlock">
-                                                                <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>
-                                                                <Style.Triggers>
-                                                                    <DataTrigger Binding="{Binding IsWhiteboardOpen}" Value="True">
-                                                                        <Setter Property="Foreground" Value="White"/>
-                                                                    </DataTrigger>
-                                                                </Style.Triggers>
-                                                            </Style>
-                                                        </TextBlock.Style>
-                                                    </TextBlock>
-                                                    <Ellipse Width="7" Height="7" Fill="{DynamicResource SuccessBrush}" Margin="6,0,0,0" VerticalAlignment="Center"
-                                                             Visibility="{Binding HasWhiteboardActivity, Converter={StaticResource BoolToVis}}"/>
-                                                </StackPanel>
-                                            </Border>
-                                        </ControlTemplate>
-                                    </Button.Template>
-                                </Button>
+                            <Button Click="OnSelectVideoSubTabClicked" Cursor="Hand" ToolTip="{Binding [Call.VideoSubTab], Source={x:Static loc:LocalizationService.Instance}}">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border CornerRadius="5" Padding="10,4">
+                                            <Border.Style>
+                                                <Style TargetType="Border">
+                                                    <Setter Property="Background" Value="Transparent"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsVideoSubTab}" Value="True">
+                                                            <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Border.Style>
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="📹 視訊" FontSize="11.5" FontWeight="SemiBold">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsVideoSubTab}" Value="True">
+                                                                    <Setter Property="Foreground" Value="White"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                                <Ellipse Width="6" Height="6" Fill="#22C55E" Margin="5,0,0,0" VerticalAlignment="Center"
+                                                         Visibility="{Binding IsCallActiveInRoom, Converter={StaticResource BoolToVis}}"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </ControlTemplate>
+                                </Button.Template>
+                            </Button>
+                        </StackPanel>
+                    </Border>
 
-                                <Button Click="OnSelectVideoSubTabClicked" Cursor="Hand">
-                                    <Button.Template>
-                                        <ControlTemplate TargetType="Button">
-                                            <Border CornerRadius="6" Padding="12,5">
-                                                <Border.Style>
-                                                    <Style TargetType="Border">
-                                                        <Setter Property="Background" Value="Transparent"/>
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding IsVideoSubTab}" Value="True">
-                                                                <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </Border.Style>
-                                                <StackPanel Orientation="Horizontal">
-                                                    <TextBlock Text="{Binding [Call.VideoSubTab], Source={x:Static loc:LocalizationService.Instance}}" FontSize="12" FontWeight="SemiBold">
-                                                        <TextBlock.Style>
-                                                            <Style TargetType="TextBlock">
-                                                                <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>
-                                                                <Style.Triggers>
-                                                                    <DataTrigger Binding="{Binding IsVideoSubTab}" Value="True">
-                                                                        <Setter Property="Foreground" Value="White"/>
-                                                                    </DataTrigger>
-                                                                </Style.Triggers>
-                                                            </Style>
-                                                        </TextBlock.Style>
-                                                    </TextBlock>
-                                                    <Ellipse Width="7" Height="7" Fill="#22C55E" Margin="6,0,0,0" VerticalAlignment="Center"
-                                                             Visibility="{Binding IsCallActiveInRoom, Converter={StaticResource BoolToVis}}"/>
-                                                </StackPanel>
-                                            </Border>
-                                        </ControlTemplate>
-                                    </Button.Template>
-                                </Button>
+                    <!-- Right: Compact Search + Video/Audio Call + Overflow Menu -->
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Command="{Binding Host.ResetChatFontSizeCommand}"
+                                Visibility="{Binding Host.IsCustomZoom, Converter={StaticResource BoolToVis}}"
+                                ToolTip="{Binding [Chat.ZoomResetToolTip], Source={x:Static loc:LocalizationService.Instance}}"
+                                Style="{StaticResource SecondaryButtonStyle}"
+                                Padding="7,3.5" Margin="0,0,6,0" FontSize="11">
+                            <TextBlock Text="{Binding Host.ChatZoomButtonText}"/>
+                        </Button>
+
+                        <Grid Width="138" Margin="0,0,6,0"
+                              Visibility="{Binding IsChatSubTab, Converter={StaticResource BoolToVis}}">
+                            <TextBox Style="{StaticResource ModernTextBoxStyle}" FontSize="11.5" Padding="8,4"
+                                     Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
+                                     ToolTip="{Binding [Chat.SearchToolTip], Source={x:Static loc:LocalizationService.Instance}}"/>
+                            <TextBlock Text="🔍 搜尋..." IsHitTestVisible="False"
+                                       Foreground="{DynamicResource TextMutedBrush}" FontSize="11"
+                                       Margin="9,0,0,0" VerticalAlignment="Center">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding SearchText}" Value="">
+                                                <Setter Property="Visibility" Value="Visible"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Grid>
+
+                        <Border Background="{DynamicResource BgPrimaryBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                                BorderThickness="1" CornerRadius="7" Padding="2" Margin="0,0,5,0">
+                            <StackPanel Orientation="Horizontal">
+                                <Button Content="📹" Style="{StaticResource PrimaryButtonStyle}"
+                                        Command="{Binding StartVideoCallCommand}" Margin="0,0,2,0" Padding="9,4" FontSize="12"
+                                        ToolTip="{Binding [Call.StartVideoCall], Source={x:Static loc:LocalizationService.Instance}}"/>
+                                <Button Content="📞" Style="{StaticResource SecondaryButtonStyle}"
+                                        Command="{Binding StartAudioCallCommand}" Padding="8,4" FontSize="12"
+                                        ToolTip="{Binding [Call.StartAudioCall], Source={x:Static loc:LocalizationService.Instance}}"/>
                             </StackPanel>
                         </Border>
 
-                        <TextBlock Grid.Column="1" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}"
-                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,10,0">
-                            <Run Text="IP: "/><Run Text="{Binding Peer.IpAddress, Mode=OneWay}"/>
-                            <Run Text="{Binding [Chat.KeepAliveLabel], Source={x:Static loc:LocalizationService.Instance}, Mode=OneWay}"/><Run Text="{Binding Peer.LastHeartbeatLabel, Mode=OneWay}"/>
-                        </TextBlock>
+                        <Button Content="{Binding [Peers.Connect], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource SecondaryButtonStyle}"
+                                Command="{Binding ConnectCommand}" Margin="0,0,5,0" Padding="8,4" FontSize="11.5"
+                                Visibility="{Binding Peer.IsDisconnected, Converter={StaticResource BoolToVis}}"
+                                ToolTip="{Binding [Chat.ConnectToolTip], Source={x:Static loc:LocalizationService.Instance}}"/>
 
-                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
-                                    Visibility="{Binding IsChatSubTab, Converter={StaticResource BoolToVis}}">
-                            <Button Command="{Binding Host.ResetChatFontSizeCommand}"
-                                    Visibility="{Binding Host.IsCustomZoom, Converter={StaticResource BoolToVis}}"
-                                    ToolTip="{Binding [Chat.ZoomResetToolTip], Source={x:Static loc:LocalizationService.Instance}}"
-                                    Style="{StaticResource SecondaryButtonStyle}"
-                                    Padding="8,3" Margin="0,0,8,0" FontSize="11">
-                                <TextBlock Text="{Binding Host.ChatZoomButtonText}"/>
-                            </Button>
-
-                            <Grid>
-                                <TextBox Style="{StaticResource ModernTextBoxStyle}" Width="170" FontSize="12" Padding="8,4"
-                                         Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
-                                         ToolTip="{Binding [Chat.SearchToolTip], Source={x:Static loc:LocalizationService.Instance}}"/>
-                                <TextBlock Text="{Binding [Chat.SearchPlaceholder], Source={x:Static loc:LocalizationService.Instance}}" IsHitTestVisible="False"
-                                           Foreground="{DynamicResource TextMutedBrush}" FontSize="11.5"
-                                           Margin="10,0,0,0" VerticalAlignment="Center">
-                                    <TextBlock.Style>
-                                        <Style TargetType="TextBlock">
-                                            <Setter Property="Visibility" Value="Collapsed"/>
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding SearchText}" Value="">
-                                                    <Setter Property="Visibility" Value="Visible"/>
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </TextBlock.Style>
-                                </TextBlock>
-                            </Grid>
-                        </StackPanel>
-                    </Grid>
+                        <Button x:Name="MoreActionsBtn" Content="⋯" Style="{StaticResource SecondaryButtonStyle}"
+                                Click="OnMoreActionsClicked" Padding="8,4" FontWeight="Bold" FontSize="13"
+                                ToolTip="更多選項（獨立視窗 / 白板視窗 / 斷線 / 重連 / 釘選 / 改名 / 清除）"/>
+                    </StackPanel>
                 </Grid>
             </Border>
 
@@ -278,6 +245,10 @@
                             <Run Text="{Binding Peer.CipherName, Mode=OneWay}" Foreground="{DynamicResource SuccessBrush}"/>
                         </TextBlock>
                         <TextBlock Text="{Binding Peer.RudpTelemetryText}" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,3,0,0"/>
+                        <TextBlock FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0">
+                            <Run Text="IP: "/><Run Text="{Binding Peer.IpAddress, Mode=OneWay}"/>
+                            <Run Text="{Binding [Chat.KeepAliveLabel], Source={x:Static loc:LocalizationService.Instance}, Mode=OneWay}"/><Run Text="{Binding Peer.LastHeartbeatLabel, Mode=OneWay}"/>
+                        </TextBlock>
                     </StackPanel>
                     <Button Content="{Binding [Chat.Collapse], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource GhostButtonStyle}" Command="{Binding ToggleConnectionDetailsCommand}"
                             HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="12"/>
@@ -295,47 +266,69 @@
                 <DockPanel Visibility="{Binding IsChatSubTab, Converter={StaticResource BoolToVis}}">
             <!-- Compose Input Area -->
             <Border DockPanel.Dock="Bottom" Background="{DynamicResource BgSecondaryBrush}"
-                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="16,12">
+                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="16,11">
                 <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
 
-                    <Grid Grid.Row="0">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
+                    <!-- Left Unified Action Pill (42px height, 36x36 crisp icon buttons) -->
+                    <Border Grid.Row="0" Grid.Column="0" VerticalAlignment="Bottom" Margin="0,0,10,0"
+                            Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                            BorderThickness="1" CornerRadius="8" Padding="2" Height="42">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Style="{StaticResource GhostButtonStyle}" Command="{Binding PickAndSendFilesCommand}"
+                                    Width="36" Height="36" Padding="0"
+                                    ToolTip="{Binding [Chat.PickFilesToolTip], Source={x:Static loc:LocalizationService.Instance}}">
+                                <Path Data="M16.5,6V17.5A4,4 0 0,1 12.5,21.5A4,4 0 0,1 8.5,17.5V5A2.5,2.5 0 0,1 11,2.5A2.5,2.5 0 0,1 13.5,5V15.5A1,1 0 0,1 12.5,16.5A1,1 0 0,1 11.5,15.5V6H10V15.5A2.5,2.5 0 0,0 12.5,18A2.5,2.5 0 0,0 15,15.5V5A4,4 0 0,0 11,1A4,4 0 0,0 7,5V17.5A5.5,5.5 0 0,0 12.5,23A5.5,5.5 0 0,0 18,17.5V6H16.5Z"
+                                      Fill="{DynamicResource TextSecondaryBrush}" Width="18" Height="18" Stretch="Uniform"/>
+                            </Button>
+                            <Button Style="{StaticResource GhostButtonStyle}" Command="{Binding PickAndSendFolderCommand}"
+                                    Width="36" Height="36" Padding="0" Margin="1,0"
+                                    ToolTip="{Binding [Chat.PickFolderToolTip], Source={x:Static loc:LocalizationService.Instance}}">
+                                <Path Data="M10,4H4C2.89,4 2,4.89 2,6V18A2,2 0 0,0 4,20H20A2,2 0 0,0 22,18V8C22,6.89 21.1,6 20,6H12L10,4Z"
+                                      Fill="{DynamicResource TextSecondaryBrush}" Width="19" Height="19" Stretch="Uniform"/>
+                            </Button>
+                            <Grid>
+                                <Button x:Name="ChatEmojiBtn" Style="{StaticResource GhostButtonStyle}"
+                                        Width="36" Height="36" Padding="0"
+                                        ToolTip="{Binding [Emoji.ButtonTip], Source={x:Static loc:LocalizationService.Instance}}"
+                                        Click="OnChatEmojiClicked">
+                                    <Image Source="{Binding Source='😊', Converter={StaticResource EmojiIconConv}, ConverterParameter='32'}"
+                                           Width="22" Height="22" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                </Button>
+                                <Popup x:Name="ChatEmojiPopup" PlacementTarget="{Binding ElementName=ChatEmojiBtn}"
+                                       Placement="Top" AllowsTransparency="True" StaysOpen="False" VerticalOffset="-8">
+                                    <views:EmojiPickerControl x:Name="ChatEmojiPicker"/>
+                                </Popup>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
 
-                        <Button Grid.Column="0" Style="{StaticResource GhostButtonStyle}" Command="{Binding PickAndSendFilesCommand}"
-                                ToolTip="{Binding [Chat.PickFilesToolTip], Source={x:Static loc:LocalizationService.Instance}}" VerticalAlignment="Bottom" Margin="0,0,4,2">
-                            <TextBlock Text="📎" FontSize="17"/>
-                        </Button>
-                        <Button Grid.Column="1" Style="{StaticResource GhostButtonStyle}" Command="{Binding PickAndSendFolderCommand}"
-                                ToolTip="{Binding [Chat.PickFolderToolTip], Source={x:Static loc:LocalizationService.Instance}}" VerticalAlignment="Bottom" Margin="0,0,8,2">
-                            <TextBlock Text="📁" FontSize="17"/>
-                        </Button>
+                    <views:EmojiRichTextBox x:Name="ComposeBox" Grid.Row="0" Grid.Column="1"
+                                            Style="{StaticResource ModernRichEmojiBoxStyle}"
+                                            BoundText="{Binding DraftText, UpdateSourceTrigger=PropertyChanged}"
+                                            AcceptsReturn="True"
+                                            MinHeight="42" MaxHeight="132"
+                                            Padding="12,8"
+                                            VerticalScrollBarVisibility="Auto"
+                                            FontSize="14"
+                                            PreviewKeyDown="OnComposePreviewKeyDown"
+                                            CommandManager.PreviewExecuted="OnComposePreviewExecuted"/>
 
-                        <TextBox x:Name="ComposeBox" Grid.Column="2"
-                                 Style="{StaticResource ModernTextBoxStyle}"
-                                 Text="{Binding DraftText, UpdateSourceTrigger=PropertyChanged}"
-                                 AcceptsReturn="True" TextWrapping="Wrap"
-                                 MinHeight="40" MaxHeight="130"
-                                 VerticalScrollBarVisibility="Auto"
-                                 FontSize="13.5"
-                                 PreviewKeyDown="OnComposePreviewKeyDown"
-                                 CommandManager.PreviewExecuted="OnComposePreviewExecuted"/>
+                    <Button Grid.Row="0" Grid.Column="2" Content="{Binding [Chat.Send], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource PrimaryButtonStyle}"
+                            Command="{Binding SendTextCommand}"
+                            VerticalAlignment="Bottom" Margin="10,0,0,0" Height="42" Padding="22,0" FontSize="13.5" FontWeight="SemiBold"/>
 
-                        <Button Grid.Column="3" Content="{Binding [Chat.Send], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource PrimaryButtonStyle}"
-                                Command="{Binding SendTextCommand}"
-                                VerticalAlignment="Bottom" Margin="10,0,0,2" Padding="18,9"/>
-                    </Grid>
-
-                    <TextBlock Grid.Row="1" Text="{Binding [Chat.ComposeHint], Source={x:Static loc:LocalizationService.Instance}}"
-                               FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="76,6,0,0"/>
+                    <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2"
+                               Text="{Binding [Chat.ComposeHint], Source={x:Static loc:LocalizationService.Instance}}"
+                               FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="2,6,0,0"/>
                 </Grid>
             </Border>
 
@@ -378,9 +371,25 @@
                                                     <ColumnDefinition Width="*"/>
                                                     <ColumnDefinition Width="Auto"/>
                                                 </Grid.ColumnDefinitions>
-                                                <TextBox Style="{StaticResource ChatSelectableTextStyle}"
-                                                         FontSize="{Binding DataContext.Host.ChatFontSize, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                         Text="{Binding Text, Mode=OneWay}"/>
+                                                <ItemsControl ItemsSource="{Binding EmojiBubbleIcons}"
+                                                              Visibility="{Binding IsEmojiOnly, Converter={StaticResource BoolToVis}}">
+                                                    <ItemsControl.ItemsPanel>
+                                                        <ItemsPanelTemplate>
+                                                            <StackPanel Orientation="Horizontal"/>
+                                                        </ItemsPanelTemplate>
+                                                    </ItemsControl.ItemsPanel>
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <Image Source="{Binding}" Width="40" Height="40" Margin="0,0,4,0"
+                                                                   RenderOptions.BitmapScalingMode="HighQuality"/>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                                <views:EmojiRichTextBox BoundText="{Binding Text, Mode=OneWay}"
+                                                                        ShrinkToContent="True"
+                                                                        Visibility="{Binding IsStandardText, Converter={StaticResource BoolToVis}}"
+                                                                        Style="{StaticResource ChatSelectableRichTextStyle}"
+                                                                        FontSize="{Binding DataContext.Host.ChatFontSize, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
                                                 <Button Grid.Column="1" Content="📋"
                                                         Command="{Binding DataContext.Host.CopyMessageTextCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                         CommandParameter="{Binding}"
@@ -573,7 +582,22 @@
                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
                                     <Button Content="🎤" Foreground="White" Background="#26FFFFFF" BorderThickness="0"
                                             Width="28" Height="26" FontSize="12" Margin="0,0,4,0" Cursor="Hand"
-                                            ToolTip="靜音 / 取消靜音" Click="OnMiniPipMicClicked"/>
+                                            ToolTip="麥克風 On/Off" Click="OnMiniPipMicClicked"/>
+                                    <Button Content="🎵" Foreground="White" BorderThickness="0"
+                                            Width="28" Height="26" FontSize="12" Margin="0,0,4,0" Cursor="Hand"
+                                            ToolTip="{Binding [Call.ToggleSystemAudioTip], Source={x:Static loc:LocalizationService.Instance}}"
+                                            Click="OnMiniPipSystemAudioClicked">
+                                        <Button.Style>
+                                            <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                                <Setter Property="Background" Value="#26FFFFFF"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Host.CallManager.IsSystemAudioEnabled}" Value="True">
+                                                        <Setter Property="Background" Value="#22C55E"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Button.Style>
+                                    </Button>
                                     <Button Content="📷" Foreground="White" Background="#26FFFFFF" BorderThickness="0"
                                             Width="28" Height="26" FontSize="12" Margin="0,0,4,0" Cursor="Hand"
                                             ToolTip="開關鏡頭" Click="OnMiniPipCamClicked"/>

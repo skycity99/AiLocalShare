@@ -16,6 +16,7 @@ namespace AiLocalShare.App.Views;
 public partial class ChatRoomControl : WpfUserControl
 {
     private ChatRoomViewModel? _boundRoom;
+    private bool _showPopOutButton = true;
     private bool _draggingMiniPip;
     private System.Windows.Point _miniPipDragStart;
     private double _miniPipOrigX;
@@ -23,14 +24,31 @@ public partial class ChatRoomControl : WpfUserControl
 
     public bool ShowPopOutButton
     {
-        get => PopOutBtn.Visibility == Visibility.Visible;
-        set => PopOutBtn.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+        get => _showPopOutButton;
+        set => _showPopOutButton = value;
     }
 
     public ChatRoomControl()
     {
         InitializeComponent();
         DataContextChanged += OnDataContextChanged;
+        ChatEmojiPicker.EmojiPicked += async args =>
+        {
+            if (_boundRoom is null) return;
+            EmojiPickerControl.InsertInto(ComposeBox, args.Emoji);
+            _boundRoom.DraftText = ComposeBox.Text;
+            if (!args.StayOpen)
+                ChatEmojiPopup.IsOpen = false;
+            if (args.SubmitImmediately)
+                await _boundRoom.SendCurrentTextAsync();
+        };
+    }
+
+    private void OnChatEmojiClicked(object sender, RoutedEventArgs e)
+    {
+        ChatEmojiPopup.IsOpen = !ChatEmojiPopup.IsOpen;
+        if (ChatEmojiPopup.IsOpen)
+            ChatEmojiPicker.RefreshView();
     }
 
     private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
@@ -49,6 +67,7 @@ public partial class ChatRoomControl : WpfUserControl
             if (_boundRoom.Messages is INotifyCollectionChanged newNcc)
                 newNcc.CollectionChanged += OnMessagesChanged;
             EmbeddedWhiteboard.BindWithEngine(_boundRoom.GetOrCreateWhiteboard(), _boundRoom.Host.Engine);
+            ChatEmojiPicker.BindEngine(_boundRoom.Host.Engine, allowQuickSend: true);
             ScrollToBottom();
         }
     }
@@ -76,10 +95,67 @@ public partial class ChatRoomControl : WpfUserControl
             _boundRoom.ActiveSubTab = RoomSubTab.Video;
     }
 
+    private void OnMoreActionsClicked(object sender, RoutedEventArgs e)
+    {
+        if (_boundRoom is null || sender is not FrameworkElement anchor) return;
+
+        var loc = LocalizationService.Instance;
+        var menu = new System.Windows.Controls.ContextMenu { PlacementTarget = anchor };
+
+        if (_boundRoom.Peer.IsConnected)
+        {
+            var reconnect = new System.Windows.Controls.MenuItem { Header = $"🔄  {loc["Chat.Reconnect"]}" };
+            reconnect.Click += (_, _) => _boundRoom.ConnectCommand.Execute(null);
+            menu.Items.Add(reconnect);
+
+            var disconnect = new System.Windows.Controls.MenuItem { Header = $"⏏  {loc["Peers.Disconnect"]}" };
+            disconnect.Click += (_, _) => _boundRoom.DisconnectCommand.Execute(null);
+            menu.Items.Add(disconnect);
+
+            menu.Items.Add(new System.Windows.Controls.Separator());
+        }
+
+        if (_showPopOutButton)
+        {
+            var popChat = new System.Windows.Controls.MenuItem { Header = $"⧉  {loc["Chat.PopOut"]}" };
+            popChat.Click += (_, _) => _boundRoom.PopOutCommand.Execute(null);
+            menu.Items.Add(popChat);
+        }
+
+        var popWb = new System.Windows.Controls.MenuItem { Header = "🖼  獨立白板視窗" };
+        popWb.Click += (_, _) => _boundRoom.PopOutWhiteboardCommand.Execute(null);
+        menu.Items.Add(popWb);
+
+        menu.Items.Add(new System.Windows.Controls.Separator());
+
+        var pin = new System.Windows.Controls.MenuItem
+        {
+            Header = _boundRoom.Peer.IsPinned ? "📌  取消置頂聯絡人" : "📌  置頂聯絡人"
+        };
+        pin.Click += (_, _) => _boundRoom.TogglePinCommand.Execute(null);
+        menu.Items.Add(pin);
+
+        var rename = new System.Windows.Controls.MenuItem { Header = $"📝  {loc["Chat.RenameToolTip"]}" };
+        rename.Click += (_, _) => OnRenamePeerClicked(anchor, e);
+        menu.Items.Add(rename);
+
+        var clear = new System.Windows.Controls.MenuItem { Header = $"🗑  {loc["Chat.ClearHistoryToolTip"]}" };
+        clear.Click += (_, _) => _boundRoom.ClearHistoryCommand.Execute(null);
+        menu.Items.Add(clear);
+
+        menu.IsOpen = true;
+    }
+
     private void OnMiniPipMicClicked(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
         _boundRoom?.Host.CallManager.ToggleMicMute();
+    }
+
+    private void OnMiniPipSystemAudioClicked(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        _boundRoom?.Host.CallManager.ToggleSystemAudio();
     }
 
     private void OnMiniPipCamClicked(object sender, RoutedEventArgs e)
@@ -152,6 +228,11 @@ public partial class ChatRoomControl : WpfUserControl
         {
             _boundRoom.Host.CallManager.ToggleMicMute();
             e.Handled = true;
+        }
+        else if (e.Key == Key.E && _boundRoom.IsChatSubTab)
+        {
+            e.Handled = true;
+            OnChatEmojiClicked(sender, e);
         }
         else if (e.Key is Key.D0 or Key.NumPad0)
         {

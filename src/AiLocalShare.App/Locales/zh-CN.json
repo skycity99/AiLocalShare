@@ -270,6 +270,7 @@
   "Call.BitrateLabel": "视频目标码率 (Bitrate)",
   "Call.ApplyLiveConfig": "✓ 实时应用设置",
   "Call.ToggleMicTip": "静音 / 取消静音 (Ctrl+M)",
+  "Call.ToggleSystemAudioTip": "共享本机系统声音 On / Off（可与麦克风同时混音发送）",
   "Call.ToggleCamTip": "开启 / 关闭摄像头",
   "Call.ToggleSpeakerTip": "静音 / 开启扬声器",
   "Call.ScreenShareTip": "切换摄像头 / 共享屏幕",
@@ -293,7 +294,13 @@
   "Settings.EnableAbr": "启用自适应码率 (ABR：丢包时自动平滑降码率)",
   "Settings.MirrorPreview": "本地自拍预览水平镜像",
   "Settings.PushToTalk": "启用按键通话（在视频标签页按住空格键说话）",
+  "Settings.ShareSystemAudioDefault": "通话时默认同时传输本机系统声音 (WASAPI Loopback 混音)",
+  "Settings.SystemAudioVolume": "本机系统声音混音音量比例",
   "Settings.NativeCodecProbeTitle": "本机 Windows 原生编解码与硬件加速探测状态",
   "Settings.EnableDebugLog": "启用 Debug Log 输出至文本文件 (.txt，实时写入协助排错)",
-  "Settings.OpenDebugLog": "📂 打开 Debug Log 文件"
+  "Settings.OpenDebugLog": "📂 打开 Debug Log 文件",
+  "Emoji.ButtonTip": "插入 Emoji 表情 (Ctrl+E) · 右键/Shift+点击可直接发送",
+  "Emoji.SearchPlaceholder": "搜索表情（如 笑 / heart / ok）...",
+  "Emoji.PinTip": "连选模式：选择后保持面板打开",
+  "Emoji.QuickSendHint": "左键插入 · 右键 / Shift+点击 直接发送"
 }

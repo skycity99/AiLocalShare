@@ -270,6 +270,7 @@
   "Call.BitrateLabel": "Target Video Bitrate",
   "Call.ApplyLiveConfig": "✓ Apply Live Settings",
   "Call.ToggleMicTip": "Mute / Unmute Mic (Ctrl+M)",
+  "Call.ToggleSystemAudioTip": "Share Local System Audio On / Off (Mixes with Mic)",
   "Call.ToggleCamTip": "Turn Camera On / Off",
   "Call.ToggleSpeakerTip": "Mute / Unmute Speaker",
   "Call.ScreenShareTip": "Toggle Camera / Screen Share",
@@ -293,7 +294,13 @@
   "Settings.EnableAbr": "Enable Adaptive Bitrate (ABR on packet loss)",
   "Settings.MirrorPreview": "Mirror local self-view horizontally",
   "Settings.PushToTalk": "Enable Push-to-Talk (Hold Spacebar in Video tab)",
+  "Settings.ShareSystemAudioDefault": "Share local system audio by default in calls (WASAPI Loopback)",
+  "Settings.SystemAudioVolume": "Shared System Audio Mix Volume",
   "Settings.NativeCodecProbeTitle": "Detected Windows Native Codec & Hardware MFT Support",
   "Settings.EnableDebugLog": "Write Debug Log to .txt file (auto-flushed for crash diagnostics)",
-  "Settings.OpenDebugLog": "📂 Open Debug Log File"
+  "Settings.OpenDebugLog": "📂 Open Debug Log File",
+  "Emoji.ButtonTip": "Insert Emoji (Ctrl+E) · Right-click / Shift+Click to quick send",
+  "Emoji.SearchPlaceholder": "Search emoji (e.g. smile, heart, ok)...",
+  "Emoji.PinTip": "Stay open while picking multiple emojis",
+  "Emoji.QuickSendHint": "Click to insert · Right-click / Shift+Click to send"
 }

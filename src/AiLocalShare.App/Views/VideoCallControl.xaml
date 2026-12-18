@@ -61,16 +61,22 @@
             </StackPanel>
         </Grid>
 
-        <!-- 3. TOP OVERLAY: TELEMETRY HUD + DURATION + STAGE TOOLS -->
+        <!-- 3. TOP OVERLAY: TELEMETRY HUD + DURATION + STAGE TOOLS (Responsive, zero overlap) -->
         <Grid VerticalAlignment="Top" Margin="16,14">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
 
-            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <Grid Grid.Column="0" Margin="0,0,10,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
                 <!-- Duration Pill -->
-                <Border x:Name="DurationPill" Background="#B3181C24" BorderBrush="#33FFFFFF" BorderThickness="1"
+                <Border Grid.Column="0" x:Name="DurationPill" Background="#B3181C24" BorderBrush="#33FFFFFF" BorderThickness="1"
                         CornerRadius="14" Padding="11,5" Margin="0,0,8,0" Visibility="Collapsed">
                     <StackPanel Orientation="Horizontal">
                         <Ellipse Width="8" Height="8" Fill="#22C55E" VerticalAlignment="Center" Margin="0,0,6,0"/>
@@ -80,19 +86,19 @@
                 </Border>
 
                 <!-- Recording Pill -->
-                <Border x:Name="RecPill" Background="#CCDC2626" CornerRadius="14" Padding="10,5" Margin="0,0,8,0"
+                <Border Grid.Column="1" x:Name="RecPill" Background="#CCDC2626" CornerRadius="14" Padding="10,5" Margin="0,0,8,0"
                         Visibility="{Binding Host.CallManager.IsRecording, Converter={StaticResource BoolToVis}}">
                     <TextBlock Text="● REC MP4" Foreground="White" FontWeight="Bold" FontSize="11.5"/>
                 </Border>
 
                 <!-- Engineering Telemetry HUD Pill -->
-                <Border x:Name="HudPill" Background="#A6181C24" BorderBrush="#26FFFFFF" BorderThickness="1"
-                        CornerRadius="14" Padding="12,5"
+                <Border Grid.Column="2" x:Name="HudPill" Background="#A6181C24" BorderBrush="#26FFFFFF" BorderThickness="1"
+                        CornerRadius="14" Padding="12,5" HorizontalAlignment="Left"
                         Visibility="{Binding Host.CallManager.TelemetryHudText, Converter={StaticResource NotEmptyToVis}}">
                     <TextBlock Text="{Binding Host.CallManager.TelemetryHudText}" Foreground="#D1D5DB"
-                               FontFamily="Consolas, Segoe UI" FontSize="11.5"/>
+                               FontFamily="Consolas, Segoe UI" FontSize="11.5" TextTrimming="CharacterEllipsis"/>
                 </Border>
-            </StackPanel>
+            </Grid>
 
             <!-- Top-Right Quick Stage Tools -->
             <Border Grid.Column="1" Background="#A6181C24" BorderBrush="#26FFFFFF" BorderThickness="1"
@@ -226,6 +232,14 @@
                 <Button Content="▾" Foreground="#D1D5DB" Background="Transparent" BorderThickness="0"
                         Padding="3,10" FontSize="11" Cursor="Hand" ToolTip="切換麥克風"
                         Click="OnSelectMicMenuClicked"/>
+
+                <!-- System Audio (Loopback) On/Off -->
+                <Button x:Name="SystemAudioBtn" Content="🎵" Foreground="White" Background="#26FFFFFF" BorderThickness="0"
+                        Width="44" Height="44" FontSize="16" Cursor="Hand" Margin="4,0,2,0"
+                        ToolTip="{Binding [Call.ToggleSystemAudioTip], Source={x:Static loc:LocalizationService.Instance}}"
+                        Click="OnToggleSystemAudioClicked">
+                    <Button.Resources><Style TargetType="Border"><Setter Property="CornerRadius" Value="22"/></Style></Button.Resources>
+                </Button>
 
                 <!-- Camera + Device Switch -->
                 <Button x:Name="CamBtn" Content="📷" Foreground="White" Background="#26FFFFFF" BorderThickness="0"

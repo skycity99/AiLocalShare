@@ -191,10 +191,14 @@ public partial class App : WpfApp
         using var testLogger = new Core.Storage.AppDebugLogger(Path.Combine(AppContext.BaseDirectory, "logs"), true);
         testLogger.InstallNativeCrashHandler();
         var sb = new StringBuilder();
+        var sbLock = new object();
         void FlushLine(string line)
         {
-            sb.AppendLine(line);
-            File.WriteAllText(outPath, sb.ToString());
+            lock (sbLock)
+            {
+                sb.AppendLine(line);
+                try { File.WriteAllText(outPath, sb.ToString()); } catch { }
+            }
             testLogger.Write("SELFTEST", line);
         }
         Action<string, string> log = (cat, msg) => FlushLine($"[{cat}] {msg}");
@@ -265,15 +269,114 @@ public partial class App : WpfApp
             }
             FlushLine($"AAC Audio Roundtrip Decoded Chunks: {aOutCount}");
 
-            // Test full AudioEnginePipeline (WASAPI Mic + Speaker) for 400ms
+            // Verify PCM16 dual-source mixer (Mic + System Audio + clamp)
+            byte[] mPcm = new byte[4];
+            byte[] sPcm = new byte[4];
+            BitConverter.TryWriteBytes(mPcm, (short)20000);
+            BitConverter.TryWriteBytes(sPcm, (short)20000);
+            var mixedClamp = Media.AudioEnginePipeline.MixPcm16(mPcm, sPcm, 1.0f);
+            short mixedSample = BitConverter.ToInt16(mixedClamp, 0);
+            FlushLine($"PCM16 Mixer (20000+20000 clamp): {mixedSample} (expected 32767)");
+
+            // Verify ColorEmojiRenderer produces full-color BGRA pixels via Direct2D/DirectWrite
+            var emojiBmp = Views.ColorEmojiRenderer.Render("😂", 32);
+            int nonZeroPx = 0, coloredPx = 0;
+            if (emojiBmp != null)
+            {
+                int w = emojiBmp.PixelWidth;
+                int h = emojiBmp.PixelHeight;
+                int stride = w * 4;
+                byte[] px = new byte[h * stride];
+                emojiBmp.CopyPixels(px, stride, 0);
+                for (int idx = 0; idx < px.Length; idx += 4)
+                {
+                    byte b = px[idx], g = px[idx + 1], r = px[idx + 2], a = px[idx + 3];
+                    if (a > 0)
+                    {
+                        nonZeroPx++;
+                        if (Math.Abs(r - b) > 20 || Math.Abs(r - g) > 20 || Math.Abs(g - b) > 20)
+                            coloredPx++;
+                    }
+                }
+            }
+            FlushLine($"ColorEmoji (\"😂\" 32x32): bmp={(emojiBmp != null ? $"{emojiBmp.PixelWidth}x{emojiBmp.PixelHeight}" : "null")}, nonZeroPx={nonZeroPx}, coloredPx={coloredPx}");
+            if (nonZeroPx == 0 || coloredPx == 0)
+                throw new InvalidOperationException($"ColorEmojiRenderer failed color pixel verification (nonZeroPx={nonZeroPx}, coloredPx={coloredPx})");
+
+            // Verify DirectWrite+Direct2D mixed text + color emoji block (used by Whiteboard)
+            var wbRich = Views.ColorEmojiRenderer.RenderTextBlockWithColorEmoji(
+                "白板測試 ❤️ ❌ 😂", "Microsoft JhengHei UI", 20, false, false, System.Windows.Media.Colors.White, 220, 2.0);
+            int wbColored = 0, wbNonZero = 0;
+            if (wbRich.HasValue)
+            {
+                var wbBmp = wbRich.Value.Bitmap;
+                int s = wbBmp.PixelWidth * 4;
+                byte[] wbPx = new byte[wbBmp.PixelHeight * s];
+                wbBmp.CopyPixels(wbPx, s, 0);
+                for (int idx = 0; idx < wbPx.Length; idx += 4)
+                {
+                    byte b = wbPx[idx], g = wbPx[idx + 1], r = wbPx[idx + 2], a = wbPx[idx + 3];
+                    if (a > 0)
+                    {
+                        wbNonZero++;
+                        if (Math.Abs(r - b) > 20 || Math.Abs(r - g) > 20 || Math.Abs(g - b) > 20)
+                            wbColored++;
+                    }
+                }
+            }
+            FlushLine($"WhiteboardRichEmoji: valid={wbRich.HasValue}, nonZeroPx={wbNonZero}, coloredPx={wbColored}");
+            if (wbNonZero == 0 || wbColored == 0)
+                throw new InvalidOperationException($"WhiteboardRichEmoji failed (nonZeroPx={wbNonZero}, coloredPx={wbColored})");
+
+            // Verify EmojiRichTextBox roundtrip + InsertEmoji on STA thread
+            string rtExtracted = string.Empty;
+            int rtImageCount = 0;
+            System.Windows.Application.Current.Dispatcher.Invoke(() =>
+            {
+                var rtb = new Views.EmojiRichTextBox { BoundText = "你好 " };
+                rtb.CaretPosition = rtb.Document.ContentEnd;
+                rtb.InsertEmoji("❤️");
+                rtb.InsertEmoji("❌");
+                rtExtracted = rtb.ExtractPlainText();
+                foreach (var block in rtb.Document.Blocks)
+                {
+                    if (block is System.Windows.Documents.Paragraph p)
+                    {
+                        foreach (var inline in p.Inlines)
+                            if (inline is System.Windows.Documents.InlineUIContainer)
+                                rtImageCount++;
+                    }
+                }
+
+                // Instantiate every XAML view (same BAML binding path as MainWindow startup)
+                var pickerCheck = new Views.EmojiPickerControl();
+                var wbCheck = new Views.WhiteboardControl();
+                var chatCheck = new Views.ChatRoomControl();
+                FlushLine($"XAML BAML Instantiation OK: {pickerCheck.GetType().Name}, {wbCheck.GetType().Name}, {chatCheck.GetType().Name}");
+
+                // Verify Win32 global screen color sampler & modal eyedropper window lifecycle
+                var screenBuf = new byte[9 * 9 * 4];
+                bool screenSampleOk = Views.ScreenColorPickerWindow.SampleScreenRegion(100, 100, screenBuf, out var sampledCol);
+                bool eyedropperLifecycleOk = Views.ScreenColorPickerWindow.VerifyLifecycle();
+                FlushLine($"Win32 ScreenSampler (100,100): ok={screenSampleOk}, lifecycle={eyedropperLifecycleOk}, color=#{sampledCol.R:X2}{sampledCol.G:X2}{sampledCol.B:X2}");
+                if (!screenSampleOk || !eyedropperLifecycleOk)
+                    throw new InvalidOperationException($"ScreenColorPickerWindow failed (sample={screenSampleOk}, lifecycle={eyedropperLifecycleOk})");
+            });
+            FlushLine($"EmojiRichTextBox Roundtrip: extracted='{rtExtracted}', inlineImages={rtImageCount}");
+            if (rtExtracted != "你好 ❤️❌" || rtImageCount != 2)
+                throw new InvalidOperationException($"EmojiRichTextBox failed (extracted='{rtExtracted}', images={rtImageCount})");
+
+            // Test full AudioEnginePipeline (WASAPI Mic + System Audio Loopback + Speaker) for 450ms
             using (var audioPipe = new Media.AudioEnginePipeline(log))
             {
                 int encAudioCount = 0;
                 audioPipe.AudioPacketEncoded += p => { encAudioCount++; audioPipe.PushRemoteAudioPacket(p.Codec, p.Data); };
-                audioPipe.Start("", "", Core.Models.AudioCodecType.Opus, 96, enableAec: true);
+                audioPipe.Start("", "", Core.Models.AudioCodecType.Opus, 96, enableAec: true, systemAudioEnabled: true);
+                Media.AudioEnginePipeline.PlayTestTone();
                 Thread.Sleep(450);
+                audioPipe.SetSystemAudioEnabled(false);
                 audioPipe.Stop();
-                FlushLine($"WASAPI AudioPipeline Live Encoded Packets: {encAudioCount}");
+                FlushLine($"WASAPI AudioPipeline Live (Mic + SysLoopback) Encoded Packets: {encAudioCount}");
             }
 
             // Test 2 consecutive calls (reusing singleton encoder/decoder after Dispose) over encrypted UDP transport

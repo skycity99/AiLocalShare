@@ -30,6 +30,33 @@ public partial class MainWindow : Window
         _captureService.GlobalFullCaptureTriggered += () => _ = _vm.TriggerGlobalScreenshotToWhiteboardAsync(regionMode: false);
         _vm.GlobalCaptureHotkeyChanged += () => _captureService.AttachGlobalHotkeys(this, _settings.EnableGlobalCaptureHotkey);
         SourceInitialized += (_, _) => _captureService.AttachGlobalHotkeys(this, _settings.EnableGlobalCaptureHotkey);
+
+        BroadcastEmojiPicker.BindEngine(_vm.Engine, allowQuickSend: true);
+        BroadcastEmojiPicker.EmojiPicked += args =>
+        {
+            Views.EmojiPickerControl.InsertInto(BroadcastTextBox, args.Emoji);
+            _vm.BroadcastText = BroadcastTextBox.Text;
+            if (!args.StayOpen)
+                BroadcastEmojiPopup.IsOpen = false;
+            if (args.SubmitImmediately && _vm.SendBroadcastCommand.CanExecute(null))
+                _vm.SendBroadcastCommand.Execute(null);
+        };
+    }
+
+    private void OnBroadcastEmojiClicked(object sender, RoutedEventArgs e)
+    {
+        BroadcastEmojiPopup.IsOpen = !BroadcastEmojiPopup.IsOpen;
+        if (BroadcastEmojiPopup.IsOpen)
+            BroadcastEmojiPicker.RefreshView();
+    }
+
+    private void OnBroadcastTextPreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == Key.E && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
+        {
+            e.Handled = true;
+            OnBroadcastEmojiClicked(sender, e);
+        }
     }
 
     public void ForceClose()

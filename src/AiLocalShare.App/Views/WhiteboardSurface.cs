@@ -567,23 +567,41 @@ public sealed class WhiteboardSurface : FrameworkElement
         }
 
         var c = ParseColor(el.StrokeColorHex);
-        var fg = new SolidColorBrush(WpfColor.FromArgb((byte)Math.Clamp((int)(el.Opacity * 255), 10, 255), c.R, c.G, c.B));
+        var fgColor = WpfColor.FromArgb((byte)Math.Clamp((int)(el.Opacity * 255), 10, 255), c.R, c.G, c.B);
+        string displayText = string.IsNullOrEmpty(el.Text) ? "雙擊編輯文字" : el.Text;
+        string fam = string.IsNullOrWhiteSpace(el.FontFamily) ? "Microsoft JhengHei UI" : el.FontFamily;
+        double fontSize = Math.Clamp(el.FontSize, 8, 120);
+        double maxTextW = Math.Max(24, w - 12);
+
+        if (ColorEmojiRenderer.ContainsEmoji(displayText))
+        {
+            double renderScale = Math.Clamp(Zoom * pixelsPerDip * 1.5, 2.0, 4.0);
+            var rich = ColorEmojiRenderer.RenderTextBlockWithColorEmoji(
+                displayText, fam, fontSize, el.FontBold, el.FontItalic, fgColor, maxTextW, renderScale);
+            if (rich.HasValue)
+            {
+                dc.DrawImage(rich.Value.Bitmap, new Rect(el.X + 6, el.Y + 4, rich.Value.LogicalWidth, rich.Value.LogicalHeight));
+                return;
+            }
+        }
+
+        var fg = new SolidColorBrush(fgColor);
         fg.Freeze();
 
         var ft = new FormattedText(
-            string.IsNullOrEmpty(el.Text) ? "雙擊編輯文字" : el.Text,
+            displayText,
             CultureInfo.CurrentUICulture,
             System.Windows.FlowDirection.LeftToRight,
             new Typeface(
-                new WpfFontFamily(string.IsNullOrWhiteSpace(el.FontFamily) ? "Microsoft JhengHei UI" : el.FontFamily),
+                new WpfFontFamily(fam),
                 el.FontItalic ? FontStyles.Italic : FontStyles.Normal,
                 el.FontBold ? FontWeights.Bold : FontWeights.Normal,
                 FontStretches.Normal),
-            Math.Clamp(el.FontSize, 8, 120),
+            fontSize,
             fg,
             pixelsPerDip)
         {
-            MaxTextWidth = Math.Max(24, w - 12),
+            MaxTextWidth = maxTextW,
             Trimming = TextTrimming.None
         };
 

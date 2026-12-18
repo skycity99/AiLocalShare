@@ -270,6 +270,7 @@
   "Call.BitrateLabel": "目標ビットレート",
   "Call.ApplyLiveConfig": "✓ 設定を即時適用",
   "Call.ToggleMicTip": "マイク ミュート/解除 (Ctrl+M)",
+  "Call.ToggleSystemAudioTip": "PCシステム音声の送信 オン/オフ（マイクとミックス送信）",
   "Call.ToggleCamTip": "カメラ オン/オフ",
   "Call.ToggleSpeakerTip": "スピーカー ミュート/解除",
   "Call.ScreenShareTip": "カメラ / 画面共有の切替",
@@ -293,7 +294,13 @@
   "Settings.EnableAbr": "アダプティブビットレート (ABR) を有効化",
   "Settings.MirrorPreview": "自分のプレビュー映像を左右反転",
   "Settings.PushToTalk": "プッシュトゥトーク（映像タブでSpace長押し通話）",
+  "Settings.ShareSystemAudioDefault": "通話時にPCシステム音声を既定で同時送信 (WASAPI Loopback)",
+  "Settings.SystemAudioVolume": "システム音声ミックス音量",
   "Settings.NativeCodecProbeTitle": "検出された Windows ネイティブコーデック・HW MFT 状態",
   "Settings.EnableDebugLog": "Debug Log を .txt ファイルに出力（クラッシュ解析用に即時フラッシュ）",
-  "Settings.OpenDebugLog": "📂 Debug Log ファイルを開く"
+  "Settings.OpenDebugLog": "📂 Debug Log ファイルを開く",
+  "Emoji.ButtonTip": "絵文字を挿入 (Ctrl+E) · 右クリック/Shift+クリックで即時送信",
+  "Emoji.SearchPlaceholder": "絵文字を検索 (例: smile, heart, ok)...",
+  "Emoji.PinTip": "連続選択モード（閉じずに複数挿入）",
+  "Emoji.QuickSendHint": "クリックで挿入 · 右クリック/Shiftで即時送信"
 }

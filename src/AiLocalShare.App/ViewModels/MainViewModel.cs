@@ -983,6 +983,28 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         set { if (_engine.Settings.PushToTalkEnabled != value) { _engine.Settings.PushToTalkEnabled = value; _engine.SaveSettings(); OnPropertyChanged(); } }
     }
 
+    public bool ShareSystemAudioDefault
+    {
+        get => _engine.Settings.ShareSystemAudioDefault;
+        set { if (_engine.Settings.ShareSystemAudioDefault != value) { _engine.Settings.ShareSystemAudioDefault = value; _engine.SaveSettings(); OnPropertyChanged(); } }
+    }
+
+    public double SystemAudioVolume
+    {
+        get => _engine.Settings.SystemAudioVolume;
+        set
+        {
+            double clamped = Math.Clamp(Math.Round(value, 2), 0.0, 2.0);
+            if (Math.Abs(_engine.Settings.SystemAudioVolume - clamped) < 0.01) return;
+            _engine.Settings.SystemAudioVolume = clamped;
+            CallManager.SetSystemAudioVolume(clamped);
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(SystemAudioVolumeLabel));
+        }
+    }
+
+    public string SystemAudioVolumeLabel => $"{Math.Round(SystemAudioVolume * 100)}%";
+
     public int MediaUdpPort
     {
         get => _engine.Settings.MediaUdpPort;

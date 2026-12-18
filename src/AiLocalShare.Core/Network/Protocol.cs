@@ -299,6 +299,7 @@ public sealed class CallMediaStatePayload
     public bool MicMuted { get; set; }
     public bool CameraEnabled { get; set; }
     public bool ScreenSharing { get; set; }
+    public bool SystemAudioEnabled { get; set; }
 }
 
 public sealed class CallConfigUpdatePayload

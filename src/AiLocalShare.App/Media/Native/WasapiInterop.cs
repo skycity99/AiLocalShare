@@ -40,6 +40,15 @@ internal static class WasapiConstants
     public const ushort WAVE_FORMAT_IEEE_FLOAT = 3;
     public const ushort WAVE_FORMAT_EXTENSIBLE = 0xFFFE;
 
+    public const ushort VT_BLOB = 65;
+
+    public const string VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK = "VAD\\Process_Loopback";
+    public const int PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE = 1;
+    public const int AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK = 1;
+
+    public static readonly Guid KSDATAFORMAT_SUBTYPE_IEEE_FLOAT = new("00000003-0000-0010-8000-00aa00389b71");
+    public static readonly Guid KSDATAFORMAT_SUBTYPE_PCM = new("00000001-0000-0010-8000-00aa00389b71");
+
     public static readonly Guid CLSID_MMDeviceEnumerator = new("BCDE0395-E52F-467C-8E3D-C4579291692E");
     public static readonly Guid IID_IAudioClient = new("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
     public static readonly Guid IID_IAudioCaptureClient = new("C8ADBD64-E71E-48a0-A4DE-185C395CD317");
@@ -64,6 +73,28 @@ internal struct AudioPropVariant
 {
     [FieldOffset(0)] public ushort vt;
     [FieldOffset(8)] public IntPtr ptrVal;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 24)]
+internal struct BlobPropVariant
+{
+    [FieldOffset(0)] public ushort vt;
+    [FieldOffset(8)] public uint cbSize;
+    [FieldOffset(16)] public IntPtr pBlobData;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS
+{
+    public uint TargetProcessId;
+    public int ProcessLoopbackMode;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct AUDIOCLIENT_ACTIVATION_PARAMS
+{
+    public int ActivationType;
+    public AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS ProcessLoopbackParams;
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
@@ -155,6 +186,27 @@ internal interface IAudioCaptureClient
     [PreserveSig] int GetNextPacketSize(out uint pNumFramesInNextPacket);
 }
 
+[ComImport, Guid("94ea2b94-e9cc-49e0-c0ff-ee64ca8f5b90"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IAgileObject
+{
+}
+
+[ComImport, Guid("72A22D78-CDE4-431D-B8CC-843A71199B6D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IActivateAudioInterfaceAsyncOperation
+{
+    [PreserveSig]
+    int GetActivateResult(
+        out int activateResult,
+        [MarshalAs(UnmanagedType.IUnknown)] out object? activatedInterface);
+}
+
+[ComImport, Guid("41D949AB-9862-444A-80F6-C261334DA5EB"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IActivateAudioInterfaceCompletionHandler
+{
+    [PreserveSig]
+    int ActivateCompleted(IActivateAudioInterfaceAsyncOperation activateOperation);
+}
+
 internal static partial class WasapiNative
 {
     [DllImport("ole32.dll", ExactSpelling = true)]
@@ -165,6 +217,96 @@ internal static partial class WasapiNative
 
     [DllImport("avrt.dll", ExactSpelling = true)]
     public static extern bool AvRevertMmThreadCharacteristics(IntPtr avrtHandle);
+
+    [DllImport("mmdevapi.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    public static extern int ActivateAudioInterfaceAsync(
+        string deviceInterfacePath,
+        ref Guid riid,
+        ref BlobPropVariant activationParams,
+        IActivateAudioInterfaceCompletionHandler completionHandler,
+        out IActivateAudioInterfaceAsyncOperation? activationOperation);
+
+    private sealed class ProcessLoopbackCompletionHandler : IActivateAudioInterfaceCompletionHandler, IAgileObject
+    {
+        public readonly ManualResetEventSlim Done = new(false);
+        public IAudioClient? Client { get; private set; }
+        public int ActivateHr { get; private set; } = -1;
+
+        public int ActivateCompleted(IActivateAudioInterfaceAsyncOperation activateOperation)
+        {
+            try
+            {
+                int hr = activateOperation.GetActivateResult(out int actHr, out object? unk);
+                ActivateHr = hr < 0 ? hr : actHr;
+                if (ActivateHr >= 0 && unk is IAudioClient client)
+                    Client = client;
+            }
+            catch (Exception ex)
+            {
+                ActivateHr = ex.HResult;
+            }
+            finally
+            {
+                Done.Set();
+            }
+            return 0;
+        }
+    }
+
+    /// <summary>
+    /// Creates an OS-level process-isolated WASAPI loopback IAudioClient (Windows 10 Build 20348+ / Windows 11)
+    /// that captures all system audio except audio rendered by this process tree (zero remote-voice echo).
+    /// Returns null on older Windows builds or if activation fails.
+    /// </summary>
+    public static IAudioClient? TryCreateProcessLoopbackClient(uint excludePid)
+    {
+        var actParams = new AUDIOCLIENT_ACTIVATION_PARAMS
+        {
+            ActivationType = WasapiConstants.AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+            ProcessLoopbackParams = new AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS
+            {
+                TargetProcessId = excludePid,
+                ProcessLoopbackMode = WasapiConstants.PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE
+            }
+        };
+
+        int paramSize = Marshal.SizeOf<AUDIOCLIENT_ACTIVATION_PARAMS>();
+        IntPtr paramPtr = Marshal.AllocHGlobal(paramSize);
+        IActivateAudioInterfaceAsyncOperation? asyncOp = null;
+        var handler = new ProcessLoopbackCompletionHandler();
+        try
+        {
+            Marshal.StructureToPtr(actParams, paramPtr, false);
+            var pv = new BlobPropVariant
+            {
+                vt = WasapiConstants.VT_BLOB,
+                cbSize = (uint)paramSize,
+                pBlobData = paramPtr
+            };
+
+            Guid iid = WasapiConstants.IID_IAudioClient;
+            int hr = ActivateAudioInterfaceAsync(
+                WasapiConstants.VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+                ref iid,
+                ref pv,
+                handler,
+                out asyncOp);
+
+            if (hr < 0) return null;
+            if (!handler.Done.Wait(2000)) return null;
+            return handler.ActivateHr >= 0 ? handler.Client : null;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (asyncOp is not null) try { Marshal.ReleaseComObject(asyncOp); } catch { }
+            handler.Done.Dispose();
+            Marshal.FreeHGlobal(paramPtr);
+        }
+    }
 
     public static IMMDeviceEnumerator CreateEnumerator()
     {
