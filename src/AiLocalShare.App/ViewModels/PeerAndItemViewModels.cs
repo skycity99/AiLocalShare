@@ -36,11 +36,14 @@ public static class FormatHelpers
             : name.ToUpperInvariant();
     }
 
-    public static string TransportLabel(TransportMode mode) => mode switch
+    public static string TransportLabel(TransportMode mode, string? broadcastPath = null) => mode switch
     {
         TransportMode.TcpOutbound => LocalizationService.Instance["Transport.TcpOutbound"],
         TransportMode.TcpInbound => LocalizationService.Instance["Transport.TcpInbound"],
         TransportMode.UdpReliable => LocalizationService.Instance["Transport.UdpReliable"],
+        TransportMode.UdpBroadcast => string.IsNullOrWhiteSpace(broadcastPath)
+            ? LocalizationService.Instance["Transport.UdpBroadcast"]
+            : $"{LocalizationService.Instance["Transport.UdpBroadcast"]} ({broadcastPath})",
         TransportMode.Connecting => LocalizationService.Instance["Transport.Connecting"],
         _ => LocalizationService.Instance["Transport.Disconnected"]
     };
@@ -154,32 +157,67 @@ public sealed class PeerViewModel : ObservableObject
     public int UnreadCount => Model.UnreadCount;
     public bool IsEncrypted => Model.IsEncrypted;
     public string CipherName => Model.CipherName;
+    public string SafetyCode => Model.SafetyCode ?? string.Empty;
+    public bool HasSafetyCode => Model.IsEncrypted && !string.IsNullOrWhiteSpace(Model.SafetyCode);
+    public string RemoteIdentityFingerprint => Model.RemoteIdentityFingerprint ?? "-";
+    public IdentityTrustState TrustState => Model.TrustState;
+    public bool IsTrustVerified => Model.TrustState == IdentityTrustState.Verified;
+    public bool IsIdentityChanged => Model.TrustState == IdentityTrustState.IdentityChanged;
+    public bool ShowTrustBanner => Model.IsEncrypted && IsConnected &&
+        Model.TrustState is IdentityTrustState.UnverifiedNew or IdentityTrustState.IdentityChanged;
+    public bool CanTrustCurrentIdentity => Model.IsEncrypted && IsConnected &&
+        !string.IsNullOrWhiteSpace(Model.RemoteIdentityFingerprint) &&
+        Model.TrustState != IdentityTrustState.Verified;
+    public string TrustStateLabel => Model.TrustState switch
+    {
+        IdentityTrustState.Verified => LocalizationService.Instance["Security.TrustVerified"],
+        IdentityTrustState.TrustedTofu => LocalizationService.Instance["Security.TrustTofu"],
+        IdentityTrustState.UnverifiedNew => LocalizationService.Instance["Security.TrustUnverified"],
+        IdentityTrustState.IdentityChanged => LocalizationService.Instance["Security.TrustChanged"],
+        _ => LocalizationService.Instance["Security.TrustUnknown"]
+    };
+    public WpfBrush TrustStateBrush => Model.TrustState switch
+    {
+        IdentityTrustState.Verified => FrozenGreen,
+        IdentityTrustState.TrustedTofu => FrozenAmber,
+        IdentityTrustState.IdentityChanged => FrozenRed,
+        IdentityTrustState.UnverifiedNew => FrozenAmber,
+        _ => FrozenGray
+    };
+    public string TrustBannerText => Model.TrustState == IdentityTrustState.IdentityChanged
+        ? LocalizationService.Instance.Format("Security.ChangedBanner", Model.SafetyCode ?? "-", Model.RemoteIdentityFingerprint ?? "-")
+        : LocalizationService.Instance.Format("Security.VerifyBanner", Model.SafetyCode ?? "-", Model.RemoteIdentityFingerprint ?? "-");
+    public WpfBrush TrustBannerBrush => Model.TrustState == IdentityTrustState.IdentityChanged ? FrozenRed : FrozenAmber;
+    private static readonly SolidColorBrush FrozenRed = MakeColorBrush(239, 68, 68);
     public TransportMode TransportMode => Model.TransportMode;
-    public string TransportLabel => FormatHelpers.TransportLabel(Model.TransportMode);
+    public string TransportLabel => FormatHelpers.TransportLabel(Model.TransportMode, Model.BroadcastPath);
     public string RttLabel => Model.RttMs >= 0 ? $"{Model.RttMs} ms" : "-";
     public string LastHeartbeatLabel => Model.LastHeartbeatUtc.HasValue
         ? Model.LastHeartbeatUtc.Value.ToLocalTime().ToString("HH:mm:ss")
         : "-";
-    public string RudpTelemetryText => Model.TransportMode == TransportMode.UdpReliable
-        ? LocalizationService.Instance.Format("Peer.RudpTelemetry", Model.RudpCwnd, Model.RudpRtoMs, Model.PacketsSent, Model.PacketsRetransmitted, Model.EstimatedLossPercent)
-        : LocalizationService.Instance["Peer.TcpTelemetry"];
+    public string RudpTelemetryText => Model.TransportMode switch
+    {
+        TransportMode.UdpReliable => LocalizationService.Instance.Format("Peer.RudpTelemetry", Model.RudpCwnd, Model.RudpRtoMs, Model.PacketsSent, Model.PacketsRetransmitted, Model.EstimatedLossPercent),
+        TransportMode.UdpBroadcast => LocalizationService.Instance.Format("Peer.BroadcastRudpTelemetry", Model.BroadcastPath ?? "AUTO", Model.RudpCwnd, Model.RudpRtoMs, Model.PacketsSent, Model.PacketsRetransmitted, Model.EstimatedLossPercent),
+        _ => LocalizationService.Instance["Peer.TcpTelemetry"]
+    };
     public string? LastError => Model.LastError;
-    public bool IsConnected => Model.TransportMode is TransportMode.TcpOutbound or TransportMode.TcpInbound or TransportMode.UdpReliable;
+    public bool IsConnected => Model.TransportMode is TransportMode.TcpOutbound or TransportMode.TcpInbound or TransportMode.UdpReliable or TransportMode.UdpBroadcast;
     public bool IsConnecting => Model.TransportMode == TransportMode.Connecting;
     public bool IsDisconnected => Model.TransportMode == TransportMode.Disconnected;
     public bool IsManuallyDisconnected => Model.IsManuallyDisconnected;
-    public bool IsUdpFallback => Model.TransportMode == TransportMode.UdpReliable;
+    public bool IsUdpFallback => Model.TransportMode is TransportMode.UdpReliable or TransportMode.UdpBroadcast;
 
     public string ConnectionStateLabel => Model.TransportMode switch
     {
-        TransportMode.TcpOutbound or TransportMode.TcpInbound or TransportMode.UdpReliable => LocalizationService.Instance["Peer.StateConnected"],
+        TransportMode.TcpOutbound or TransportMode.TcpInbound or TransportMode.UdpReliable or TransportMode.UdpBroadcast => LocalizationService.Instance["Peer.StateConnected"],
         TransportMode.Connecting => LocalizationService.Instance["Peer.StateConnecting"],
         _ => LocalizationService.Instance["Peer.StateDisconnected"]
     };
 
     public WpfBrush ConnectionStateBrush => Model.TransportMode switch
     {
-        TransportMode.TcpOutbound or TransportMode.TcpInbound or TransportMode.UdpReliable => FrozenGreen,
+        TransportMode.TcpOutbound or TransportMode.TcpInbound or TransportMode.UdpReliable or TransportMode.UdpBroadcast => FrozenGreen,
         TransportMode.Connecting => FrozenAmber,
         _ => FrozenGray
     };

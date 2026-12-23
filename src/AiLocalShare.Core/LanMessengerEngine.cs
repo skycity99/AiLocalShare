@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using AiLocalShare.Core.Crypto;
 using AiLocalShare.Core.Models;
 using AiLocalShare.Core.Network;
 using AiLocalShare.Core.Storage;
@@ -11,8 +12,10 @@ namespace AiLocalShare.Core;
 public sealed class LanMessengerEngine : IDisposable
 {
     private readonly SettingsService _settingsService;
+    private readonly DeviceIdentity _identity;
     private readonly UdpDiscoveryService _discovery;
     private readonly ReliableUdpTransport _rudp;
+    private readonly BroadcastUdpTransport _broadcastUdp;
     private readonly PeerConnectionManager _connManager;
     private readonly FileTransferManager _transfers;
     private readonly MediaTransportService _mediaTransport;
@@ -29,6 +32,7 @@ public sealed class LanMessengerEngine : IDisposable
     private bool _disposed;
 
     public AppSettings Settings { get; }
+    public string LocalIdentityFingerprint => _identity.ShortFingerprint;
     public string DatabasePath => _db.DatabasePath;
     public AppDebugLogger FileLogger => _fileLogger;
 
@@ -79,9 +83,17 @@ public sealed class LanMessengerEngine : IDisposable
             : Path.Combine(AppContext.BaseDirectory, "logs");
         _fileLogger = new AppDebugLogger(logDir, Settings.EnableDebugLog);
         _db = new SqliteDatabaseStore(_settingsService.DataDirectory);
+        _identity = DeviceIdentity.LoadOrCreate(_settingsService.DataDirectory);
         _discovery = new UdpDiscoveryService(Settings, LogDiagnostic);
         _rudp = new ReliableUdpTransport(Settings.UdpTransportPort, LogDiagnostic);
-        _connManager = new PeerConnectionManager(Settings, _discovery, _rudp, LogDiagnostic);
+        _broadcastUdp = new BroadcastUdpTransport(
+            Settings.DeviceId,
+            Settings.DiscoveryPort,
+            _discovery.SendRawToAsync,
+            () => Settings.BroadcastRateLimitKBps,
+            LogDiagnostic);
+        _discovery.RawBroadcastPacketReceived += _broadcastUdp.ProcessIncomingDatagram;
+        _connManager = new PeerConnectionManager(Settings, _discovery, _rudp, LogDiagnostic, _broadcastUdp, _identity);
         _transfers = new FileTransferManager(Settings, LogDiagnostic);
         _mediaTransport = new MediaTransportService(Settings.MediaUdpPort, Settings.MediaTcpPort, LogDiagnostic);
 
@@ -119,11 +131,46 @@ public sealed class LanMessengerEngine : IDisposable
         Settings.MediaTcpPort = _mediaTransport.BoundTcpPort;
         _connManager.Start();
         _discovery.Start();
+        _broadcastUdp.Start();
         LogDiagnostic("SYS", $"Engine started. DeviceId={Settings.DeviceId}, Name={Settings.DisplayName}, DB={_db.DatabasePath}");
+        LogNetworkCapabilitySummary("startup");
+    }
+
+    public void LogNetworkCapabilitySummary(string reason = "status")
+    {
+        var nics = NetworkInterfacesHelper.GetActiveIPv4Endpoints();
+        string nicSummary = nics.Count == 0
+            ? "none"
+            : string.Join(" | ", nics.Select(n => $"{n.InterfaceName}({n.InterfaceType}) IP={n.Address} Mask={n.SubnetMask} Bcast={n.BroadcastAddress}"));
+
+        LogDiagnostic("NET", $"[{reason}] Interfaces: {nicSummary}");
+        LogDiagnostic("NET", $"[{reason}] Broadcast: {_discovery.GetBroadcastCapabilitySummary()}, BroadcastRudp={(_broadcastUdp.IsRunning ? "OK" : "OFF")}(RateLimit={_broadcastUdp.GetClampedRateLimitKBps()}KB/s)");
+        LogDiagnostic("NET", $"[{reason}] Unicast: DiscoveryUdp={Settings.DiscoveryPort}({(_discovery.IsListening ? "OK" : $"ERR:{_discovery.LastBindError}")}), Tcp={BoundTcpPort}({(_connManager.IsTcpListening ? "OK" : $"ERR:{_connManager.LastTcpListenError}")}), RudpUdp={BoundUdpTransportPort}({(_rudp.IsListening ? "OK" : $"ERR:{_rudp.LastError}")}, EnableBroadcast={_rudp.BroadcastEnabled}), MediaUdp={BoundMediaUdpPort}, MediaTcp={BoundMediaTcpPort}, Preference={Settings.TransportPreference}");
+
+        if (string.Equals(reason, "refresh", StringComparison.OrdinalIgnoreCase))
+        {
+            _ = _discovery.ProbeKnownPeersAsync(force: true);
+            _discovery.LogPeerPathStatuses();
+
+            var activeSessions = _connManager.GetActiveSessions();
+            if (activeSessions.Count == 0)
+            {
+                LogDiagnostic("SEC", $"[{reason}] KeyStatus: (no active sessions, LocalFP={LocalIdentityFingerprint})");
+            }
+            else
+            {
+                foreach (var s in activeSessions)
+                {
+                    string trustStr = _peers.TryGetValue(s.RemoteDeviceId, out var p) ? p.TrustState.ToString() : "Unknown";
+                    LogDiagnostic("SEC", $"[{reason}] Peer {s.RemoteDisplayName}: KeyExchange={(s.IsEncrypted ? "OK" : "PLAIN")}({s.CipherName}), IdAuth={(s.IsIdentityAuthenticated ? "OK" : "NO")}, SAS={s.SafetyCode ?? "n/a"}, Trust={trustStr}, KeyUsage(TX={s.EncryptedFramesSent}, RX={s.EncryptedFramesReceived})");
+                }
+            }
+        }
     }
 
     public void Stop()
     {
+        _broadcastUdp.Stop();
         _discovery.Stop();
         _connManager.Stop();
         _mediaTransport.Stop();
@@ -140,7 +187,7 @@ public sealed class LanMessengerEngine : IDisposable
     {
         SaveSettings();
         var activePeerIds = _peers.Values
-            .Where(p => p.TransportMode is TransportMode.TcpOutbound or TransportMode.TcpInbound or TransportMode.UdpReliable)
+            .Where(p => p.TransportMode is TransportMode.TcpOutbound or TransportMode.TcpInbound or TransportMode.UdpReliable or TransportMode.UdpBroadcast)
             .Select(p => p.DeviceId)
             .ToList();
 
@@ -854,9 +901,11 @@ public sealed class LanMessengerEngine : IDisposable
 
         ApplySavedPeerPreferences(peer);
         SyncPeerFromSession(peer, session);
+        EvaluateAndPinPeerIdentity(peer, session);
         MergeMatchingManualPeer(peer);
         _connManager.RegisterOrUpdatePeer(peer);
         _db.UpsertPeer(peer);
+        LogDiagnostic("NET", $"Session path for {peer.EffectiveName} ({peer.IpAddress}): Mode={session.Mode}{(session.BroadcastRouteLabel is not null ? $"[{session.BroadcastRouteLabel}]" : string.Empty)}, Encrypted={session.IsEncrypted} ({session.CipherName}), SAS={peer.SafetyCode ?? "n/a"}, Trust={peer.TrustState}");
         PeerUpdated?.Invoke(peer);
         _ = Task.Run(() => FlushPendingRecallsAsync(session));
         _ = Task.Run(() => FlushPendingReactionsAsync(session));
@@ -1282,10 +1331,95 @@ public sealed class LanMessengerEngine : IDisposable
         _db.UpsertMessage(msg);
     }
 
+    private void EvaluateAndPinPeerIdentity(PeerInfo peer, PeerSession session)
+    {
+        peer.SafetyCode = session.SafetyCode;
+        peer.RemoteIdentityFingerprintFull = session.RemoteIdentityFingerprint;
+        peer.RemoteIdentityFingerprint = DeviceIdentity.FormatShortFingerprint(session.RemoteIdentityFingerprint);
+
+        if (!session.IsEncrypted || string.IsNullOrWhiteSpace(session.RemoteIdentityFingerprint) ||
+            string.IsNullOrWhiteSpace(session.RemoteIdentityPublicKeySpkiBase64))
+        {
+            peer.TrustState = IdentityTrustState.Unknown;
+            return;
+        }
+
+        var existing = _db.GetTrustedIdentity(peer.DeviceId);
+        if (existing is null)
+        {
+            if (Settings.RequireFirstTimeTrust)
+            {
+                peer.TrustState = IdentityTrustState.UnverifiedNew;
+                peer.IsTrusted = false;
+                LogDiagnostic("SEC", $"New peer identity for {peer.EffectiveName} requires SAS verification (SAS={session.SafetyCode}, FP={peer.RemoteIdentityFingerprint}).");
+            }
+            else
+            {
+                _db.UpsertTrustedIdentity(peer.DeviceId, session.RemoteIdentityFingerprint, session.RemoteIdentityPublicKeySpkiBase64, isVerified: false);
+                peer.TrustState = IdentityTrustState.TrustedTofu;
+                LogDiagnostic("SEC", $"TOFU pinned identity for {peer.EffectiveName} (FP={peer.RemoteIdentityFingerprint}, SAS={session.SafetyCode}).");
+            }
+        }
+        else if (string.Equals(existing.Fingerprint, session.RemoteIdentityFingerprint, StringComparison.OrdinalIgnoreCase))
+        {
+            peer.TrustState = existing.IsVerified ? IdentityTrustState.Verified : IdentityTrustState.TrustedTofu;
+            peer.IsTrusted = existing.IsVerified;
+        }
+        else
+        {
+            peer.TrustState = IdentityTrustState.IdentityChanged;
+            peer.IsTrusted = false;
+            LogDiagnostic("SEC", $"WARNING: Identity key CHANGED for {peer.EffectiveName}! Old={DeviceIdentity.FormatShortFingerprint(existing.Fingerprint)}, New={peer.RemoteIdentityFingerprint}, SAS={session.SafetyCode}");
+        }
+    }
+
+    public void TrustPeerIdentity(string peerDeviceId)
+    {
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is null || string.IsNullOrWhiteSpace(session.RemoteIdentityFingerprint) ||
+            string.IsNullOrWhiteSpace(session.RemoteIdentityPublicKeySpkiBase64))
+            return;
+
+        _db.UpsertTrustedIdentity(peerDeviceId, session.RemoteIdentityFingerprint, session.RemoteIdentityPublicKeySpkiBase64, isVerified: true);
+        Settings.TrustedDeviceIds.Add(peerDeviceId);
+        SaveSettings();
+
+        if (_peers.TryGetValue(peerDeviceId, out var peer))
+        {
+            peer.IsTrusted = true;
+            peer.TrustState = IdentityTrustState.Verified;
+            LogDiagnostic("SEC", $"User verified SAS ({session.SafetyCode}) and trusted {peer.EffectiveName} (FP={peer.RemoteIdentityFingerprint}).");
+            PeerUpdated?.Invoke(peer);
+        }
+    }
+
+    public void ResetPeerTrust(string peerDeviceId)
+    {
+        _db.RemoveTrustedIdentity(peerDeviceId);
+        Settings.TrustedDeviceIds.Remove(peerDeviceId);
+        SaveSettings();
+
+        if (_peers.TryGetValue(peerDeviceId, out var peer))
+        {
+            peer.IsTrusted = false;
+            var session = _connManager.GetActiveSession(peerDeviceId);
+            if (session is not null)
+                peer.TrustState = string.IsNullOrWhiteSpace(session.RemoteIdentityFingerprint)
+                    ? IdentityTrustState.Unknown
+                    : IdentityTrustState.UnverifiedNew;
+            else
+                peer.TrustState = IdentityTrustState.Unknown;
+
+            LogDiagnostic("SEC", $"Reset trusted identity for {peer.EffectiveName}.");
+            PeerUpdated?.Invoke(peer);
+        }
+    }
+
     private void ApplySavedPeerPreferences(PeerInfo peer)
     {
         peer.IsPinned = Settings.PinnedDeviceIds.Contains(peer.DeviceId);
-        peer.IsTrusted = Settings.TrustedDeviceIds.Contains(peer.DeviceId);
+        var savedId = _db.GetTrustedIdentity(peer.DeviceId);
+        peer.IsTrusted = savedId?.IsVerified ?? Settings.TrustedDeviceIds.Contains(peer.DeviceId);
         if (Settings.DeviceAliases.TryGetValue(peer.DeviceId, out string? alias))
             peer.CustomAlias = alias;
     }
@@ -1305,6 +1439,7 @@ public sealed class LanMessengerEngine : IDisposable
         peer.RudpRtoMs = rtoMs;
         peer.PacketsSent = sent;
         peer.PacketsRetransmitted = retx;
+        peer.BroadcastPath = session.BroadcastRouteLabel;
         peer.LastError = null;
     }
 
@@ -1435,6 +1570,8 @@ public sealed class LanMessengerEngine : IDisposable
     public async Task SendCallInviteAsync(string peerDeviceId, CallInvitePayload invite, CancellationToken ct = default)
     {
         var session = await EnsurePeerSessionAsync(peerDeviceId, ct).ConfigureAwait(false);
+        if (session.Mode == TransportMode.UdpBroadcast)
+            throw new InvalidOperationException("Real-time audio/video calls are not supported over Broadcast/Multicast mode.");
         invite.MediaUdpPort = _mediaTransport.BoundUdpPort;
         invite.MediaTcpPort = _mediaTransport.BoundTcpPort;
         await session.SendControlAsync(FrameType.CallInvite, invite, ct).ConfigureAwait(false);
@@ -1513,8 +1650,11 @@ public sealed class LanMessengerEngine : IDisposable
         _transfers.Dispose();
         _connManager.Dispose();
         _rudp.Dispose();
+        _discovery.RawBroadcastPacketReceived -= _broadcastUdp.ProcessIncomingDatagram;
+        _broadcastUdp.Dispose();
         _discovery.Dispose();
         _db.Dispose();
+        _identity.Dispose();
         _fileLogger.Dispose();
     }
 }

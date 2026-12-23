@@ -667,18 +667,18 @@
 
                     <Border Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14">
                         <DockPanel>
-                            <TextBlock DockPanel.Dock="Top" Text="{Binding [Diagnostics.EventLog], Source={x:Static loc:LocalizationService.Instance}}" FontWeight="SemiBold" Margin="0,0,0,8"/>
-                            <ListBox ItemsSource="{Binding DiagnosticLogs}" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-                                <ListBox.ItemTemplate>
-                                    <DataTemplate>
-                                        <TextBlock FontFamily="Consolas" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap">
-                                            <Run Text="{Binding TimestampUtc, StringFormat='{}{0:HH:mm:ss}'}"/>
-                                            <Run Text=" ["/><Run Text="{Binding Category, Mode=OneWay}" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}"/><Run Text="] "/>
-                                            <Run Text="{Binding Message, Mode=OneWay}" Foreground="{DynamicResource TextPrimaryBrush}"/>
-                                        </TextBlock>
-                                    </DataTemplate>
-                                </ListBox.ItemTemplate>
-                            </ListBox>
+                            <Grid DockPanel.Dock="Top" Margin="0,0,0,8">
+                                <TextBlock Text="{Binding [Diagnostics.EventLog], Source={x:Static loc:LocalizationService.Instance}}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <Button Content="{Binding [Diagnostics.CopyLogs], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource SecondaryButtonStyle}" Command="{Binding CopyDiagnosticLogsCommand}" HorizontalAlignment="Right" Padding="10,4" FontSize="12"/>
+                            </Grid>
+                            <TextBox Style="{StaticResource ChatSelectableTextStyle}"
+                                     Text="{Binding DiagnosticLogsText, Mode=OneWay}"
+                                     FontFamily="Consolas"
+                                     FontSize="12"
+                                     AcceptsReturn="True"
+                                     TextWrapping="Wrap"
+                                     VerticalScrollBarVisibility="Auto"
+                                     HorizontalScrollBarVisibility="Disabled"/>
                         </DockPanel>
                     </Border>
                 </DockPanel>
@@ -757,7 +757,13 @@
 
                                     <DockPanel Margin="0,6">
                                         <CheckBox DockPanel.Dock="Right" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding RequireFirstTimeTrust}"/>
-                                        <TextBlock Text="{Binding [Settings.RequireFirstTimeTrust], Source={x:Static loc:LocalizationService.Instance}}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                        <StackPanel Margin="0,0,12,0">
+                                            <TextBlock Text="{Binding [Settings.RequireFirstTimeTrust], Source={x:Static loc:LocalizationService.Instance}}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                            <TextBlock FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0">
+                                                <Run Text="{Binding [Security.LocalFingerprintLabel], Source={x:Static loc:LocalizationService.Instance}, Mode=OneWay}"/>
+                                                <Run Text="{Binding LocalIdentityFingerprint, Mode=OneWay}" FontFamily="Consolas"/>
+                                            </TextBlock>
+                                        </StackPanel>
                                     </DockPanel>
                                 </StackPanel>
                             </Border>
@@ -863,6 +869,11 @@
                                                   DisplayMemberPath="Label"
                                                   SelectedValuePath="Value"
                                                   SelectedValue="{Binding SelectedTransportPreference}"/>
+                                    </StackPanel>
+
+                                    <StackPanel Margin="0,10,0,2">
+                                        <TextBlock Text="{Binding [Settings.BroadcastRateLimit], Source={x:Static loc:LocalizationService.Instance}}" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                        <TextBox Style="{StaticResource ModernTextBoxStyle}" Text="{Binding BroadcastRateLimitKBps, UpdateSourceTrigger=LostFocus}" Width="120" HorizontalAlignment="Left"/>
                                     </StackPanel>
 
                                     <UniformGrid Columns="3" Margin="0,12,0,12">

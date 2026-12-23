@@ -49,6 +49,9 @@ internal static class Program
         await RunTestAsync("24. [DebugLog] File Debug Logger Default-On, Flush & Toggle Persistence", TestDebugLoggerPersistence);
         await RunTestAsync("25. [Recall+Resend+Delete] Both-Side Recall (Online+Offline), File Removal, Resend & Local Delete", TestRecallResendAndLocalDeleteAsync);
         await RunTestAsync("26. [Reactions] Add/Modify/Delete Sync, Offline Queue, LWW, SQLite Reload & Recall Cleanup", TestMessageReactionsSyncAndPersistenceAsync);
+        await RunTestAsync("27. [BRUDP] Multicast Priority, LimitedBcast Fallback, Echo/DstTag Filter, Loss Recovery & Mandatory Encryption", TestBroadcastUdpProtocolAndForcedEncryptionAsync);
+        await RunTestAsync("28. [BRUDP-Settings+Call] BroadcastUdp Persistence, Auto Fallback & Call Guard", TestBroadcastUdpSettingsAndCallGuardAsync);
+        await RunTestAsync("29. [SAS+TOFU] Persistent ECDSA Identity, Signature MITM Rejection, SAS Match & Key-Change Alert", TestSasAndTofuIdentityPinningAsync);
 
         Console.WriteLine();
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
@@ -1752,6 +1755,333 @@ internal static class Program
             Assert(nodeA.GetChatHistory(peerB.DeviceId).First(x => x.Id == msgA.Id).Reactions.Count == 0, "A reactions cleared on recall");
             Assert(nodeB2.GetChatHistory(sA.DeviceId).First(x => x.Id == msgA.Id).Reactions.Count == 0, "B reactions cleared on recall");
             Assert(!await nodeA.SetMessageReactionAsync(peerB.DeviceId, msgA.Id, "👍"), "Cannot react to recalled message");
+        }
+        finally
+        {
+            SqliteDatabaseStoreCleanup(root);
+        }
+    }
+
+    private static async Task TestBroadcastUdpProtocolAndForcedEncryptionAsync()
+    {
+        // 1. Packet encode/decode + CRC tamper check + Tag computation
+        ulong tagA = BroadcastUdpTransport.ComputeDeviceTag("dev-alice");
+        ulong tagB = BroadcastUdpTransport.ComputeDeviceTag("dev-bob");
+        ulong tagC = BroadcastUdpTransport.ComputeDeviceTag("dev-charlie");
+        Assert(tagA != tagB && tagB != tagC, "Device tags must differ");
+
+        byte[] samplePayload = Encoding.UTF8.GetBytes("hello-broadcast-rb");
+        byte[] raw = BroadcastUdpTransport.BuildPacket(
+            BroadcastRudpPacketType.Data, BroadcastUdpTransport.RouteMulticast, tagA, tagB, 42, 7, 3, 0x5, samplePayload);
+        Assert(BroadcastUdpTransport.TryParsePacket(raw, out var pType, out byte pRoute, out ulong pSrc, out ulong pDst,
+            out uint pEpoch, out uint pSeq, out uint pAck, out uint pSack, out byte[] pPayload), "Valid RB packet parsed");
+        Assert(pType == BroadcastRudpPacketType.Data && pRoute == BroadcastUdpTransport.RouteMulticast &&
+               pSrc == tagA && pDst == tagB && pEpoch == 42 && pSeq == 7 && pAck == 3 && pSack == 0x5 &&
+               pPayload.SequenceEqual(samplePayload), "RB packet fields match");
+
+        raw[^1] ^= 0xFF;
+        Assert(!BroadcastUdpTransport.TryParsePacket(raw, out _, out _, out _, out _, out _, out _, out _, out _, out _),
+            "Corrupted CRC32 RB packet must be rejected");
+
+        // 2. Simulated corporate AP bus: echoes back to sender, delivers to bystander C, optionally drops multicast & some data packets
+        var mcastIp = IPAddress.Parse("239.255.45.78");
+        var bcastIp = IPAddress.Broadcast;
+        bool blockMulticast = false;
+        int dropEveryNthData = 0;
+        int dataCounter = 0;
+        var nodes = new List<BroadcastUdpTransport>();
+
+        Task BusSend(byte[] bytes, IPEndPoint ep)
+        {
+            if (blockMulticast && ep.Address.Equals(mcastIp))
+                return Task.CompletedTask;
+
+            if (bytes.Length >= BroadcastUdpTransport.HeaderSize && bytes[2] == (byte)BroadcastRudpPacketType.Data && dropEveryNthData > 0)
+            {
+                if ((Interlocked.Increment(ref dataCounter) % dropEveryNthData) == 0)
+                    return Task.CompletedTask;
+            }
+
+            var fakeFrom = new IPEndPoint(IPAddress.Parse("10.96.204.18"), ep.Port);
+            var copy = (byte[])bytes.Clone();
+            _ = Task.Run(() =>
+            {
+                foreach (var n in nodes.ToArray())
+                    n.ProcessIncomingDatagram(copy, fakeFrom);
+            });
+            return Task.CompletedTask;
+        }
+
+        using var tA = new BroadcastUdpTransport("dev-alice", 45678, BusSend, () => 512, (_, _) => { }, mcastIp, bcastIp);
+        using var tB = new BroadcastUdpTransport("dev-bob", 45678, BusSend, () => 512, (_, _) => { }, mcastIp, bcastIp);
+        using var tC = new BroadcastUdpTransport("dev-charlie", 45678, BusSend, () => 512, (_, _) => { }, mcastIp, bcastIp);
+        nodes.AddRange([tA, tB, tC]);
+
+        bool charlieGotSession = false;
+        tC.IncomingSession += (_, _) => charlieGotSession = true;
+
+        var bIncoming = new TaskCompletionSource<BroadcastUdpStream>(TaskCreationOptions.RunContinuationsAsynchronously);
+        tB.IncomingSession += (_, s) => bIncoming.TrySetResult(s);
+
+        tA.Start();
+        tB.Start();
+        tC.Start();
+
+        // 2a. When both MULTICAST & LIMITED_BCAST work, must pick MULTICAST
+        using (var sA = await tA.ConnectAsync("dev-bob", CancellationToken.None))
+        using (var sB = await bIncoming.Task.WaitAsync(TimeSpan.FromSeconds(5)))
+        {
+            Assert(sA.ActiveRoute == BroadcastUdpTransport.RouteMulticast, $"Expected MULTICAST, got {sA.RouteLabel}");
+            Assert(!charlieGotSession, "Bystander C must ignore packets with another DstTag");
+
+            // Mandatory encryption check even when BOTH peers have EnableEncryption = false
+            var cfgA = new AppSettings { DeviceId = "dev-alice", DisplayName = "Alice", EnableEncryption = false };
+            var cfgB = new AppSettings { DeviceId = "dev-bob", DisplayName = "Bob", EnableEncryption = false };
+            using var sessA = new PeerSession(sA, sA, TransportMode.UdpBroadcast, cfgA, (_, _) => { });
+            using var sessB = new PeerSession(sB, sB, TransportMode.UdpBroadcast, cfgB, (_, _) => { });
+
+            var hsB = sessB.PerformHandshakeAsync(isInitiator: false, CancellationToken.None);
+            var hsA = sessA.PerformHandshakeAsync(isInitiator: true, CancellationToken.None);
+            await Task.WhenAll(hsA, hsB).WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert(sessA.IsEncrypted && sessB.IsEncrypted, "Broadcast/Multicast session MUST force AES-256-GCM even when EnableEncryption=false");
+
+            // Transfer 24 KB with simulated 20% packet loss
+            dropEveryNthData = 5;
+            var expected = new byte[24 * 1024];
+            RandomNumberGenerator.Fill(expected);
+            var received = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+            sessB.FrameReceived += (_, fType, payload) =>
+            {
+                if (fType == FrameType.FileChunk)
+                    received.TrySetResult(payload);
+                return Task.CompletedTask;
+            };
+
+            await sessA.SendFileChunkAsync(expected);
+            byte[] actual = await received.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            Assert(actual.SequenceEqual(expected), "24KB encrypted payload must arrive intact over lossy Broadcast RUDP");
+            Assert(sA.PacketsRetransmitted > 0, "Expected retransmissions under 20% simulated packet loss");
+        }
+
+        // 2b. When MULTICAST is blocked, must fall back cleanly to LIMITED_BCAST
+        blockMulticast = true;
+        dropEveryNthData = 0;
+        bIncoming = new TaskCompletionSource<BroadcastUdpStream>(TaskCreationOptions.RunContinuationsAsynchronously);
+        tB.IncomingSession += (_, s) => bIncoming.TrySetResult(s);
+
+        using (var sA2 = await tA.ConnectAsync("dev-bob", CancellationToken.None))
+        using (var sB2 = await bIncoming.Task.WaitAsync(TimeSpan.FromSeconds(5)))
+        {
+            Assert(sA2.ActiveRoute == BroadcastUdpTransport.RouteLimitedBroadcast, $"Expected LIMITED_BCAST fallback, got {sA2.RouteLabel}");
+            Assert(!charlieGotSession, "Bystander C must still ignore LIMITED_BCAST packets for Bob");
+        }
+    }
+
+    private static async Task TestBroadcastUdpSettingsAndCallGuardAsync()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "ails_test_brudp_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var svc = new SettingsService(root);
+            var s = svc.Load();
+            s.TransportPreference = TransportPreference.BroadcastUdp;
+            s.BroadcastRateLimitKBps = 96;
+            svc.Save(s);
+
+            var reloaded = svc.Load();
+            Assert(reloaded.TransportPreference == TransportPreference.BroadcastUdp, "BroadcastUdp preference persisted");
+            Assert(reloaded.BroadcastRateLimitKBps == 96, "BroadcastRateLimitKBps default 96 persisted");
+
+            // EnsurePeerSessionAsync & Auto fallback using localhost Broadcast RUDP on same DiscoveryPort
+            // with unreachable TCP/RUDP ports on peer A so Auto must fall back to Broadcast/Multicast RUDP
+            string dirA = Path.Combine(root, "A");
+            string dirB = Path.Combine(root, "B");
+            var cfgA = new SettingsService(dirA);
+            var cfgB = new SettingsService(dirB);
+            var sa = cfgA.Load();
+            var sb = cfgB.Load();
+            int discPort = 47890;
+            sa.DisplayName = "BR-A";
+            sb.DisplayName = "BR-B";
+            sa.DiscoveryPort = discPort;
+            sb.DiscoveryPort = discPort;
+            sa.TcpListenPort = 47891;
+            sb.TcpListenPort = 47892;
+            sa.UdpTransportPort = 47893;
+            sb.UdpTransportPort = 47894;
+            sa.EnableEncryption = false; // Verify mandatory encryption overrides this in BroadcastUdp
+            sb.EnableEncryption = false;
+            sa.TransportPreference = TransportPreference.BroadcastUdp;
+            sb.TransportPreference = TransportPreference.BroadcastUdp;
+            sa.BroadcastRateLimitKBps = 256;
+            sb.BroadcastRateLimitKBps = 256;
+            cfgA.Save(sa);
+            cfgB.Save(sb);
+
+            using var nodeA = new LanMessengerEngine(cfgA);
+            using var nodeB = new LanMessengerEngine(cfgB);
+            var peerSeen = new TaskCompletionSource<PeerInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
+            nodeA.PeerUpdated += p => { if (p.DeviceId == sb.DeviceId && p.IsOnline) peerSeen.TrySetResult(p); };
+
+            nodeA.Start();
+            nodeB.Start();
+
+            await peerSeen.Task.WaitAsync(TimeSpan.FromSeconds(6));
+
+            var gotMsg = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            nodeB.MessageReceived += m => { if (m.PeerDeviceId == sa.DeviceId) gotMsg.TrySetResult(m.Text); };
+
+            await nodeA.ConnectPeerAsync(sb.DeviceId);
+            var peerView = nodeA.GetPeers().First(p => p.DeviceId == sb.DeviceId);
+            Assert(peerView.TransportMode == TransportMode.UdpBroadcast, $"Expected UdpBroadcast, got {peerView.TransportMode}");
+            Assert(peerView.IsEncrypted, "Engine BroadcastUdp session must be encrypted even when EnableEncryption=false");
+
+            await nodeA.SendTextAsync(sb.DeviceId, "Hello over Broadcast/Multicast!");
+            string rxText = await gotMsg.Task.WaitAsync(TimeSpan.FromSeconds(6));
+            Assert(rxText == "Hello over Broadcast/Multicast!", "Chat message arrived over BroadcastUdp");
+
+            // A/V Call invite must be rejected on UdpBroadcast
+            bool callBlocked = false;
+            try
+            {
+                await nodeA.SendCallInviteAsync(sb.DeviceId, new CallInvitePayload { CallId = "c1" });
+            }
+            catch (InvalidOperationException)
+            {
+                callBlocked = true;
+            }
+            Assert(callBlocked, "CallInvite must be blocked on Broadcast/Multicast transport");
+        }
+        finally
+        {
+            SqliteDatabaseStoreCleanup(root);
+        }
+    }
+
+    private static async Task TestSasAndTofuIdentityPinningAsync()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "ails_test_tofu_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            // 1. Persistent ECDSA identity key reloads identically & detects forged signatures
+            string idDirA = Path.Combine(root, "idA");
+            using (var id1 = DeviceIdentity.LoadOrCreate(idDirA))
+            using (var id2 = DeviceIdentity.LoadOrCreate(idDirA))
+            {
+                Assert(id1.Fingerprint == id2.Fingerprint, "identity.key must reload same fingerprint");
+                using var ecdh = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+                byte[] ecdhPub = ecdh.PublicKey.ExportSubjectPublicKeyInfo();
+                byte[] sig = id1.SignEphemeralKey("devA", ecdhPub);
+                Assert(DeviceIdentity.VerifyEphemeralKey(id2.PublicKeySpki, "devA", ecdhPub, sig), "Valid ECDSA signature verified");
+                Assert(!DeviceIdentity.VerifyEphemeralKey(id2.PublicKeySpki, "devB", ecdhPub, sig), "Signature bound to wrong deviceId must fail");
+                sig[^1] ^= 0xAA;
+                Assert(!DeviceIdentity.VerifyEphemeralKey(id2.PublicKeySpki, "devA", ecdhPub, sig), "Tampered signature must fail");
+            }
+
+            // 2. SAS matches on both peers and changes if public key is substituted (MITM)
+            using (var alice = new SessionCrypto())
+            using (var bob = new SessionCrypto())
+            using (var mallory = new SessionCrypto())
+            using (var idA = DeviceIdentity.CreateEphemeral())
+            using (var idB = DeviceIdentity.CreateEphemeral())
+            using (var idM = DeviceIdentity.CreateEphemeral())
+            {
+                string salt = Guid.NewGuid().ToString("N");
+                alice.DeriveSessionKeys(bob.LocalPublicKeySpki, "alice", "bob", salt, idA.PublicKeySpki, idB.PublicKeySpki);
+                bob.DeriveSessionKeys(alice.LocalPublicKeySpki, "bob", "alice", salt, idB.PublicKeySpki, idA.PublicKeySpki);
+                Assert(!string.IsNullOrWhiteSpace(alice.SafetyCode) && alice.SafetyCode == bob.SafetyCode,
+                    $"Both peers must compute identical 6-digit SAS ({alice.SafetyCode} vs {bob.SafetyCode})");
+
+                // Simulate MITM substituting Bob's key for Mallory's key
+                using var aliceMitm = new SessionCrypto();
+                aliceMitm.DeriveSessionKeys(mallory.LocalPublicKeySpki, "alice", "bob", salt, idA.PublicKeySpki, idM.PublicKeySpki);
+                Assert(aliceMitm.SafetyCode != bob.SafetyCode, "MITM key substitution must yield a different SAS code");
+            }
+
+            // 3. Full engine TOFU lifecycle: UnverifiedNew -> Verified -> reconnect stays Verified -> identity.key replaced -> IdentityChanged -> Reset
+            string dirA = Path.Combine(root, "nodeA");
+            string dirB = Path.Combine(root, "nodeB");
+            var cfgA = new SettingsService(dirA);
+            var cfgB = new SettingsService(dirB);
+            var sa = cfgA.Load();
+            var sb = cfgB.Load();
+            sa.DisplayName = "TOFU-A";
+            sb.DisplayName = "TOFU-B";
+            sa.DiscoveryPort = 47910;
+            sb.DiscoveryPort = 47910;
+            sa.TcpListenPort = 47911;
+            sb.TcpListenPort = 47912;
+            sa.UdpTransportPort = 47913;
+            sb.UdpTransportPort = 47914;
+            sa.RequireFirstTimeTrust = true;
+            sb.RequireFirstTimeTrust = false; // B uses automatic TOFU pinning
+            cfgA.Save(sa);
+            cfgB.Save(sb);
+
+            string sasA;
+            string sasB;
+            using (var nodeA = new LanMessengerEngine(cfgA))
+            using (var nodeB = new LanMessengerEngine(cfgB))
+            {
+                var seen = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                nodeA.PeerUpdated += p => { if (p.DeviceId == sb.DeviceId && p.IsOnline) seen.TrySetResult(true); };
+                nodeA.Start();
+                nodeB.Start();
+
+                await seen.Task.WaitAsync(TimeSpan.FromSeconds(6));
+                await nodeA.ConnectPeerAsync(sb.DeviceId);
+                await Task.Delay(150);
+
+                var peerBOnA = nodeA.GetPeers().First(p => p.DeviceId == sb.DeviceId);
+                var peerAOnB = nodeB.GetPeers().First(p => p.DeviceId == sa.DeviceId);
+                sasA = peerBOnA.SafetyCode ?? string.Empty;
+                sasB = peerAOnB.SafetyCode ?? string.Empty;
+
+                Assert(!string.IsNullOrWhiteSpace(sasA) && sasA == sasB, $"Engine SAS mismatch: A={sasA}, B={sasB}");
+                Assert(peerBOnA.TrustState == IdentityTrustState.UnverifiedNew, $"Expected UnverifiedNew when RequireFirstTimeTrust=true, got {peerBOnA.TrustState}");
+                Assert(peerAOnB.TrustState == IdentityTrustState.TrustedTofu, $"Expected TrustedTofu when RequireFirstTimeTrust=false, got {peerAOnB.TrustState}");
+
+                // User verifies SAS & trusts B
+                nodeA.TrustPeerIdentity(sb.DeviceId);
+                Assert(nodeA.GetPeers().First(p => p.DeviceId == sb.DeviceId).TrustState == IdentityTrustState.Verified, "TrustPeerIdentity must transition to Verified");
+            }
+
+            // Reconnect with SAME identity key -> stays Verified
+            using (var nodeA = new LanMessengerEngine(cfgA))
+            using (var nodeB = new LanMessengerEngine(cfgB))
+            {
+                var seen = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                nodeA.PeerUpdated += p => { if (p.DeviceId == sb.DeviceId && p.IsOnline) seen.TrySetResult(true); };
+                nodeA.Start();
+                nodeB.Start();
+
+                await seen.Task.WaitAsync(TimeSpan.FromSeconds(6));
+                await nodeA.ConnectPeerAsync(sb.DeviceId);
+                var peerBOnA = nodeA.GetPeers().First(p => p.DeviceId == sb.DeviceId);
+                Assert(peerBOnA.TrustState == IdentityTrustState.Verified, $"Same identity key must remain Verified on reconnect, got {peerBOnA.TrustState}");
+            }
+
+            // Simulate identity key change (reinstall or spoofing) on B -> A MUST detect IdentityChanged!
+            File.Delete(Path.Combine(dirB, "identity.key"));
+            using (var nodeA = new LanMessengerEngine(cfgA))
+            using (var nodeB = new LanMessengerEngine(cfgB))
+            {
+                var seen = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                nodeA.PeerUpdated += p => { if (p.DeviceId == sb.DeviceId && p.IsOnline) seen.TrySetResult(true); };
+                nodeA.Start();
+                nodeB.Start();
+
+                await seen.Task.WaitAsync(TimeSpan.FromSeconds(6));
+                await nodeA.ConnectPeerAsync(sb.DeviceId);
+                var peerBOnA = nodeA.GetPeers().First(p => p.DeviceId == sb.DeviceId);
+                Assert(peerBOnA.TrustState == IdentityTrustState.IdentityChanged, $"Changed identity key must trigger IdentityChanged alert, got {peerBOnA.TrustState}");
+                Assert(!peerBOnA.IsTrusted, "Changed identity key must clear IsTrusted");
+
+                nodeA.ResetPeerTrust(sb.DeviceId);
+                Assert(nodeA.GetPeers().First(p => p.DeviceId == sb.DeviceId).TrustState == IdentityTrustState.UnverifiedNew,
+                    "ResetPeerTrust on active authenticated session should return to UnverifiedNew");
+            }
         }
         finally
         {

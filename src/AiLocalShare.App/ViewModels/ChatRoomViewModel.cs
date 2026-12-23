@@ -147,6 +147,8 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
     public ICommand TogglePinCommand { get; }
     public ICommand ClearHistoryCommand { get; }
     public ICommand ToggleConnectionDetailsCommand { get; }
+    public ICommand TrustPeerCommand { get; }
+    public ICommand ResetPeerTrustCommand { get; }
     public ICommand PopOutCommand { get; }
     public ICommand SelectChatSubTabCommand { get; }
     public ICommand SelectWhiteboardSubTabCommand { get; }
@@ -196,6 +198,16 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
             Peer.UpdateLastMessage(null);
         });
         ToggleConnectionDetailsCommand = new RelayCommand(() => ShowConnectionDetails = !ShowConnectionDetails);
+        TrustPeerCommand = new RelayCommand(() =>
+        {
+            _engine.TrustPeerIdentity(PeerDeviceId);
+            StatusBanner = LocalizationService.Instance["Security.TrustSavedStatus"];
+        });
+        ResetPeerTrustCommand = new RelayCommand(() =>
+        {
+            _engine.ResetPeerTrust(PeerDeviceId);
+            StatusBanner = LocalizationService.Instance["Security.TrustResetStatus"];
+        });
         PopOutCommand = new RelayCommand(() => Host.PopOutRoom(this));
         SelectChatSubTabCommand = new RelayCommand(() => ActiveSubTab = RoomSubTab.Chat);
         SelectWhiteboardSubTabCommand = new RelayCommand(() => ActiveSubTab = RoomSubTab.Whiteboard);

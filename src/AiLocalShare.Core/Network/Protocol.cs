@@ -130,7 +130,7 @@ public static class FrameCodec
 public sealed class DiscoveryPacket
 {
     public string Magic { get; set; } = "AILS_DISC_V1";
-    public string PacketType { get; set; } = "ANNOUNCE"; // ANNOUNCE | BYE | REV_TCP_REQ | UDP_PUNCH_REQ
+    public string PacketType { get; set; } = "ANNOUNCE"; // ANNOUNCE | BYE | REV_TCP_REQ | UDP_PUNCH_REQ | DISCONNECT_NOTICE | PATH_PROBE | PATH_PROBE_ACK
     public string DeviceId { get; set; } = string.Empty;
     public string DisplayName { get; set; } = string.Empty;
     public string MachineName { get; set; } = string.Empty;
@@ -143,6 +143,9 @@ public sealed class DiscoveryPacket
     public string? TargetDeviceId { get; set; }
     public int TargetTcpPort { get; set; }
     public int TargetUdpPort { get; set; }
+    public string? DeliveryMode { get; set; } // LIMITED_BCAST | DIRECTED_BCAST | MULTICAST | UNICAST
+    public string? ProbeId { get; set; }
+    public string? ReceivedDeliveryMode { get; set; } // Echoed by PATH_PROBE_ACK
     public long TimestampUnixMs { get; set; }
 }
 
@@ -159,6 +162,8 @@ public sealed class HelloPayload
     public bool EnableEncryption { get; set; } = true;
     public string SessionSalt { get; set; } = string.Empty;
     public string? PublicKeySpkiBase64 { get; set; }
+    public string? IdentityPublicKeySpkiBase64 { get; set; }
+    public string? EphemeralKeySignatureBase64 { get; set; }
     public string? PairingPin { get; set; }
 }
 

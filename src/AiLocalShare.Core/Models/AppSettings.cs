@@ -11,7 +11,8 @@ public enum TransportPreference
 {
     Auto,
     ForceUdp,
-    TcpOnly
+    TcpOnly,
+    BroadcastUdp
 }
 
 public enum TransportMode
@@ -20,7 +21,8 @@ public enum TransportMode
     Connecting,
     TcpOutbound,
     TcpInbound,
-    UdpReliable
+    UdpReliable,
+    UdpBroadcast
 }
 
 public sealed class AppSettings
@@ -59,6 +61,7 @@ public sealed class AppSettings
     public int TcpListenPort { get; set; } = 45679;
     public int UdpTransportPort { get; set; } = 45680;
     public TransportPreference TransportPreference { get; set; } = TransportPreference.Auto;
+    public int BroadcastRateLimitKBps { get; set; } = 96;
 
     // Behavior & Notifications
     public bool MinimizeToTrayOnClose { get; set; } = true;

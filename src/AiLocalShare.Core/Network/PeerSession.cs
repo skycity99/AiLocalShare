@@ -14,6 +14,7 @@ public sealed class PeerSession : IDisposable
     private readonly Stream _stream;
     private readonly IDisposable _underlyingTransport;
     private readonly AppSettings _settings;
+    private readonly DeviceIdentity? _localIdentity;
     private readonly Action<string, string> _log;
     private readonly SessionCrypto _crypto = new();
     private readonly CancellationTokenSource _cts = new();
@@ -30,8 +31,13 @@ public sealed class PeerSession : IDisposable
     private long _lastPingSentMs;
     private DateTime _lastInboundUtc = DateTime.UtcNow;
     private HelloPayload? _pendingInboundHelloAck;
+    private long _encryptedFramesSent;
+    private long _encryptedFramesReceived;
     private volatile bool _isAlive = true;
     private bool _disposed;
+
+    public long EncryptedFramesSent => Interlocked.Read(ref _encryptedFramesSent);
+    public long EncryptedFramesReceived => Interlocked.Read(ref _encryptedFramesReceived);
 
     public string RemoteDeviceId { get; private set; } = string.Empty;
     public string RemoteDisplayName { get; private set; } = string.Empty;
@@ -41,8 +47,16 @@ public sealed class PeerSession : IDisposable
     public int RemoteMediaTcpPort { get; private set; }
     public TransportMode Mode { get; }
     public bool IsEncrypted { get; private set; }
+    public bool ForceEncryption => Mode == TransportMode.UdpBroadcast;
     public string CipherName => IsEncrypted ? "ECDH-P256 + AES-256-GCM" : "Plaintext";
-    public bool IsAlive => _isAlive && (_underlyingTransport is not ReliableUdpStream rudp || !rudp.IsClosed);
+    public string? SafetyCode => _crypto.SafetyCode;
+    public string? RemoteIdentityFingerprint { get; private set; }
+    public string? RemoteIdentityPublicKeySpkiBase64 { get; private set; }
+    public bool IsIdentityAuthenticated { get; private set; }
+    public string? BroadcastRouteLabel => _underlyingTransport is BroadcastUdpStream br ? br.RouteLabel : null;
+    public bool IsAlive => _isAlive
+        && (_underlyingTransport is not ReliableUdpStream rudp || !rudp.IsClosed)
+        && (_underlyingTransport is not BroadcastUdpStream br || !br.IsClosed);
     public DateTime CreatedUtc { get; } = DateTime.UtcNow;
     public int RttMs { get; private set; } = -1;
     public DateTime LastHeartbeatUtc => _lastInboundUtc;
@@ -50,9 +64,12 @@ public sealed class PeerSession : IDisposable
     public MediaPacketCrypto? CreateMediaCrypto() => IsEncrypted ? _crypto.CreateMediaCrypto() : null;
 
     public (int Cwnd, int RtoMs, long Sent, long Retransmitted) RudpStats =>
-        _underlyingTransport is ReliableUdpStream rudp
-            ? (rudp.Cwnd, rudp.CurrentRtoMs, rudp.PacketsSent, rudp.PacketsRetransmitted)
-            : (0, 0, 0, 0);
+        _underlyingTransport switch
+        {
+            ReliableUdpStream rudp => (rudp.Cwnd, rudp.CurrentRtoMs, rudp.PacketsSent, rudp.PacketsRetransmitted),
+            BroadcastUdpStream br => (br.Cwnd, br.CurrentRtoMs, br.PacketsSent, br.PacketsRetransmitted),
+            _ => (0, 0, 0, 0)
+        };
 
     public event Func<PeerSession, FrameType, byte[], Task>? FrameReceived;
     public event Action<PeerSession>? StatsUpdated;
@@ -63,29 +80,41 @@ public sealed class PeerSession : IDisposable
         IDisposable underlyingTransport,
         TransportMode mode,
         AppSettings settings,
-        Action<string, string> log)
+        Action<string, string> log,
+        DeviceIdentity? localIdentity = null)
     {
         _stream = stream;
         _underlyingTransport = underlyingTransport;
         Mode = mode;
         _settings = settings;
         _log = log;
+        _localIdentity = localIdentity;
     }
 
-    private HelloPayload CreateLocalHello(string sessionSalt) => new()
+    private HelloPayload CreateLocalHello(string sessionSalt)
     {
-        DeviceId = _settings.DeviceId,
-        DisplayName = _settings.DisplayName,
-        MachineName = Environment.MachineName,
-        TcpPort = _settings.TcpListenPort,
-        UdpTransportPort = _settings.UdpTransportPort,
-        MediaUdpPort = _settings.MediaUdpPort,
-        MediaTcpPort = _settings.MediaTcpPort,
-        SupportsEncryption = true,
-        EnableEncryption = _settings.EnableEncryption,
-        SessionSalt = sessionSalt,
-        PublicKeySpkiBase64 = Convert.ToBase64String(_crypto.LocalPublicKeySpki)
-    };
+        string? idPub = _localIdentity?.PublicKeySpkiBase64;
+        string? idSig = _localIdentity is not null
+            ? Convert.ToBase64String(_localIdentity.SignEphemeralKey(_settings.DeviceId, _crypto.LocalPublicKeySpki))
+            : null;
+
+        return new HelloPayload
+        {
+            DeviceId = _settings.DeviceId,
+            DisplayName = _settings.DisplayName,
+            MachineName = Environment.MachineName,
+            TcpPort = _settings.TcpListenPort,
+            UdpTransportPort = _settings.UdpTransportPort,
+            MediaUdpPort = _settings.MediaUdpPort,
+            MediaTcpPort = _settings.MediaTcpPort,
+            SupportsEncryption = true,
+            EnableEncryption = _settings.EnableEncryption || ForceEncryption,
+            SessionSalt = sessionSalt,
+            PublicKeySpkiBase64 = Convert.ToBase64String(_crypto.LocalPublicKeySpki),
+            IdentityPublicKeySpkiBase64 = idPub,
+            EphemeralKeySignatureBase64 = idSig
+        };
+    }
 
     private void ApplyRemoteHelloAndDeriveKeys(HelloPayload remoteHello, string salt)
     {
@@ -95,24 +124,70 @@ public sealed class PeerSession : IDisposable
         RemoteMediaUdpPort = remoteHello.MediaUdpPort > 0 ? remoteHello.MediaUdpPort : _settings.MediaUdpPort;
         RemoteMediaTcpPort = remoteHello.MediaTcpPort > 0 ? remoteHello.MediaTcpPort : _settings.MediaTcpPort;
 
-        bool useEncryption = (_settings.EnableEncryption || remoteHello.EnableEncryption)
-            && remoteHello.SupportsEncryption
-            && !string.IsNullOrWhiteSpace(remoteHello.PublicKeySpkiBase64);
+        bool remoteCanEncrypt = remoteHello.SupportsEncryption && !string.IsNullOrWhiteSpace(remoteHello.PublicKeySpkiBase64);
+        if (ForceEncryption && !remoteCanEncrypt)
+        {
+            _log("SEC", $"KeyExchange=FAILED (broadcast requires public key), Peer={remoteHello.DisplayName}, Mode={Mode}");
+            throw new CryptographicException($"Broadcast/Multicast transport requires AES-256-GCM encryption, but peer {remoteHello.DisplayName} did not provide a public key.");
+        }
 
-        if (_settings.EnableEncryption && !remoteHello.EnableEncryption)
+        byte[]? remotePub = remoteCanEncrypt ? Convert.FromBase64String(remoteHello.PublicKeySpkiBase64!) : null;
+        byte[]? remoteIdPub = null;
+        IsIdentityAuthenticated = false;
+        RemoteIdentityFingerprint = null;
+        RemoteIdentityPublicKeySpkiBase64 = null;
+
+        if (!string.IsNullOrWhiteSpace(remoteHello.IdentityPublicKeySpkiBase64))
+        {
+            if (remotePub is null || string.IsNullOrWhiteSpace(remoteHello.EphemeralKeySignatureBase64))
+            {
+                _log("SEC", $"KeyExchange=FAILED (missing ephemeral key signature), Peer={remoteHello.DisplayName}, Mode={Mode}");
+                throw new CryptographicException($"Peer {remoteHello.DisplayName} sent an identity key without a valid ephemeral key signature.");
+            }
+
+            remoteIdPub = Convert.FromBase64String(remoteHello.IdentityPublicKeySpkiBase64);
+            byte[] sigBytes = Convert.FromBase64String(remoteHello.EphemeralKeySignatureBase64);
+            if (!DeviceIdentity.VerifyEphemeralKey(remoteIdPub, remoteHello.DeviceId, remotePub, sigBytes))
+            {
+                _log("SEC", $"KeyExchange=FAILED (invalid ECDSA signature — possible spoofing/MITM), Peer={remoteHello.DisplayName}, Mode={Mode}");
+                throw new CryptographicException($"Identity key signature verification FAILED for {remoteHello.DisplayName} — possible spoofing or MITM.");
+            }
+
+            RemoteIdentityPublicKeySpkiBase64 = remoteHello.IdentityPublicKeySpkiBase64;
+            RemoteIdentityFingerprint = DeviceIdentity.ComputeFingerprint(remoteIdPub);
+            IsIdentityAuthenticated = true;
+        }
+
+        bool useEncryption = (ForceEncryption || _settings.EnableEncryption || remoteHello.EnableEncryption) && remoteCanEncrypt;
+
+        if (ForceEncryption && (!_settings.EnableEncryption || !remoteHello.EnableEncryption))
+        {
+            _log("SEC", $"Enforcing mandatory AES-256-GCM encryption on Broadcast/Multicast session with {remoteHello.DisplayName}.");
+        }
+        else if (_settings.EnableEncryption && !remoteHello.EnableEncryption)
         {
             _log("SEC", $"Peer {remoteHello.DisplayName} requested plaintext while local encryption is ON; upgrading session to AES-256-GCM.");
         }
 
-        if (useEncryption)
+        if (useEncryption && remotePub is not null)
         {
-            byte[] remotePub = Convert.FromBase64String(remoteHello.PublicKeySpkiBase64!);
-            _crypto.DeriveSessionKeys(remotePub, _settings.DeviceId, remoteHello.DeviceId, salt);
+            _crypto.DeriveSessionKeys(
+                remotePub,
+                _settings.DeviceId,
+                remoteHello.DeviceId,
+                salt,
+                _localIdentity?.PublicKeySpki,
+                remoteIdPub);
             IsEncrypted = true;
+            string authLabel = IsIdentityAuthenticated
+                ? $"OK(FP={DeviceIdentity.FormatShortFingerprint(RemoteIdentityFingerprint)})"
+                : "NO(legacy-peer)";
+            _log("SEC", $"KeyExchange=OK ({CipherName}), IdAuth={authLabel}, SAS={SafetyCode}, Peer={RemoteDisplayName}, Mode={Mode}");
         }
         else
         {
             IsEncrypted = false;
+            _log("SEC", $"KeyExchange=SKIPPED (Plaintext), Peer={RemoteDisplayName}, Mode={Mode}");
         }
     }
 
@@ -265,6 +340,8 @@ public sealed class PeerSession : IDisposable
             Span<byte> aad = stackalloc byte[1];
             aad[0] = (byte)item.Type;
             body = _crypto.Encrypt(item.Payload, aad);
+            if (Interlocked.Increment(ref _encryptedFramesSent) == 1)
+                _log("SEC", $"KeyUsage TX=ACTIVE (AES-256-GCM, firstFrame={item.Type}, encBytes={body.Length}), Peer={RemoteDisplayName}");
         }
 
         byte[] serialized = FrameCodec.SerializeFrame(item.Type, flags, body);
@@ -290,12 +367,26 @@ public sealed class PeerSession : IDisposable
                 if ((frame.Flags & FrameFlags.Encrypted) != 0)
                 {
                     if (!_crypto.IsEstablished)
+                    {
+                        _log("SEC", $"KeyUsage RX=FAILED (encrypted frame {frame.Type} before key derivation), Peer={RemoteDisplayName}");
                         throw new CryptographicException("Received encrypted frame before key derivation.");
+                    }
                     byte[] aad = [(byte)frame.Type];
-                    payload = _crypto.Decrypt(payload, aad);
+                    try
+                    {
+                        payload = _crypto.Decrypt(payload, aad);
+                    }
+                    catch (Exception ex)
+                    {
+                        _log("SEC", $"KeyUsage RX=DECRYPT_FAILED (frame={frame.Type}, err={ex.Message}), Peer={RemoteDisplayName}");
+                        throw;
+                    }
+                    if (Interlocked.Increment(ref _encryptedFramesReceived) == 1)
+                        _log("SEC", $"KeyUsage RX=ACTIVE (AES-256-GCM, firstFrame={frame.Type}, decBytes={payload.Length}), Peer={RemoteDisplayName}");
                 }
                 else if (IsEncrypted && frame.Type is not (FrameType.Ping or FrameType.Pong))
                 {
+                    _log("SEC", $"KeyUsage RX=REJECTED_PLAINTEXT (frame={frame.Type} on encrypted session), Peer={RemoteDisplayName}");
                     throw new CryptographicException($"Rejected unencrypted frame {frame.Type} on encrypted session.");
                 }
 

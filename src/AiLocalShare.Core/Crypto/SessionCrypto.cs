@@ -22,6 +22,7 @@ public sealed class SessionCrypto : IDisposable
 
     public bool IsEstablished => _txAes is not null && _rxAes is not null;
     public byte[] LocalPublicKeySpki { get; }
+    public string? SafetyCode { get; private set; }
 
     public SessionCrypto()
     {
@@ -33,7 +34,9 @@ public sealed class SessionCrypto : IDisposable
         byte[] remotePublicKeySpki,
         string localDeviceId,
         string remoteDeviceId,
-        string sessionSalt)
+        string sessionSalt,
+        byte[]? localIdentityPubSpki = null,
+        byte[]? remoteIdentityPubSpki = null)
     {
         using var remoteEcdh = ECDiffieHellman.Create();
         remoteEcdh.ImportSubjectPublicKeyInfo(remotePublicKeySpki, out _);
@@ -47,6 +50,12 @@ public sealed class SessionCrypto : IDisposable
 
         string lowId = localIsLow ? localDeviceId : remoteDeviceId;
         string highId = localIsLow ? remoteDeviceId : localDeviceId;
+        byte[] lowEcdhPub = localIsLow ? LocalPublicKeySpki : remotePublicKeySpki;
+        byte[] highEcdhPub = localIsLow ? remotePublicKeySpki : LocalPublicKeySpki;
+        byte[]? lowIdPub = localIsLow ? localIdentityPubSpki : remoteIdentityPubSpki;
+        byte[]? highIdPub = localIsLow ? remoteIdentityPubSpki : localIdentityPubSpki;
+
+        SafetyCode = ComputeSafetyCode(lowId, highId, lowEcdhPub, highEcdhPub, lowIdPub, highIdPub, sessionSalt);
 
         byte[] lowToHighKey = HKDF.DeriveKey(
             HashAlgorithmName.SHA256,
@@ -149,6 +158,45 @@ public sealed class SessionCrypto : IDisposable
         return plaintext;
     }
 
+    /// <summary>
+    /// Computes a deterministic 6-digit Short Authentication String (SAS) bound to both peers'
+    /// device IDs, ephemeral ECDH public keys, optional long-term identity public keys, and session salt.
+    /// Completely independent of encryption keys so displaying/sharing it leaks no key material.
+    /// </summary>
+    public static string ComputeSafetyCode(
+        string lowDeviceId,
+        string highDeviceId,
+        ReadOnlySpan<byte> lowEcdhPubSpki,
+        ReadOnlySpan<byte> highEcdhPubSpki,
+        ReadOnlySpan<byte> lowIdentityPubSpki,
+        ReadOnlySpan<byte> highIdentityPubSpki,
+        string sessionSalt)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        static void AppendLengthPrefixed(IncrementalHash h, ReadOnlySpan<byte> data)
+        {
+            Span<byte> len = stackalloc byte[4];
+            BinaryPrimitives.WriteInt32BigEndian(len, data.Length);
+            h.AppendData(len);
+            if (!data.IsEmpty)
+                h.AppendData(data);
+        }
+
+        AppendLengthPrefixed(hash, "AiLocalShare:SAS:v1"u8);
+        AppendLengthPrefixed(hash, Encoding.UTF8.GetBytes(lowDeviceId));
+        AppendLengthPrefixed(hash, Encoding.UTF8.GetBytes(highDeviceId));
+        AppendLengthPrefixed(hash, lowEcdhPubSpki);
+        AppendLengthPrefixed(hash, highEcdhPubSpki);
+        AppendLengthPrefixed(hash, lowIdentityPubSpki);
+        AppendLengthPrefixed(hash, highIdentityPubSpki);
+        AppendLengthPrefixed(hash, Encoding.UTF8.GetBytes(sessionSalt));
+
+        byte[] digest = hash.GetHashAndReset();
+        uint code = BinaryPrimitives.ReadUInt32BigEndian(digest.AsSpan(0, 4)) % 1_000_000u;
+        string digits = code.ToString("D6");
+        return $"{digits[..3]} {digits[3..]}";
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
@@ -232,6 +280,121 @@ public sealed class MediaPacketCrypto : IDisposable
     }
 }
 
+public sealed class DeviceIdentity : IDisposable
+{
+    private readonly ECDsa _ecdsa;
+    private bool _disposed;
+
+    public byte[] PublicKeySpki { get; }
+    public string PublicKeySpkiBase64 { get; }
+    public string Fingerprint { get; }
+    public string ShortFingerprint => FormatShortFingerprint(Fingerprint);
+
+    private DeviceIdentity(ECDsa ecdsa)
+    {
+        _ecdsa = ecdsa;
+        PublicKeySpki = ecdsa.ExportSubjectPublicKeyInfo();
+        PublicKeySpkiBase64 = Convert.ToBase64String(PublicKeySpki);
+        Fingerprint = ComputeFingerprint(PublicKeySpki);
+    }
+
+    public static DeviceIdentity CreateEphemeral() =>
+        new(ECDsa.Create(ECCurve.NamedCurves.nistP256));
+
+    public static DeviceIdentity LoadOrCreate(string dataDirectory)
+    {
+        Directory.CreateDirectory(dataDirectory);
+        string keyPath = Path.Combine(dataDirectory, "identity.key");
+        if (File.Exists(keyPath))
+        {
+            try
+            {
+                string b64 = File.ReadAllText(keyPath).Trim();
+                byte[] pkcs8 = Convert.FromBase64String(b64);
+                var ecdsa = ECDsa.Create();
+                ecdsa.ImportPkcs8PrivateKey(pkcs8, out _);
+                return new DeviceIdentity(ecdsa);
+            }
+            catch
+            {
+                // Corrupt key file: regenerate below
+            }
+        }
+
+        var created = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        byte[] exported = created.ExportPkcs8PrivateKey();
+        try
+        {
+            string tmp = keyPath + ".tmp";
+            File.WriteAllText(tmp, Convert.ToBase64String(exported));
+            File.Move(tmp, keyPath, overwrite: true);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(exported);
+        }
+        return new DeviceIdentity(created);
+    }
+
+    public byte[] SignEphemeralKey(string deviceId, ReadOnlySpan<byte> ecdhPublicKeySpki)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        byte[] payload = BuildSignaturePayload(deviceId, ecdhPublicKeySpki);
+        return _ecdsa.SignData(payload, HashAlgorithmName.SHA256);
+    }
+
+    public static bool VerifyEphemeralKey(
+        ReadOnlySpan<byte> identityPublicKeySpki,
+        string deviceId,
+        ReadOnlySpan<byte> ecdhPublicKeySpki,
+        ReadOnlySpan<byte> signature)
+    {
+        try
+        {
+            using var ecdsa = ECDsa.Create();
+            ecdsa.ImportSubjectPublicKeyInfo(identityPublicKeySpki, out _);
+            byte[] payload = BuildSignaturePayload(deviceId, ecdhPublicKeySpki);
+            return ecdsa.VerifyData(payload, signature, HashAlgorithmName.SHA256);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static byte[] BuildSignaturePayload(string deviceId, ReadOnlySpan<byte> ecdhPublicKeySpki)
+    {
+        byte[] prefix = Encoding.UTF8.GetBytes($"AiLocalShare:IdSig:v1|{deviceId}|");
+        byte[] payload = new byte[prefix.Length + ecdhPublicKeySpki.Length];
+        prefix.CopyTo(payload);
+        ecdhPublicKeySpki.CopyTo(payload.AsSpan(prefix.Length));
+        return payload;
+    }
+
+    public static string ComputeFingerprint(ReadOnlySpan<byte> publicKeySpki)
+    {
+        byte[] hash = SHA256.HashData(publicKeySpki);
+        return Convert.ToHexString(hash);
+    }
+
+    public static string FormatShortFingerprint(string? fullFingerprint)
+    {
+        if (string.IsNullOrWhiteSpace(fullFingerprint))
+            return string.Empty;
+        string clean = fullFingerprint.Replace(":", string.Empty).Trim().ToUpperInvariant();
+        if (clean.Length >= 16)
+            return $"{clean[..4]}:{clean[4..8]}:{clean[8..12]}:{clean[12..16]}";
+        return clean;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _ecdsa.Dispose();
+    }
+}
+
 public static class Crc32Helper
 {
     private static readonly uint[] Table = BuildTable();
@@ -254,6 +417,16 @@ public static class Crc32Helper
     {
         uint crc = 0xFFFFFFFFu;
         foreach (byte b in data)
+            crc = Table[(crc ^ b) & 0xFF] ^ (crc >> 8);
+        return crc ^ 0xFFFFFFFFu;
+    }
+
+    public static uint Compute(ReadOnlySpan<byte> part1, ReadOnlySpan<byte> part2)
+    {
+        uint crc = 0xFFFFFFFFu;
+        foreach (byte b in part1)
+            crc = Table[(crc ^ b) & 0xFF] ^ (crc >> 8);
+        foreach (byte b in part2)
             crc = Table[(crc ^ b) & 0xFF] ^ (crc >> 8);
         return crc ^ 0xFFFFFFFFu;
     }

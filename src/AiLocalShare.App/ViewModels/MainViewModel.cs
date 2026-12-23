@@ -49,6 +49,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public ObservableCollection<TransferViewModel> Transfers { get; } = [];
     public ObservableCollection<LocalNetworkEndpoint> LocalInterfaces { get; } = [];
     public ObservableCollection<DiagnosticEvent> DiagnosticLogs { get; } = [];
+    private string _diagnosticLogsText = string.Empty;
+    public string DiagnosticLogsText
+    {
+        get => _diagnosticLogsText;
+        private set => SetProperty(ref _diagnosticLogsText, value);
+    }
     public ObservableCollection<MediaDeviceInfo> AvailableCameras { get; } = [];
     public ObservableCollection<MediaDeviceInfo> AvailableMicrophones { get; } = [];
     public ObservableCollection<MediaDeviceInfo> AvailableSpeakers { get; } = [];
@@ -129,6 +135,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             [
                 new(TransportPreference.Auto, loc["Settings.TransportAuto"]),
                 new(TransportPreference.ForceUdp, loc["Settings.TransportForceUdp"]),
+                new(TransportPreference.BroadcastUdp, loc["Settings.TransportBroadcastUdp"]),
                 new(TransportPreference.TcpOnly, loc["Settings.TransportTcpOnly"])
             ];
         }
@@ -366,6 +373,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         set { _engine.Settings.RequireFirstTimeTrust = value; OnPropertyChanged(); _engine.SaveSettings(); }
     }
 
+    public string LocalIdentityFingerprint => _engine.LocalIdentityFingerprint;
+
     public string SelectedLanguage
     {
         get => _engine.Settings.Language;
@@ -437,9 +446,23 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             StatusBanner = value switch
             {
                 TransportPreference.ForceUdp => LocalizationService.Instance["Status.TransportSwitchedForceUdp"],
+                TransportPreference.BroadcastUdp => LocalizationService.Instance["Status.TransportSwitchedBroadcastUdp"],
                 TransportPreference.TcpOnly => LocalizationService.Instance["Status.TransportSwitchedTcpOnly"],
                 _ => LocalizationService.Instance["Status.TransportSwitchedAuto"]
             };
+        }
+    }
+
+    public int BroadcastRateLimitKBps
+    {
+        get => _engine.Settings.BroadcastRateLimitKBps;
+        set
+        {
+            int clamped = Math.Clamp(value, 16, 512);
+            if (_engine.Settings.BroadcastRateLimitKBps == clamped) return;
+            _engine.Settings.BroadcastRateLimitKBps = clamped;
+            OnPropertyChanged();
+            _engine.SaveSettings();
         }
     }
 
@@ -542,6 +565,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public ICommand ApplyAccentCommand { get; }
     public ICommand RestartNetworkCommand { get; }
     public ICommand RefreshDiagnosticsCommand { get; }
+    public ICommand CopyDiagnosticLogsCommand { get; }
     public ICommand AddBroadcastFilesCommand { get; }
     public ICommand ClearBroadcastFilesCommand { get; }
     public ICommand SendBroadcastCommand { get; }
@@ -896,7 +920,27 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             StatusBanner = LocalizationService.Instance["Status.NetworkRestarted"];
         });
 
-        RefreshDiagnosticsCommand = new RelayCommand(RefreshDiagnostics);
+        RefreshDiagnosticsCommand = new RelayCommand(() =>
+        {
+            RefreshDiagnostics();
+            _engine.LogNetworkCapabilitySummary("refresh");
+        });
+
+        CopyDiagnosticLogsCommand = new RelayCommand(() =>
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(DiagnosticLogsText))
+                {
+                    System.Windows.Clipboard.SetText(DiagnosticLogsText);
+                    StatusBanner = LocalizationService.Instance["Diagnostics.LogsCopied"];
+                }
+            }
+            catch
+            {
+                // Clipboard may be temporarily locked by another process
+            }
+        });
 
         AddBroadcastFilesCommand = new RelayCommand(() =>
         {
@@ -1014,6 +1058,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             DiagnosticLogs.Insert(0, evt);
             while (DiagnosticLogs.Count > 200)
                 DiagnosticLogs.RemoveAt(DiagnosticLogs.Count - 1);
+            RefreshDiagnosticLogsText();
         });
 
         foreach (var peer in _engine.GetPeers())
@@ -1027,6 +1072,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             Transfers.Add(new TransferViewModel(transfer));
         foreach (var evt in _engine.GetDiagnostics().Reverse())
             DiagnosticLogs.Add(evt);
+        RefreshDiagnosticLogsText();
 
         RefreshDiagnostics();
     }
@@ -1680,6 +1726,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         if (_rooms.TryGetValue(item.PeerDeviceId, out var room))
             room.RefreshTransferMessage(item);
+    }
+
+    private void RefreshDiagnosticLogsText()
+    {
+        DiagnosticLogsText = string.Join(Environment.NewLine, DiagnosticLogs.Select(e => e.FormattedLine));
     }
 
     private void RefreshDiagnostics()

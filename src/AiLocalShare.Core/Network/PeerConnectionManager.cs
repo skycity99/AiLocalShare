@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
+using AiLocalShare.Core.Crypto;
 using AiLocalShare.Core.Models;
 
 namespace AiLocalShare.Core.Network;
@@ -10,6 +11,8 @@ public sealed class PeerConnectionManager : IDisposable
     private readonly AppSettings _settings;
     private readonly UdpDiscoveryService _discovery;
     private readonly ReliableUdpTransport _rudp;
+    private readonly BroadcastUdpTransport? _broadcastUdp;
+    private readonly DeviceIdentity? _localIdentity;
     private readonly Action<string, string> _log;
 
     private readonly ConcurrentDictionary<string, PeerSession> _sessions = new(StringComparer.OrdinalIgnoreCase);
@@ -38,16 +41,22 @@ public sealed class PeerConnectionManager : IDisposable
         AppSettings settings,
         UdpDiscoveryService discovery,
         ReliableUdpTransport rudp,
-        Action<string, string> log)
+        Action<string, string> log,
+        BroadcastUdpTransport? broadcastUdp = null,
+        DeviceIdentity? localIdentity = null)
     {
         _settings = settings;
         _discovery = discovery;
         _rudp = rudp;
+        _broadcastUdp = broadcastUdp;
+        _localIdentity = localIdentity;
         _log = log;
 
         _discovery.ReverseTcpRequested += OnReverseTcpRequested;
         _discovery.UdpPunchRequested += OnUdpPunchRequested;
         _rudp.IncomingSession += OnIncomingRudpSession;
+        if (_broadcastUdp is not null)
+            _broadcastUdp.IncomingSession += OnIncomingBroadcastRudpSession;
     }
 
     public void RegisterOrUpdatePeer(PeerInfo peer)
@@ -61,6 +70,9 @@ public sealed class PeerConnectionManager : IDisposable
             return session;
         return null;
     }
+
+    public IReadOnlyCollection<PeerSession> GetActiveSessions() =>
+        _sessions.Values.Where(s => s.IsAlive).ToList();
 
     public void SetPeerManuallyDisconnected(string deviceId, bool disconnected)
     {
@@ -226,6 +238,7 @@ public sealed class PeerConnectionManager : IDisposable
     private bool MatchesTransportPreference(PeerSession session) => _settings.TransportPreference switch
     {
         TransportPreference.ForceUdp => session.Mode == TransportMode.UdpReliable,
+        TransportPreference.BroadcastUdp => session.Mode == TransportMode.UdpBroadcast,
         TransportPreference.TcpOnly => session.Mode is TransportMode.TcpOutbound or TransportMode.TcpInbound,
         _ => true
     };
@@ -265,6 +278,12 @@ public sealed class PeerConnectionManager : IDisposable
             {
                 _log("CONN", $"ForceUdp enabled; connecting to {peer.EffectiveName} directly via Reliable UDP.");
                 return await ConnectReliableUdpAsync(peer, ct).ConfigureAwait(false);
+            }
+
+            if (_settings.TransportPreference == TransportPreference.BroadcastUdp)
+            {
+                _log("CONN", $"BroadcastUdp enabled; connecting to {peer.EffectiveName} directly via Broadcast/Multicast RUDP.");
+                return await ConnectBroadcastUdpAsync(peer, ct).ConfigureAwait(false);
             }
 
             // 1. Prepare reverse-TCP waiter in case peer connects inbound to us
@@ -332,9 +351,17 @@ public sealed class PeerConnectionManager : IDisposable
             if (_settings.TransportPreference == TransportPreference.TcpOnly)
                 throw new InvalidOperationException("TCP-only transport is configured, and both outbound and inbound TCP connections failed.");
 
-            // 3. Both TCP directions failed! Fallback to Reliable UDP with firewall hole-punching
+            // 3. Both TCP directions failed! Fallback to Reliable UDP, then Broadcast/Multicast RUDP in Auto mode
             _log("CONN", $"Both TCP directions blocked for {peer.EffectiveName}; falling back to Reliable UDP.");
-            return await ConnectReliableUdpAsync(peer, ct).ConfigureAwait(false);
+            try
+            {
+                return await ConnectReliableUdpAsync(peer, ct, fastFallback: _broadcastUdp is not null).ConfigureAwait(false);
+            }
+            catch (Exception rudpEx) when (_broadcastUdp is not null && !ct.IsCancellationRequested && _settings.TransportPreference == TransportPreference.Auto)
+            {
+                _log("CONN", $"Unicast Reliable UDP also blocked for {peer.EffectiveName} ({rudpEx.Message}); falling back to Broadcast/Multicast RUDP.");
+                return await ConnectBroadcastUdpAsync(peer, ct).ConfigureAwait(false);
+            }
         }
         finally
         {
@@ -357,13 +384,13 @@ public sealed class PeerConnectionManager : IDisposable
             ConfigureTcpSocket(tcp);
             await tcp.ConnectAsync(addr, peer.TcpPort, connectCt).ConfigureAwait(false);
 
-            var session = new PeerSession(tcp.GetStream(), tcp, TransportMode.TcpOutbound, _settings, _log)
+            var session = new PeerSession(tcp.GetStream(), tcp, TransportMode.TcpOutbound, _settings, _log, _localIdentity)
             {
                 RemoteIpAddress = peer.IpAddress
             };
             await session.PerformHandshakeAsync(isInitiator: true, handshakeCt).ConfigureAwait(false);
 
-            if (_settings.TransportPreference == TransportPreference.ForceUdp)
+            if (_settings.TransportPreference is TransportPreference.ForceUdp or TransportPreference.BroadcastUdp)
             {
                 session.Dispose();
                 return null;
@@ -401,14 +428,16 @@ public sealed class PeerConnectionManager : IDisposable
         }
     }
 
-    private async Task<PeerSession> ConnectReliableUdpAsync(PeerInfo peer, CancellationToken ct)
+    private async Task<PeerSession> ConnectReliableUdpAsync(PeerInfo peer, CancellationToken ct, bool fastFallback = false)
     {
         if (!IPAddress.TryParse(peer.IpAddress, out var addr) || peer.UdpTransportPort <= 0)
             throw new InvalidOperationException($"Invalid UDP endpoint for peer {peer.EffectiveName}");
 
         var remoteEp = new IPEndPoint(addr, peer.UdpTransportPort);
+        int maxAttempts = fastFallback ? 1 : 2;
+        int handshakeTimeoutMs = fastFallback ? 3200 : 5000;
 
-        for (int attempt = 0; attempt < 2; attempt++)
+        for (int attempt = 0; attempt < maxAttempts; attempt++)
         {
             if (FindReusableSession(peer) is { } existing)
                 return existing;
@@ -436,14 +465,14 @@ public sealed class PeerConnectionManager : IDisposable
             }
 
             using var rudpCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            rudpCts.CancelAfter(TimeSpan.FromSeconds(5));
+            rudpCts.CancelAfter(TimeSpan.FromMilliseconds(handshakeTimeoutMs));
 
             ReliableUdpStream? stream = null;
             PeerSession? session = null;
             try
             {
                 stream = await _rudp.ConnectAsync(remoteEp, rudpCts.Token).ConfigureAwait(false);
-                session = new PeerSession(stream, stream, TransportMode.UdpReliable, _settings, _log)
+                session = new PeerSession(stream, stream, TransportMode.UdpReliable, _settings, _log, _localIdentity)
                 {
                     RemoteIpAddress = peer.IpAddress
                 };
@@ -451,7 +480,7 @@ public sealed class PeerConnectionManager : IDisposable
 
                 return RegisterSession(session);
             }
-            catch (Exception) when (!ct.IsCancellationRequested && attempt == 0)
+            catch (Exception) when (!ct.IsCancellationRequested && attempt + 1 < maxAttempts)
             {
                 if (session is not null) session.Dispose();
                 else stream?.Dispose();
@@ -463,6 +492,37 @@ public sealed class PeerConnectionManager : IDisposable
         }
 
         throw new InvalidOperationException($"Reliable UDP connection to {peer.EffectiveName} failed.");
+    }
+
+    private async Task<PeerSession> ConnectBroadcastUdpAsync(PeerInfo peer, CancellationToken ct)
+    {
+        if (_broadcastUdp is null || !_broadcastUdp.IsRunning)
+            throw new InvalidOperationException("Broadcast UDP transport is unavailable.");
+
+        if (FindReusableSession(peer) is { } existing)
+            return existing;
+
+        using var bCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        bCts.CancelAfter(TimeSpan.FromSeconds(8));
+
+        BroadcastUdpStream? stream = null;
+        PeerSession? session = null;
+        try
+        {
+            stream = await _broadcastUdp.ConnectAsync(peer.DeviceId, bCts.Token).ConfigureAwait(false);
+            session = new PeerSession(stream, stream, TransportMode.UdpBroadcast, _settings, _log, _localIdentity)
+            {
+                RemoteIpAddress = peer.IpAddress
+            };
+            await session.PerformHandshakeAsync(isInitiator: true, bCts.Token).ConfigureAwait(false);
+            return RegisterSession(session);
+        }
+        catch
+        {
+            if (session is not null) session.Dispose();
+            else stream?.Dispose();
+            throw;
+        }
     }
 
     private async Task AcceptTcpLoopAsync(CancellationToken ct)
@@ -498,19 +558,25 @@ public sealed class PeerConnectionManager : IDisposable
             using var hsCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             hsCts.CancelAfter(TimeSpan.FromSeconds(5));
 
-            var session = new PeerSession(client.GetStream(), client, TransportMode.TcpInbound, _settings, _log)
+            var session = new PeerSession(client.GetStream(), client, TransportMode.TcpInbound, _settings, _log, _localIdentity)
             {
                 RemoteIpAddress = (client.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? string.Empty
             };
             var hello = await session.ReadInboundHelloAsync(hsCts.Token).ConfigureAwait(false);
 
-            if (_settings.TransportPreference == TransportPreference.ForceUdp)
+            if (_settings.TransportPreference is TransportPreference.ForceUdp or TransportPreference.BroadcastUdp)
             {
-                _log("TCP", $"Rejected inbound TCP from {hello.DisplayName} (ForceUdp mode active).");
+                _log("TCP", $"Rejected inbound TCP from {hello.DisplayName} ({_settings.TransportPreference} mode active).");
                 session.Dispose();
                 return;
             }
 
+            if (_settings.TransportPreference is TransportPreference.TcpOnly or TransportPreference.BroadcastUdp)
+            {
+                _log("RUDP", $"Rejected inbound RUDP from {hello.DisplayName} ({_settings.TransportPreference} mode active).");
+                session.Dispose();
+                return;
+            }
             if (_blockedPeerIds.ContainsKey(hello.DeviceId))
             {
                 _log("TCP", $"Rejected inbound connect from {hello.DisplayName} (manually disconnected).");
@@ -545,7 +611,7 @@ public sealed class PeerConnectionManager : IDisposable
     {
         try
         {
-            if (_settings.TransportPreference == TransportPreference.ForceUdp)
+            if (_settings.TransportPreference is TransportPreference.ForceUdp or TransportPreference.BroadcastUdp)
                 return;
             if (_blockedPeerIds.ContainsKey(packet.DeviceId))
                 return;
@@ -594,11 +660,17 @@ public sealed class PeerConnectionManager : IDisposable
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            var session = new PeerSession(stream, stream, TransportMode.UdpReliable, _settings, _log)
+            var session = new PeerSession(stream, stream, TransportMode.UdpReliable, _settings, _log, _localIdentity)
             {
                 RemoteIpAddress = remoteEp.Address.ToString()
             };
             var hello = await session.ReadInboundHelloAsync(cts.Token).ConfigureAwait(false);
+            if (_settings.TransportPreference is TransportPreference.TcpOnly or TransportPreference.BroadcastUdp)
+            {
+                _log("RUDP", $"Rejected inbound RUDP from {hello.DisplayName} ({_settings.TransportPreference} mode active).");
+                session.Dispose();
+                return;
+            }
             if (_blockedPeerIds.ContainsKey(hello.DeviceId))
             {
                 _log("RUDP", $"Rejected inbound RUDP from {hello.DisplayName} (manually disconnected).");
@@ -623,18 +695,76 @@ public sealed class PeerConnectionManager : IDisposable
         }
     }
 
+    private async void OnIncomingBroadcastRudpSession(IPEndPoint remoteEp, BroadcastUdpStream stream)
+    {
+        try
+        {
+            if (_settings.TransportPreference is TransportPreference.TcpOnly or TransportPreference.ForceUdp)
+            {
+                _log("BRUDP", $"Rejected inbound Broadcast RUDP ({stream.RouteLabel}) ({_settings.TransportPreference} mode active).");
+                stream.Dispose();
+                return;
+            }
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+            var session = new PeerSession(stream, stream, TransportMode.UdpBroadcast, _settings, _log, _localIdentity)
+            {
+                RemoteIpAddress = remoteEp.Address.ToString()
+            };
+            var hello = await session.ReadInboundHelloAsync(cts.Token).ConfigureAwait(false);
+            if (_blockedPeerIds.ContainsKey(hello.DeviceId))
+            {
+                _log("BRUDP", $"Rejected inbound Broadcast RUDP from {hello.DisplayName} (manually disconnected).");
+                session.Dispose();
+                return;
+            }
+
+            if (!CanAcceptInboundSession(session))
+            {
+                _log("BRUDP", $"Rejected duplicate inbound Broadcast RUDP from {hello.DisplayName} before HelloAck.");
+                session.Dispose();
+                return;
+            }
+
+            await session.CompleteInboundHandshakeAsync(cts.Token).ConfigureAwait(false);
+            RegisterSession(session);
+        }
+        catch (Exception ex)
+        {
+            _log("BRUDP", $"Incoming Broadcast RUDP handshake failed: {ex.Message}");
+            stream.Dispose();
+        }
+    }
+
+    private static int TransportRank(TransportMode mode) => mode switch
+    {
+        TransportMode.TcpInbound or TransportMode.TcpOutbound => 3,
+        TransportMode.UdpReliable => 2,
+        TransportMode.UdpBroadcast => 1,
+        _ => 0
+    };
+
     private bool ShouldPreferNewSession(PeerSession existing, PeerSession newSession)
     {
         if (!existing.IsAlive)
             return true;
 
-        // Upgrade Reliable UDP -> TCP automatically if a TCP connection succeeds
-        if (existing.Mode == TransportMode.UdpReliable && newSession.Mode is TransportMode.TcpInbound or TransportMode.TcpOutbound)
+        int existingRank = TransportRank(existing.Mode);
+        int newRank = TransportRank(newSession.Mode);
+
+        // Upgrade lower transport -> higher transport automatically (Broadcast -> Unicast RUDP -> TCP)
+        if (newRank > existingRank)
             return true;
 
-        if (newSession.Mode == TransportMode.UdpReliable && existing.Mode is TransportMode.TcpInbound or TransportMode.TcpOutbound)
-            return _settings.TransportPreference == TransportPreference.ForceUdp
-                || (DateTime.UtcNow - existing.LastHeartbeatUtc).TotalSeconds >= 10;
+        // Only allow downgrade when preference explicitly requires it or existing session is stale
+        if (newRank < existingRank)
+        {
+            if (newSession.Mode == TransportMode.UdpBroadcast && _settings.TransportPreference == TransportPreference.BroadcastUdp)
+                return true;
+            if (newSession.Mode == TransportMode.UdpReliable && _settings.TransportPreference == TransportPreference.ForceUdp)
+                return true;
+            return (DateTime.UtcNow - existing.LastHeartbeatUtc).TotalSeconds >= 10;
+        }
 
         // If existing session is >=3s old, peer reconnected/restarted -> replace with newSession
         if ((DateTime.UtcNow - existing.CreatedUtc).TotalSeconds >= 3.0)
@@ -805,7 +935,8 @@ public sealed class PeerConnectionManager : IDisposable
 
             foreach (var kv in _sessions)
             {
-                if (kv.Value.Mode == TransportMode.UdpReliable && _knownPeers.TryGetValue(kv.Key, out var peer))
+                if (kv.Value.Mode is TransportMode.UdpReliable or TransportMode.UdpBroadcast &&
+                    _knownPeers.TryGetValue(kv.Key, out var peer))
                 {
                     try
                     {
@@ -827,6 +958,8 @@ public sealed class PeerConnectionManager : IDisposable
         _discovery.ReverseTcpRequested -= OnReverseTcpRequested;
         _discovery.UdpPunchRequested -= OnUdpPunchRequested;
         _rudp.IncomingSession -= OnIncomingRudpSession;
+        if (_broadcastUdp is not null)
+            _broadcastUdp.IncomingSession -= OnIncomingBroadcastRudpSession;
         Stop();
         _cts?.Dispose();
     }

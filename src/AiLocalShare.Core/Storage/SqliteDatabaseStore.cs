@@ -140,6 +140,15 @@ public sealed class SqliteDatabaseStore : IDisposable
 
                 CREATE INDEX IF NOT EXISTS idx_transfers_created
                     ON transfers(created_utc DESC);
+
+                CREATE TABLE IF NOT EXISTS trusted_identities (
+                    device_id TEXT PRIMARY KEY,
+                    fingerprint TEXT NOT NULL,
+                    identity_pub_spki TEXT NOT NULL,
+                    is_verified INTEGER NOT NULL DEFAULT 0,
+                    first_seen_utc INTEGER NOT NULL,
+                    last_verified_utc INTEGER NOT NULL
+                );
                 """;
             cmd.ExecuteNonQuery();
             EnsureMessageRecallColumns(conn);
@@ -860,6 +869,77 @@ public sealed class SqliteDatabaseStore : IDisposable
             });
         }
         return list;
+    }
+
+    public sealed record TrustedIdentityRecord(
+        string DeviceId,
+        string Fingerprint,
+        string IdentityPubSpkiBase64,
+        bool IsVerified,
+        DateTime FirstSeenUtc,
+        DateTime LastVerifiedUtc);
+
+    public TrustedIdentityRecord? GetTrustedIdentity(string deviceId)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT device_id, fingerprint, identity_pub_spki, is_verified, first_seen_utc, last_verified_utc
+                FROM trusted_identities
+                WHERE device_id = $id;
+                """;
+            cmd.Parameters.AddWithValue("$id", deviceId);
+            using var r = cmd.ExecuteReader();
+            if (!r.Read())
+                return null;
+
+            return new TrustedIdentityRecord(
+                r.GetString(0),
+                r.GetString(1),
+                r.GetString(2),
+                r.GetInt32(3) != 0,
+                DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(4)).UtcDateTime,
+                DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(5)).UtcDateTime);
+        }
+    }
+
+    public void UpsertTrustedIdentity(string deviceId, string fingerprint, string identityPubSpkiBase64, bool isVerified)
+    {
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO trusted_identities (device_id, fingerprint, identity_pub_spki, is_verified, first_seen_utc, last_verified_utc)
+                VALUES ($id, $fp, $pub, $ver, $now, $now)
+                ON CONFLICT(device_id) DO UPDATE SET
+                    fingerprint = excluded.fingerprint,
+                    identity_pub_spki = excluded.identity_pub_spki,
+                    is_verified = excluded.is_verified,
+                    last_verified_utc = excluded.last_verified_utc;
+                """;
+            cmd.Parameters.AddWithValue("$id", deviceId);
+            cmd.Parameters.AddWithValue("$fp", fingerprint);
+            cmd.Parameters.AddWithValue("$pub", identityPubSpkiBase64);
+            cmd.Parameters.AddWithValue("$ver", isVerified ? 1 : 0);
+            cmd.Parameters.AddWithValue("$now", nowMs);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public void RemoveTrustedIdentity(string deviceId)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM trusted_identities WHERE device_id = $id;";
+            cmd.Parameters.AddWithValue("$id", deviceId);
+            cmd.ExecuteNonQuery();
+        }
     }
 
     public void Dispose()

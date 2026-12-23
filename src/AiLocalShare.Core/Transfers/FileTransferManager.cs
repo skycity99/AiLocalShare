@@ -114,7 +114,12 @@ public sealed class FileTransferManager : IDisposable
             if (!ctx.Session.IsAlive)
                 throw new IOException("Peer disconnected");
 
-            int chunkSize = ctx.Session.Mode == TransportMode.UdpReliable ? 16384 : 65536;
+            int chunkSize = ctx.Session.Mode switch
+            {
+                TransportMode.UdpBroadcast => 8192,
+                TransportMode.UdpReliable => 16384,
+                _ => 65536
+            };
             var offer = new FileOfferPayload
             {
                 TransferId = item.TransferId,

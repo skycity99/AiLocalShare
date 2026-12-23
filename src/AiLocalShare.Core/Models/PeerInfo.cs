@@ -1,5 +1,14 @@
 namespace AiLocalShare.Core.Models;
 
+public enum IdentityTrustState
+{
+    Unknown,
+    UnverifiedNew,
+    TrustedTofu,
+    Verified,
+    IdentityChanged
+}
+
 public sealed class PeerInfo
 {
     public required string DeviceId { get; init; }
@@ -24,12 +33,17 @@ public sealed class PeerInfo
     public long PacketsSent { get; set; }
     public long PacketsRetransmitted { get; set; }
     public double EstimatedLossPercent => PacketsSent > 0 ? Math.Round(PacketsRetransmitted * 100.0 / PacketsSent, 2) : 0;
+    public string? BroadcastPath { get; set; } // MULTICAST | LIMITED_BCAST
     public DateTime? LastHeartbeatUtc { get; set; }
     public string? LastError { get; set; }
 
     public int UnreadCount { get; set; }
     public bool IsPinned { get; set; }
     public bool IsTrusted { get; set; }
+    public IdentityTrustState TrustState { get; set; } = IdentityTrustState.Unknown;
+    public string? SafetyCode { get; set; }
+    public string? RemoteIdentityFingerprint { get; set; }
+    public string? RemoteIdentityFingerprintFull { get; set; }
     public bool IsManual { get; set; }
     public bool IsManuallyDisconnected { get; set; }
     public bool IsTyping { get; set; }

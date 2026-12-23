@@ -33,6 +33,7 @@ public sealed class ReliableUdpTransport : IDisposable
 
     public bool IsListening { get; private set; }
     public int BoundPort { get; private set; }
+    public bool BroadcastEnabled { get; private set; }
     public string? LastError { get; private set; }
 
     public event Action<IPEndPoint, ReliableUdpStream>? IncomingSession;
@@ -56,9 +57,11 @@ public sealed class ReliableUdpTransport : IDisposable
             udp.Client.Bind(new IPEndPoint(IPAddress.Any, _port));
             _udp = udp;
             BoundPort = ((IPEndPoint)udp.Client.LocalEndPoint!).Port;
+            BroadcastEnabled = udp.EnableBroadcast;
             IsListening = true;
             LastError = null;
             _log("RUDP", $"Reliable UDP transport bound on port {BoundPort}");
+            _log("NET", $"RUDP Unicast socket: port={BoundPort}, Bind=OK, EnableBroadcast={BroadcastEnabled}");
         }
         catch (Exception ex)
         {
@@ -68,7 +71,9 @@ public sealed class ReliableUdpTransport : IDisposable
             UdpDiscoveryService.DisableUdpConnReset(fallback.Client);
             _udp = fallback;
             BoundPort = ((IPEndPoint)fallback.Client.LocalEndPoint!).Port;
+            BroadcastEnabled = fallback.EnableBroadcast;
             IsListening = true;
+            _log("NET", $"RUDP Unicast socket: preferred={_port}, Bind=FALLBACK({BoundPort}: {ex.Message}), EnableBroadcast={BroadcastEnabled}");
         }
 
         _recvTask = Task.Run(() => ReceiveLoopAsync(_cts.Token));
@@ -228,10 +233,7 @@ public sealed class ReliableUdpTransport : IDisposable
         BinaryPrimitives.WriteUInt16BigEndian(buf.AsSpan(20, 2), (ushort)payload.Length);
         payload.CopyTo(buf.AsSpan(HeaderSize));
 
-        var crcInput = new byte[22 + payload.Length];
-        buf.AsSpan(0, 22).CopyTo(crcInput);
-        payload.CopyTo(crcInput.AsSpan(22));
-        uint crc = Crc32Helper.Compute(crcInput);
+        uint crc = Crc32Helper.Compute(buf.AsSpan(0, 22), payload);
         BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(22, 4), crc);
         return buf;
     }
@@ -256,9 +258,7 @@ public sealed class ReliableUdpTransport : IDisposable
 
         type = (RudpPacketType)buffer[2];
         epoch = BinaryPrimitives.ReadUInt32BigEndian(buffer.AsSpan(4, 4));
-        seqNo = BinaryPrimitives.ReadInt32BigEndian(buffer.AsSpan(8, 4)) >= 0
-            ? BinaryPrimitives.ReadUInt32BigEndian(buffer.AsSpan(8, 4))
-            : BinaryPrimitives.ReadUInt32BigEndian(buffer.AsSpan(8, 4));
+        seqNo = BinaryPrimitives.ReadUInt32BigEndian(buffer.AsSpan(8, 4));
         ackNo = BinaryPrimitives.ReadUInt32BigEndian(buffer.AsSpan(12, 4));
         sackMask = BinaryPrimitives.ReadUInt32BigEndian(buffer.AsSpan(16, 4));
         ushort len = BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(20, 2));
@@ -267,13 +267,11 @@ public sealed class ReliableUdpTransport : IDisposable
         if (len > MaxPayloadBytes || buffer.Length != HeaderSize + len)
             return false;
 
-        var crcInput = new byte[22 + len];
-        buffer.AsSpan(0, 22).CopyTo(crcInput);
-        buffer.AsSpan(HeaderSize, len).CopyTo(crcInput.AsSpan(22));
-        if (Crc32Helper.Compute(crcInput) != expectedCrc)
+        var payloadSpan = buffer.AsSpan(HeaderSize, len);
+        if (Crc32Helper.Compute(buffer.AsSpan(0, 22), payloadSpan) != expectedCrc)
             return false;
 
-        payload = len == 0 ? [] : buffer.AsSpan(HeaderSize, len).ToArray();
+        payload = len == 0 ? [] : payloadSpan.ToArray();
         return true;
     }
 
@@ -383,7 +381,12 @@ public sealed class ReliableUdpStream : Stream
         }
 
         if (!IsConnected)
+        {
+            _log("NET", $"RUDP Unicast -> {_remoteEndPoint}: FAILED (handshake timeout)");
             throw new TimeoutException($"Reliable UDP handshake timed out for {_remoteEndPoint}");
+        }
+
+        _log("NET", $"RUDP Unicast -> {_remoteEndPoint}: OK (RTT={RttMs}ms)");
     }
 
     internal void ProcessPacket(RudpPacketType type, uint epoch, uint seq, uint ack, uint sackMask, byte[] payload)
@@ -749,29 +752,6 @@ public sealed class ReliableUdpStream : Stream
                     buffer.Span.Slice(offset, chunkLen));
 
                 var now = DateTime.UtcNow;
-
-            // Delayed-ACK flush so tail packets of any burst are ACKed promptly (<15ms)
-            bool flushDelayedAck = false;
-            uint delayedAckNo = 0;
-            uint delayedSack = 0;
-            lock (_rxLock)
-            {
-                if (_unackedRxCount > 0 && (now - _lastAckSentUtc).TotalMilliseconds >= 10)
-                {
-                    flushDelayedAck = true;
-                    _unackedRxCount = 0;
-                    delayedAckNo = _rxNextExpected;
-                    delayedSack = ComputeSackMaskLocked();
-                }
-            }
-            if (flushDelayedAck)
-            {
-                _lastAckSentUtc = now;
-                _lastOutboundUtc = now;
-                var ackPkt = ReliableUdpTransport.BuildPacket(
-                    RudpPacketType.Ack, _localEpoch, 0, delayedAckNo, delayedSack, ReadOnlySpan<byte>.Empty);
-                await _transport.SendRawAsync(_remoteEndPoint, ackPkt).ConfigureAwait(false);
-            }
                 _txInFlight[seq] = new InFlightPacket
                 {
                     SeqNo = seq,
