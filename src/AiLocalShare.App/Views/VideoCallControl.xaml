@@ -3,7 +3,8 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:loc="clr-namespace:AiLocalShare.App.Localization"
              Background="#0E1117"
-             MouseMove="OnStageMouseMove">
+             MouseMove="OnStageMouseMove"
+             SizeChanged="OnStageSizeChanged">
 
     <Grid x:Name="StageRoot" ClipToBounds="True">
         <!-- 1. REMOTE VIDEO LAYER -->
@@ -100,20 +101,25 @@
                 </Border>
             </Grid>
 
-            <!-- Top-Right Quick Stage Tools -->
+            <!-- Top-Right Quick Stage Tools (collapses to compact button on narrow stages) -->
             <Border Grid.Column="1" Background="#A6181C24" BorderBrush="#26FFFFFF" BorderThickness="1"
                     CornerRadius="10" Padding="4">
                 <StackPanel Orientation="Horizontal">
-                    <Button x:Name="StretchToggleBtn" Content="⤢ Fill" Foreground="White" Background="Transparent" BorderThickness="0"
-                            Padding="8,4" FontSize="11.5" Cursor="Hand" ToolTip="切換畫面填滿 / 完整顯示" Click="OnToggleStretchClicked"/>
-                    <Button Content="🔄 90°" Foreground="White" Background="Transparent" BorderThickness="0"
-                            Padding="8,4" FontSize="11.5" Cursor="Hand" ToolTip="旋轉鏡頭 90 度" Click="OnRotateCameraClicked"/>
-                    <Button Content="☀ 補光" Foreground="White" Background="Transparent" BorderThickness="0"
-                            Padding="8,4" FontSize="11.5" Cursor="Hand" ToolTip="低光源亮度補償" Click="OnToggleLowLightClicked"/>
-                    <Button Content="⇄ 鏡像" Foreground="White" Background="Transparent" BorderThickness="0"
-                            Padding="8,4" FontSize="11.5" Cursor="Hand" ToolTip="切換本地預覽水平鏡像" Click="OnToggleMirrorClicked"/>
-                    <Button Content="📊 HUD" Foreground="White" Background="Transparent" BorderThickness="0"
-                            Padding="8,4" FontSize="11.5" Cursor="Hand" ToolTip="顯示/隱藏即時網路與硬體資訊" Click="OnToggleHudClicked"/>
+                    <StackPanel x:Name="TopStageToolsInline" Orientation="Horizontal">
+                        <Button x:Name="StretchToggleBtn" Content="⤢ Fill" Foreground="White" Background="Transparent" BorderThickness="0"
+                                Padding="8,4" FontSize="11.5" Cursor="Hand" ToolTip="切換畫面填滿 / 完整顯示" Click="OnToggleStretchClicked"/>
+                        <Button Content="🔄 90°" Foreground="White" Background="Transparent" BorderThickness="0"
+                                Padding="8,4" FontSize="11.5" Cursor="Hand" ToolTip="旋轉鏡頭 90 度" Click="OnRotateCameraClicked"/>
+                        <Button Content="☀ 補光" Foreground="White" Background="Transparent" BorderThickness="0"
+                                Padding="8,4" FontSize="11.5" Cursor="Hand" ToolTip="低光源亮度補償" Click="OnToggleLowLightClicked"/>
+                        <Button Content="⇄ 鏡像" Foreground="White" Background="Transparent" BorderThickness="0"
+                                Padding="8,4" FontSize="11.5" Cursor="Hand" ToolTip="切換本地預覽水平鏡像" Click="OnToggleMirrorClicked"/>
+                        <Button Content="📊 HUD" Foreground="White" Background="Transparent" BorderThickness="0"
+                                Padding="8,4" FontSize="11.5" Cursor="Hand" ToolTip="顯示/隱藏即時網路與硬體資訊" Click="OnToggleHudClicked"/>
+                    </StackPanel>
+                    <Button x:Name="TopStageToolsMoreBtn" Content="⋯" Foreground="White" Background="Transparent" BorderThickness="0"
+                            Padding="8,2" FontSize="14" FontWeight="Bold" Cursor="Hand" Visibility="Collapsed"
+                            ToolTip="視訊畫面工具" Click="OnTopStageToolsMoreClicked"/>
                 </StackPanel>
             </Border>
         </Grid>
@@ -155,14 +161,15 @@
 
         <!-- 6. LIVE MEDIA CONFIG POPOVER (CODEC / BITRATE / UDP-TCP) -->
         <Border x:Name="LiveConfigPopover"
-                Width="340" HorizontalAlignment="Center" VerticalAlignment="Bottom"
-                Margin="0,0,0,90"
+                MaxWidth="340" HorizontalAlignment="Stretch" VerticalAlignment="Bottom"
+                Margin="14,0,14,90"
                 Background="{DynamicResource BgCardBrush}"
                 BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1.5"
                 CornerRadius="12" Padding="16" Visibility="Collapsed">
             <Border.Effect>
                 <DropShadowEffect BlurRadius="22" ShadowDepth="4" Opacity="0.5" Color="#000000"/>
             </Border.Effect>
+            <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="360">
             <StackPanel>
                 <DockPanel Margin="0,0,0,10">
                     <Button DockPanel.Dock="Right" Content="✕" Style="{StaticResource GhostButtonStyle}" Padding="6,2"
@@ -209,6 +216,7 @@
                         Style="{StaticResource PrimaryButtonStyle}" HorizontalAlignment="Stretch" Padding="10,7"
                         Click="OnApplyLiveConfigClicked"/>
             </StackPanel>
+            </ScrollViewer>
         </Border>
 
         <!-- 7. FLOATING BOTTOM CONTROL DOCK -->
@@ -233,15 +241,7 @@
                         Padding="3,10" FontSize="11" Cursor="Hand" ToolTip="切換麥克風"
                         Click="OnSelectMicMenuClicked"/>
 
-                <!-- System Audio (Loopback) On/Off -->
-                <Button x:Name="SystemAudioBtn" Content="🎵" Foreground="White" Background="#26FFFFFF" BorderThickness="0"
-                        Width="44" Height="44" FontSize="16" Cursor="Hand" Margin="4,0,2,0"
-                        ToolTip="{Binding [Call.ToggleSystemAudioTip], Source={x:Static loc:LocalizationService.Instance}}"
-                        Click="OnToggleSystemAudioClicked">
-                    <Button.Resources><Style TargetType="Border"><Setter Property="CornerRadius" Value="22"/></Style></Button.Resources>
-                </Button>
-
-                <!-- Camera + Device Switch -->
+                <!-- Camera + Device Switch (always visible on narrow stages) -->
                 <Button x:Name="CamBtn" Content="📷" Foreground="White" Background="#26FFFFFF" BorderThickness="0"
                         Width="44" Height="44" FontSize="17" Cursor="Hand" Margin="4,0,2,0"
                         ToolTip="{Binding [Call.ToggleCamTip], Source={x:Static loc:LocalizationService.Instance}}"
@@ -252,47 +252,65 @@
                         Padding="3,10" FontSize="11" Cursor="Hand" ToolTip="切換內建/外接攝影機"
                         Click="OnSelectCameraMenuClicked"/>
 
-                <!-- Speaker Mute + Volume -->
-                <Button x:Name="SpeakerBtn" Content="🔊" Foreground="White" Background="#26FFFFFF" BorderThickness="0"
-                        Width="44" Height="44" FontSize="17" Cursor="Hand" Margin="4,0,4,0"
-                        ToolTip="{Binding [Call.ToggleSpeakerTip], Source={x:Static loc:LocalizationService.Instance}}"
-                        Click="OnToggleSpeakerClicked">
-                    <Button.Resources><Style TargetType="Border"><Setter Property="CornerRadius" Value="22"/></Style></Button.Resources>
-                </Button>
-                <Slider x:Name="VolumeSlider" Width="64" Minimum="0" Maximum="2" Value="1" VerticalAlignment="Center"
-                        Margin="0,0,8,0" ToolTip="調整對方音量" ValueChanged="OnVolumeSliderChanged"/>
+                <!-- Secondary Controls (auto-collapsed into ⋯ on narrow stages so Hangup is never clipped) -->
+                <StackPanel x:Name="DockSecondaryControls" Orientation="Horizontal" VerticalAlignment="Center">
+                    <!-- System Audio (Loopback) On/Off -->
+                    <Button x:Name="SystemAudioBtn" Content="🎵" Foreground="White" Background="#26FFFFFF" BorderThickness="0"
+                            Width="44" Height="44" FontSize="16" Cursor="Hand" Margin="4,0,2,0"
+                            ToolTip="{Binding [Call.ToggleSystemAudioTip], Source={x:Static loc:LocalizationService.Instance}}"
+                            Click="OnToggleSystemAudioClicked">
+                        <Button.Resources><Style TargetType="Border"><Setter Property="CornerRadius" Value="22"/></Style></Button.Resources>
+                    </Button>
 
-                <Border Width="1" Height="24" Background="#33FFFFFF" Margin="2,0,8,0"/>
+                    <!-- Speaker Mute + Volume -->
+                    <Button x:Name="SpeakerBtn" Content="🔊" Foreground="White" Background="#26FFFFFF" BorderThickness="0"
+                            Width="44" Height="44" FontSize="17" Cursor="Hand" Margin="4,0,4,0"
+                            ToolTip="{Binding [Call.ToggleSpeakerTip], Source={x:Static loc:LocalizationService.Instance}}"
+                            Click="OnToggleSpeakerClicked">
+                        <Button.Resources><Style TargetType="Border"><Setter Property="CornerRadius" Value="22"/></Style></Button.Resources>
+                    </Button>
+                    <Slider x:Name="VolumeSlider" Width="64" Minimum="0" Maximum="2" Value="1" VerticalAlignment="Center"
+                            Margin="0,0,8,0" ToolTip="調整對方音量" ValueChanged="OnVolumeSliderChanged"/>
 
-                <!-- Screen Share -->
-                <Button x:Name="ScreenShareBtn" Content="🖥" Foreground="White" Background="#26FFFFFF" BorderThickness="0"
-                        Width="44" Height="44" FontSize="16" Cursor="Hand" Margin="2,0"
-                        ToolTip="{Binding [Call.ScreenShareTip], Source={x:Static loc:LocalizationService.Instance}}"
-                        Click="OnToggleScreenShareClicked">
-                    <Button.Resources><Style TargetType="Border"><Setter Property="CornerRadius" Value="22"/></Style></Button.Resources>
-                </Button>
+                    <Border Width="1" Height="24" Background="#33FFFFFF" Margin="2,0,8,0"/>
 
-                <!-- Snapshot -->
-                <Button Content="📸" Foreground="White" Background="#26FFFFFF" BorderThickness="0"
-                        Width="44" Height="44" FontSize="16" Cursor="Hand" Margin="4,0"
-                        ToolTip="{Binding [Call.SnapshotTip], Source={x:Static loc:LocalizationService.Instance}}"
-                        Click="OnSnapshotClicked">
-                    <Button.Resources><Style TargetType="Border"><Setter Property="CornerRadius" Value="22"/></Style></Button.Resources>
-                </Button>
+                    <!-- Screen Share -->
+                    <Button x:Name="ScreenShareBtn" Content="🖥" Foreground="White" Background="#26FFFFFF" BorderThickness="0"
+                            Width="44" Height="44" FontSize="16" Cursor="Hand" Margin="2,0"
+                            ToolTip="{Binding [Call.ScreenShareTip], Source={x:Static loc:LocalizationService.Instance}}"
+                            Click="OnToggleScreenShareClicked">
+                        <Button.Resources><Style TargetType="Border"><Setter Property="CornerRadius" Value="22"/></Style></Button.Resources>
+                    </Button>
 
-                <!-- Record MP4 -->
-                <Button x:Name="RecordBtn" Content="⏺" Foreground="White" Background="#26FFFFFF" BorderThickness="0"
-                        Width="44" Height="44" FontSize="16" Cursor="Hand" Margin="2,0"
-                        ToolTip="{Binding [Call.RecordTip], Source={x:Static loc:LocalizationService.Instance}}"
-                        Click="OnToggleRecordClicked">
-                    <Button.Resources><Style TargetType="Border"><Setter Property="CornerRadius" Value="22"/></Style></Button.Resources>
-                </Button>
+                    <!-- Snapshot -->
+                    <Button Content="📸" Foreground="White" Background="#26FFFFFF" BorderThickness="0"
+                            Width="44" Height="44" FontSize="16" Cursor="Hand" Margin="4,0"
+                            ToolTip="{Binding [Call.SnapshotTip], Source={x:Static loc:LocalizationService.Instance}}"
+                            Click="OnSnapshotClicked">
+                        <Button.Resources><Style TargetType="Border"><Setter Property="CornerRadius" Value="22"/></Style></Button.Resources>
+                    </Button>
 
-                <!-- Live Codec / Transport Config -->
-                <Button Content="⚙" Foreground="White" Background="#26FFFFFF" BorderThickness="0"
-                        Width="44" Height="44" FontSize="17" Cursor="Hand" Margin="4,0"
-                        ToolTip="{Binding [Call.LiveConfigTip], Source={x:Static loc:LocalizationService.Instance}}"
-                        Click="OnOpenLiveConfigClicked">
+                    <!-- Record MP4 -->
+                    <Button x:Name="RecordBtn" Content="⏺" Foreground="White" Background="#26FFFFFF" BorderThickness="0"
+                            Width="44" Height="44" FontSize="16" Cursor="Hand" Margin="2,0"
+                            ToolTip="{Binding [Call.RecordTip], Source={x:Static loc:LocalizationService.Instance}}"
+                            Click="OnToggleRecordClicked">
+                        <Button.Resources><Style TargetType="Border"><Setter Property="CornerRadius" Value="22"/></Style></Button.Resources>
+                    </Button>
+
+                    <!-- Live Codec / Transport Config -->
+                    <Button Content="⚙" Foreground="White" Background="#26FFFFFF" BorderThickness="0"
+                            Width="44" Height="44" FontSize="17" Cursor="Hand" Margin="4,0"
+                            ToolTip="{Binding [Call.LiveConfigTip], Source={x:Static loc:LocalizationService.Instance}}"
+                            Click="OnOpenLiveConfigClicked">
+                        <Button.Resources><Style TargetType="Border"><Setter Property="CornerRadius" Value="22"/></Style></Button.Resources>
+                    </Button>
+                </StackPanel>
+
+                <!-- Overflow Menu Button (visible only on narrow stages) -->
+                <Button x:Name="DockMoreBtn" Content="⋯" Foreground="White" Background="#26FFFFFF" BorderThickness="0"
+                        Width="44" Height="44" FontSize="17" FontWeight="Bold" Cursor="Hand" Margin="4,0"
+                        Visibility="Collapsed" ToolTip="更多通話操作" Click="OnDockMoreClicked">
                     <Button.Resources><Style TargetType="Border"><Setter Property="CornerRadius" Value="22"/></Style></Button.Resources>
                 </Button>
 

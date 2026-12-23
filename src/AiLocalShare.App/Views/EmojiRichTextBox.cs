@@ -485,12 +485,16 @@ public sealed class EmojiRichTextBox : WpfRichTextBox
             return base.MeasureOverride(constraint);
         }
 
-        double maxW = double.IsInfinity(constraint.Width) ? 540.0 : Math.Max(24.0, constraint.Width);
+        double maxW = double.IsInfinity(constraint.Width) ? 554.0 : Math.Max(24.0, constraint.Width);
         double naturalW = MeasureNaturalLineWidth();
-        double targetW = Math.Clamp(naturalW + 6.0, 12.0, maxW);
+        // WPF RichTextBox's FlowDocument/TextBoxView internally reserves ~10 DIPs for horizontal
+        // caret/layout margins. Give 14 DIPs (10 internal + 4 DPI/font-fallback safety) so short
+        // text like "222" never wraps prematurely, wrapping only when reaching maxW (Teams style).
+        const double InternalCaretOverhead = 14.0;
+        double targetW = Math.Clamp(Math.Ceiling(naturalW) + InternalCaretOverhead, 24.0, maxW);
         Document.PageWidth = targetW;
         var measured = base.MeasureOverride(new WpfSize(targetW, constraint.Height));
-        return new WpfSize(Math.Min(targetW, Math.Ceiling(measured.Width) + 2), measured.Height);
+        return new WpfSize(targetW, measured.Height);
     }
 
     private double MeasureNaturalLineWidth()
@@ -501,6 +505,7 @@ public sealed class EmojiRichTextBox : WpfRichTextBox
 
         double maxLineW = 0.0;
         double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        var fmtMode = TextOptions.GetTextFormattingMode(this);
         double emojiW = Math.Clamp(Math.Round(FontSize * 1.32, 1), 15, 64) + 2.0;
         var typeface = new Typeface(FontFamily, FontStyle, FontWeight, FontStretch);
 
@@ -516,8 +521,16 @@ public sealed class EmojiRichTextBox : WpfRichTextBox
                 }
                 else if (seg.Length > 0)
                 {
-                    var ft = new FormattedText(seg, CultureInfo.CurrentUICulture,
-                        System.Windows.FlowDirection.LeftToRight, typeface, FontSize, System.Windows.Media.Brushes.White, dpi);
+                    var ft = new FormattedText(
+                        seg,
+                        CultureInfo.CurrentUICulture,
+                        System.Windows.FlowDirection.LeftToRight,
+                        typeface,
+                        FontSize,
+                        System.Windows.Media.Brushes.White,
+                        null,
+                        fmtMode,
+                        dpi);
                     lineW += ft.WidthIncludingTrailingWhitespace;
                 }
             }

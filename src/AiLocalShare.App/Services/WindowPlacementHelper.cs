@@ -30,6 +30,32 @@ public static class WindowPlacementHelper
     }
 
     /// <summary>
+    /// Computes a minimum window width equal to the given ratio (default 23%) of the
+    /// monitor currently hosting the window, converted from physical pixels to WPF DIPs.
+    /// </summary>
+    public static double GetCurrentMonitorMinWidth(Window window, double ratio = 0.23, double floorDip = 320.0)
+    {
+        double monitorDipWidth = SystemParameters.WorkArea.Width;
+        IntPtr hwnd = new WindowInteropHelper(window).Handle;
+        if (hwnd != IntPtr.Zero)
+        {
+            IntPtr monitor = MonitorFromWindow(hwnd, MonitorDefaultToNearest);
+            if (monitor != IntPtr.Zero)
+            {
+                var info = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+                if (GetMonitorInfo(monitor, ref info))
+                {
+                    double dpiScaleX = System.Windows.Media.VisualTreeHelper.GetDpi(window).DpiScaleX;
+                    if (dpiScaleX <= 0) dpiScaleX = 1.0;
+                    double physWidth = Math.Abs(info.rcMonitor.right - info.rcMonitor.left);
+                    monitorDipWidth = physWidth / dpiScaleX;
+                }
+            }
+        }
+        return Math.Max(floorDip, Math.Round(monitorDipWidth * ratio));
+    }
+
+    /// <summary>
     /// Hooks WM_GETMINMAXINFO so WindowChrome windows never cover the Windows Taskbar when maximized.
     /// </summary>
     public static void AttachTaskbarSafeMaximize(Window window)

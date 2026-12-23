@@ -197,11 +197,71 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                         OnPropertyChanged(nameof(SelectedPeer));
                     }
                 }
+                NotifyResponsivePaneState();
             }
         }
     }
 
     public bool HasActiveRoom => ActiveRoom is not null;
+
+    private bool _isCompactLayout;
+    public bool IsCompactLayout
+    {
+        get => _isCompactLayout;
+        private set
+        {
+            if (SetProperty(ref _isCompactLayout, value))
+            {
+                if (!value)
+                    _isCompactShowingPeerList = false;
+                NotifyResponsivePaneState();
+            }
+        }
+    }
+
+    private bool _isCompactShowingPeerList;
+    public bool IsCompactShowingPeerList
+    {
+        get => _isCompactShowingPeerList;
+        private set
+        {
+            if (SetProperty(ref _isCompactShowingPeerList, value))
+                NotifyResponsivePaneState();
+        }
+    }
+
+    public bool ShowPeerListPane => !IsCompactLayout || IsCompactShowingPeerList || !HasActiveRoom;
+    public bool ShowConversationPane => !IsCompactLayout || (!IsCompactShowingPeerList && HasActiveRoom);
+    public bool ShowBackToPeersButton => IsCompactLayout && !IsCompactShowingPeerList && HasActiveRoom;
+    public int OtherUnreadCount => Peers
+        .Where(p => !string.Equals(p.DeviceId, ActiveRoom?.PeerDeviceId, StringComparison.OrdinalIgnoreCase))
+        .Sum(p => p.UnreadCount);
+
+    public void UpdateResponsiveLayout(double windowWidth)
+    {
+        if (windowWidth < 200 || double.IsNaN(windowWidth)) return;
+        // 20px hysteresis prevents layout flickering right at the breakpoint.
+        // Side-by-side split works comfortably down to ~680px (70 rail + 240 list + 370 chat).
+        if (!IsCompactLayout && windowWidth < 680)
+            IsCompactLayout = true;
+        else if (IsCompactLayout && windowWidth >= 700)
+            IsCompactLayout = false;
+    }
+
+    public void ShowConversationFromPeerList()
+    {
+        if (IsCompactLayout && HasActiveRoom)
+            IsCompactShowingPeerList = false;
+    }
+
+    private void NotifyResponsivePaneState()
+    {
+        OnPropertyChanged(nameof(IsCompactShowingPeerList));
+        OnPropertyChanged(nameof(ShowPeerListPane));
+        OnPropertyChanged(nameof(ShowConversationPane));
+        OnPropertyChanged(nameof(ShowBackToPeersButton));
+        OnPropertyChanged(nameof(OtherUnreadCount));
+    }
 
     private string _peerFilterText = string.Empty;
     public string PeerFilterText
@@ -452,6 +512,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public ICommand SwitchTabCommand { get; }
     public ICommand SwitchRoomTabCommand { get; }
     public ICommand CloseRoomTabCommand { get; }
+    public ICommand BackToPeersCommand { get; }
     public ICommand PopOutPeerCommand { get; }
     public ICommand ConnectPeerItemCommand { get; }
     public ICommand DisconnectPeerItemCommand { get; }
@@ -518,6 +579,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             if (p is ChatRoomViewModel room)
                 CloseRoomTab(room);
         });
+
+        BackToPeersCommand = new RelayCommand(() => IsCompactShowingPeerList = true);
 
         PopOutPeerCommand = new RelayCommand(p =>
         {
@@ -1216,6 +1279,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             OpenRooms.Add(room);
 
         ActiveRoom = room;
+        IsCompactShowingPeerList = false;
         if (!peer.IsConnected && peer.IsOnline && !peer.IsManuallyDisconnected)
             _ = room.ConnectAsync();
     }
@@ -1441,6 +1505,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
 
         RefreshFilteredPeers();
+        OnPropertyChanged(nameof(OtherUnreadCount));
         return existing;
     }
 
@@ -1457,6 +1522,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
 
         RefreshFilteredPeers();
+        OnPropertyChanged(nameof(OtherUnreadCount));
 
         var realPeer = Peers.FirstOrDefault(p => p.DeviceId == realDeviceId);
         if (realPeer is not null && (SelectedPeer?.DeviceId == oldManualId || ActiveRoom?.PeerDeviceId == oldManualId))

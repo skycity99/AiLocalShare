@@ -51,3 +51,23 @@ public sealed class StringEqualsConverter : IValueConverter
     public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
         value is true && parameter is not null ? parameter.ToString()! : System.Windows.Data.Binding.DoNothing;
 }
+
+public sealed class PercentWidthConverter : IValueConverter
+{
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
+    {
+        if (value is not double width || double.IsNaN(width) || width <= 0)
+            return 580.0;
+
+        double ratio = 0.70;
+        if (parameter is string s && double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed) && parsed > 0)
+            ratio = parsed;
+
+        double target = Math.Floor(width * ratio);
+        // Keep ~70% on normal/narrow screens, cap at 920 DIP on ultrawide monitors for readability.
+        return Math.Clamp(target, 180.0, 920.0);
+    }
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}

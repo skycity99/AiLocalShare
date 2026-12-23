@@ -196,6 +196,12 @@ public partial class WhiteboardControl : WpfUserControl
 
     private void ClampAllDocksIntoBounds()
     {
+        double hostW = HostRoot.ActualWidth;
+        if (hostW > 20)
+        {
+            TopLeftCapsule.MaxWidth = Math.Max(140, hostW - 220);
+        }
+
         var (tx, ty) = GetDefaultToolDockPos();
         if (_hostEngine?.Settings.WhiteboardToolBarX is null)
         {

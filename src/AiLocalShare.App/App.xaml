@@ -15,6 +15,7 @@
             <conv:NotNullOrEmptyToVisibilityConverter x:Key="NotEmptyToVis"/>
             <conv:IntGreaterThanZeroToVisibilityConverter x:Key="IntPosToVis"/>
             <conv:StringEqualsConverter x:Key="StringEq"/>
+            <conv:PercentWidthConverter x:Key="PercentWidthConv"/>
             <views:ColorEmojiConverter x:Key="EmojiIconConv"/>
         </ResourceDictionary>
     </Application.Resources>

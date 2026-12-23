@@ -15,6 +15,44 @@ namespace AiLocalShare.App.Views;
 
 public partial class ChatRoomControl : WpfUserControl
 {
+    public static readonly DependencyProperty ShowBackButtonProperty = DependencyProperty.Register(
+        nameof(ShowBackButton), typeof(bool), typeof(ChatRoomControl), new PropertyMetadata(false));
+
+    public static readonly DependencyProperty OtherUnreadCountProperty = DependencyProperty.Register(
+        nameof(OtherUnreadCount), typeof(int), typeof(ChatRoomControl), new PropertyMetadata(0));
+
+    public static readonly DependencyProperty IsNarrowHeaderProperty = DependencyProperty.Register(
+        nameof(IsNarrowHeader), typeof(bool), typeof(ChatRoomControl), new PropertyMetadata(false));
+
+    public static readonly DependencyProperty IsCompactSearchOpenProperty = DependencyProperty.Register(
+        nameof(IsCompactSearchOpen), typeof(bool), typeof(ChatRoomControl), new PropertyMetadata(false));
+
+    public bool ShowBackButton
+    {
+        get => (bool)GetValue(ShowBackButtonProperty);
+        set => SetValue(ShowBackButtonProperty, value);
+    }
+
+    public int OtherUnreadCount
+    {
+        get => (int)GetValue(OtherUnreadCountProperty);
+        set => SetValue(OtherUnreadCountProperty, value);
+    }
+
+    public bool IsNarrowHeader
+    {
+        get => (bool)GetValue(IsNarrowHeaderProperty);
+        set => SetValue(IsNarrowHeaderProperty, value);
+    }
+
+    public bool IsCompactSearchOpen
+    {
+        get => (bool)GetValue(IsCompactSearchOpenProperty);
+        set => SetValue(IsCompactSearchOpenProperty, value);
+    }
+
+    public event EventHandler? BackRequested;
+
     private ChatRoomViewModel? _boundRoom;
     private ChatMessageViewModel? _reactionTargetMessage;
     private bool _showPopOutButton = true;
@@ -104,6 +142,7 @@ public partial class ChatRoomControl : WpfUserControl
         {
             _boundRoom.ScrollToBottomRequested -= ScrollToBottom;
             _boundRoom.FocusComposeRequested -= FocusComposeBox;
+            _boundRoom.PropertyChanged -= OnRoomPropertyChanged;
             if (_boundRoom.Messages is INotifyCollectionChanged oldNcc)
                 oldNcc.CollectionChanged -= OnMessagesChanged;
         }
@@ -113,12 +152,126 @@ public partial class ChatRoomControl : WpfUserControl
         {
             _boundRoom.ScrollToBottomRequested += ScrollToBottom;
             _boundRoom.FocusComposeRequested += FocusComposeBox;
+            _boundRoom.PropertyChanged += OnRoomPropertyChanged;
             if (_boundRoom.Messages is INotifyCollectionChanged newNcc)
                 newNcc.CollectionChanged += OnMessagesChanged;
             EmbeddedWhiteboard.BindWithEngine(_boundRoom.GetOrCreateWhiteboard(), _boundRoom.Host.Engine);
             ChatEmojiPicker.BindEngine(_boundRoom.Host.Engine, allowQuickSend: true, isReactionMode: false);
             ReactionEmojiPicker.BindEngine(_boundRoom.Host.Engine, allowQuickSend: false, isReactionMode: true);
+            UpdateCompactSubTabLabel();
             ScrollToBottom();
+        }
+    }
+
+    private void OnRoomPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(ChatRoomViewModel.ActiveSubTab) or nameof(ChatRoomViewModel.IsChatSubTab)
+            or nameof(ChatRoomViewModel.IsWhiteboardOpen) or nameof(ChatRoomViewModel.IsVideoSubTab))
+        {
+            UpdateCompactSubTabLabel();
+        }
+    }
+
+    private void OnChatControlSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        double w = e.NewSize.Width;
+        double h = e.NewSize.Height;
+
+        bool narrow = w < 620;
+        if (IsNarrowHeader != narrow)
+        {
+            IsNarrowHeader = narrow;
+            if (!narrow)
+                IsCompactSearchOpen = false;
+            UpdateCompactSubTabLabel();
+        }
+
+        // Responsive ComposeBar
+        ComposeHintText.Visibility = w < 560 ? Visibility.Collapsed : Visibility.Visible;
+        bool ultraNarrow = w < 480;
+        ComposeAttachInline.Visibility = ultraNarrow ? Visibility.Collapsed : Visibility.Visible;
+        ComposeAttachMoreBtn.Visibility = ultraNarrow ? Visibility.Visible : Visibility.Collapsed;
+        if (ultraNarrow)
+        {
+            SendBtn.Content = "➤";
+            SendBtn.Padding = new Thickness(14, 0, 14, 0);
+        }
+        else
+        {
+            SendBtn.Content = LocalizationService.Instance["Chat.Send"];
+            SendBtn.Padding = new Thickness(20, 0, 20, 0);
+        }
+
+        // Responsive MiniPiP sizing & re-clamp
+        if (w > 0 && h > 0)
+        {
+            bool smallPip = w < 560;
+            double pipW = smallPip ? 168 : 252;
+            double pipH = smallPip ? 104 : 158;
+            MiniPipWindow.Width = pipW;
+            MiniPipWindow.Height = pipH;
+            MiniPipTransform.X = Math.Clamp(MiniPipTransform.X, Math.Min(0, -(w - pipW - 28)), 10);
+            MiniPipTransform.Y = Math.Clamp(MiniPipTransform.Y, Math.Min(0, -(h - pipH - 120)), 60);
+        }
+    }
+
+    private void OnComposeAttachMoreClicked(object sender, RoutedEventArgs e)
+    {
+        if (_boundRoom is null || sender is not FrameworkElement anchor) return;
+        var loc = LocalizationService.Instance;
+        var menu = new System.Windows.Controls.ContextMenu { PlacementTarget = anchor };
+        var filesItem = new System.Windows.Controls.MenuItem { Header = $"📎  {loc["Chat.PickFilesToolTip"]}" };
+        filesItem.Click += (_, _) => _boundRoom.PickAndSendFilesCommand.Execute(null);
+        menu.Items.Add(filesItem);
+        var folderItem = new System.Windows.Controls.MenuItem { Header = $"📁  {loc["Chat.PickFolderToolTip"]}" };
+        folderItem.Click += (_, _) => _boundRoom.PickAndSendFolderCommand.Execute(null);
+        menu.Items.Add(folderItem);
+        menu.IsOpen = true;
+    }
+
+    private void OnBackButtonClicked(object sender, RoutedEventArgs e) => BackRequested?.Invoke(this, EventArgs.Empty);
+
+    private void OnCompactSubTabDropdownClicked(object sender, RoutedEventArgs e)
+    {
+        if (_boundRoom is null || sender is not FrameworkElement anchor) return;
+        var loc = LocalizationService.Instance;
+        var menu = new System.Windows.Controls.ContextMenu { PlacementTarget = anchor };
+
+        var chatItem = new System.Windows.Controls.MenuItem { Header = $"💬  {loc["Chat.SubTabChat"]}", IsChecked = _boundRoom.IsChatSubTab };
+        chatItem.Click += (_, _) => _boundRoom.ActiveSubTab = RoomSubTab.Chat;
+        menu.Items.Add(chatItem);
+
+        var wbItem = new System.Windows.Controls.MenuItem { Header = $"🎨  {loc["Chat.SubTabWhiteboard"]}", IsChecked = _boundRoom.IsWhiteboardOpen };
+        wbItem.Click += (_, _) => { _boundRoom.ActiveSubTab = RoomSubTab.Whiteboard; Dispatcher.BeginInvoke(() => EmbeddedWhiteboard.Focus()); };
+        menu.Items.Add(wbItem);
+
+        var vidItem = new System.Windows.Controls.MenuItem { Header = $"📹  {loc["Chat.SubTabVideo"]}", IsChecked = _boundRoom.IsVideoSubTab };
+        vidItem.Click += (_, _) => _boundRoom.ActiveSubTab = RoomSubTab.Video;
+        menu.Items.Add(vidItem);
+
+        menu.IsOpen = true;
+    }
+
+    private void OnCloseCompactSearchClicked(object sender, RoutedEventArgs e)
+    {
+        IsCompactSearchOpen = false;
+        if (_boundRoom is not null)
+            _boundRoom.SearchText = string.Empty;
+    }
+
+    private void UpdateCompactSubTabLabel()
+    {
+        if (_boundRoom is null) return;
+        CompactSubTabBtn.ApplyTemplate();
+        if (CompactSubTabBtn.Template.FindName("CompactSubTabText", CompactSubTabBtn) is TextBlock tb)
+        {
+            var loc = LocalizationService.Instance;
+            tb.Text = _boundRoom.ActiveSubTab switch
+            {
+                RoomSubTab.Whiteboard => loc["Chat.SubTabWhiteboard"],
+                RoomSubTab.Video => loc["Chat.SubTabVideo"],
+                _ => loc["Chat.SubTabChat"]
+            };
         }
     }
 
@@ -151,6 +304,37 @@ public partial class ChatRoomControl : WpfUserControl
 
         var loc = LocalizationService.Instance;
         var menu = new System.Windows.Controls.ContextMenu { PlacementTarget = anchor };
+
+        if (IsNarrowHeader)
+        {
+            if (_boundRoom.IsChatSubTab)
+            {
+                var searchItem = new System.Windows.Controls.MenuItem { Header = $"🔍  {loc["Chat.SearchInChat"]}" };
+                searchItem.Click += (_, _) =>
+                {
+                    IsCompactSearchOpen = true;
+                    Dispatcher.BeginInvoke(() => CompactSearchBox.Focus());
+                };
+                menu.Items.Add(searchItem);
+            }
+
+            var vidCall = new System.Windows.Controls.MenuItem { Header = loc["Call.StartVideoCall"] };
+            vidCall.Click += (_, _) => _boundRoom.StartVideoCallCommand.Execute(null);
+            menu.Items.Add(vidCall);
+
+            var audCall = new System.Windows.Controls.MenuItem { Header = loc["Call.StartAudioCall"] };
+            audCall.Click += (_, _) => _boundRoom.StartAudioCallCommand.Execute(null);
+            menu.Items.Add(audCall);
+
+            if (_boundRoom.Peer.IsDisconnected)
+            {
+                var conn = new System.Windows.Controls.MenuItem { Header = $"🔌  {loc["Peers.Connect"]}" };
+                conn.Click += (_, _) => _boundRoom.ConnectCommand.Execute(null);
+                menu.Items.Add(conn);
+            }
+
+            menu.Items.Add(new System.Windows.Controls.Separator());
+        }
 
         if (_boundRoom.Peer.IsConnected)
         {
@@ -235,8 +419,8 @@ public partial class ChatRoomControl : WpfUserControl
     {
         if (!_draggingMiniPip) return;
         var pos = e.GetPosition(this);
-        MiniPipTransform.X = Math.Clamp(_miniPipOrigX + (pos.X - _miniPipDragStart.X), -(ActualWidth - MiniPipWindow.Width - 28), 10);
-        MiniPipTransform.Y = Math.Clamp(_miniPipOrigY + (pos.Y - _miniPipDragStart.Y), -(ActualHeight - MiniPipWindow.Height - 120), 60);
+        MiniPipTransform.X = Math.Clamp(_miniPipOrigX + (pos.X - _miniPipDragStart.X), Math.Min(0, -(ActualWidth - MiniPipWindow.Width - 28)), 10);
+        MiniPipTransform.Y = Math.Clamp(_miniPipOrigY + (pos.Y - _miniPipDragStart.Y), Math.Min(0, -(ActualHeight - MiniPipWindow.Height - 120)), 60);
     }
 
     private void OnMiniPipMouseUp(object sender, MouseButtonEventArgs e)

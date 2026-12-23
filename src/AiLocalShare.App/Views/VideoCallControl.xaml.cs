@@ -310,8 +310,8 @@ public partial class VideoCallControl : System.Windows.Controls.UserControl
         var pos = e.GetPosition(StageRoot);
         double dx = pos.X - _dragStart.X;
         double dy = pos.Y - _dragStart.Y;
-        SelfViewTransform.X = Math.Clamp(_dragOrigX + dx, -(StageRoot.ActualWidth - SelfViewContainer.ActualWidth - 28), 10);
-        SelfViewTransform.Y = Math.Clamp(_dragOrigY + dy, -(StageRoot.ActualHeight - SelfViewContainer.ActualHeight - 100), 60);
+        SelfViewTransform.X = Math.Clamp(_dragOrigX + dx, Math.Min(0, -(StageRoot.ActualWidth - SelfViewContainer.ActualWidth - 28)), 10);
+        SelfViewTransform.Y = Math.Clamp(_dragOrigY + dy, Math.Min(0, -(StageRoot.ActualHeight - SelfViewContainer.ActualHeight - 100)), 60);
     }
 
     private void OnSelfViewMouseUp(object sender, MouseButtonEventArgs e)
@@ -319,5 +319,55 @@ public partial class VideoCallControl : System.Windows.Controls.UserControl
         if (!_isDraggingSelfView) return;
         _isDraggingSelfView = false;
         SelfViewContainer.ReleaseMouseCapture();
+    }
+
+    private void OnStageSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        double w = e.NewSize.Width;
+        double h = e.NewSize.Height;
+        if (w <= 0 || h <= 0) return;
+
+        bool narrowDock = w < 640;
+        DockSecondaryControls.Visibility = narrowDock ? Visibility.Collapsed : Visibility.Visible;
+        DockMoreBtn.Visibility = narrowDock ? Visibility.Visible : Visibility.Collapsed;
+
+        bool narrowTools = w < 560;
+        TopStageToolsInline.Visibility = narrowTools ? Visibility.Collapsed : Visibility.Visible;
+        TopStageToolsMoreBtn.Visibility = narrowTools ? Visibility.Visible : Visibility.Collapsed;
+
+        double pipW = Math.Clamp(Math.Round(w * 0.25), 110, 220);
+        double pipH = Math.Round(pipW * 9.0 / 16.0);
+        SelfViewContainer.Width = pipW;
+        SelfViewContainer.Height = pipH;
+        SelfViewTransform.X = Math.Clamp(SelfViewTransform.X, Math.Min(0, -(w - pipW - 28)), 10);
+        SelfViewTransform.Y = Math.Clamp(SelfViewTransform.Y, Math.Min(0, -(h - pipH - 100)), 60);
+    }
+
+    private void OnTopStageToolsMoreClicked(object sender, RoutedEventArgs e)
+    {
+        var menu = new ContextMenu { PlacementTarget = sender as UIElement };
+        var m1 = new MenuItem { Header = "⤢ 切換填滿 / 完整顯示" }; m1.Click += OnToggleStretchClicked; menu.Items.Add(m1);
+        var m2 = new MenuItem { Header = "🔄 旋轉鏡頭 90°" }; m2.Click += OnRotateCameraClicked; menu.Items.Add(m2);
+        var m3 = new MenuItem { Header = "☀ 低光源補光" }; m3.Click += OnToggleLowLightClicked; menu.Items.Add(m3);
+        var m4 = new MenuItem { Header = "⇄ 本地鏡像" }; m4.Click += OnToggleMirrorClicked; menu.Items.Add(m4);
+        var m5 = new MenuItem { Header = "📊 顯示 / 隱藏 HUD" }; m5.Click += OnToggleHudClicked; menu.Items.Add(m5);
+        menu.IsOpen = true;
+    }
+
+    private void OnDockMoreClicked(object sender, RoutedEventArgs e)
+    {
+        var menu = new ContextMenu { PlacementTarget = sender as UIElement };
+        var sys = new MenuItem { Header = "🎵 傳送本機電腦聲音", IsCheckable = true, IsChecked = CallMgr?.IsSystemAudioEnabled == true };
+        sys.Click += OnToggleSystemAudioClicked; menu.Items.Add(sys);
+        var spk = new MenuItem { Header = "🔊 靜音 / 開啟喇叭", IsCheckable = true, IsChecked = CallMgr?.IsSpeakerMuted == true };
+        spk.Click += OnToggleSpeakerClicked; menu.Items.Add(spk);
+        var share = new MenuItem { Header = "🖥 分享螢幕畫面", IsCheckable = true, IsChecked = CallMgr?.IsScreenSharing == true };
+        share.Click += OnToggleScreenShareClicked; menu.Items.Add(share);
+        menu.Items.Add(new Separator());
+        var snap = new MenuItem { Header = "📸 擷取畫面截圖" }; snap.Click += OnSnapshotClicked; menu.Items.Add(snap);
+        var rec = new MenuItem { Header = CallMgr?.IsRecording == true ? "⏹ 停止錄製 MP4" : "⏺ 開始錄製 MP4" };
+        rec.Click += OnToggleRecordClicked; menu.Items.Add(rec);
+        var cfg = new MenuItem { Header = "⚙ 串流參數設定..." }; cfg.Click += OnOpenLiveConfigClicked; menu.Items.Add(cfg);
+        menu.IsOpen = true;
     }
 }

@@ -7,11 +7,13 @@
         Title="{Binding [App.WindowTitle], Source={x:Static loc:LocalizationService.Instance}}"
         Icon="pack://application:,,,/Assets/app.ico"
         Width="1180" Height="740"
-        MinWidth="780" MinHeight="500"
+        MinWidth="340" MinHeight="500"
         Background="{DynamicResource BgPrimaryBrush}"
         Foreground="{DynamicResource TextPrimaryBrush}"
         Closing="OnWindowClosing"
-        StateChanged="OnWindowStateChanged">
+        StateChanged="OnWindowStateChanged"
+        SizeChanged="OnWindowSizeChanged"
+        LocationChanged="OnWindowLocationChanged">
 
     <WindowChrome.WindowChrome>
         <WindowChrome CaptionHeight="38"
@@ -41,11 +43,11 @@
                                   Width="13" Height="13" Stretch="Uniform"/>
                         </Border>
                         <TextBlock Text="AiLocalShare" FontWeight="Bold" FontSize="13" VerticalAlignment="Center"/>
-                        <TextBlock Text="{Binding [App.Subtitle], Source={x:Static loc:LocalizationService.Instance}}" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="TitleSubtitle" Text="{Binding [App.Subtitle], Source={x:Static loc:LocalizationService.Instance}}" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center"/>
                     </StackPanel>
 
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" WindowChrome.IsHitTestVisibleInChrome="True">
-                        <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="10" Padding="10,3" Margin="0,0,12,0" VerticalAlignment="Center">
+                        <Border x:Name="TitleIdentityPill" Background="{DynamicResource AccentSoftBrush}" CornerRadius="10" Padding="10,3" Margin="0,0,12,0" VerticalAlignment="Center">
                             <TextBlock FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}">
                                 <Run Text="{Binding SelfDisplayName, Mode=OneWay}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
                                 <Run Text=" · "/>
@@ -62,7 +64,7 @@
             <!-- ==================== BODY GRID ==================== -->
             <Grid Grid.Row="1">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="70"/>
+                    <ColumnDefinition x:Name="LeftRailCol" Width="70"/>
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
 
@@ -77,11 +79,11 @@
                                         Background="{DynamicResource AccentBrush}"
                                         Visibility="{Binding IsChatTab, Converter={StaticResource BoolToVis}}"/>
                                 <Button Style="{StaticResource GhostButtonStyle}" Command="{Binding SwitchTabCommand}" CommandParameter="Chat"
-                                        ToolTip="{Binding [Nav.ChatToolTip], Source={x:Static loc:LocalizationService.Instance}}" Padding="8,10" Margin="4,0,0,0">
+                                        ToolTip="{Binding [Nav.ChatToolTip], Source={x:Static loc:LocalizationService.Instance}}" Padding="6,10" Margin="4,0,0,0">
                                     <StackPanel HorizontalAlignment="Center">
                                         <Path Data="M4,6 C4,4.9 4.9,4 6,4 L18,4 C19.1,4 20,4.9 20,6 L20,14 C20,15.1 19.1,16 18,16 L9,16 L5,20 L5,16 C4.4,16 4,15.1 4,14 Z"
                                               Stroke="{DynamicResource TextPrimaryBrush}" StrokeThickness="1.7" Width="20" Height="20" Stretch="Uniform"/>
-                                        <TextBlock Text="{Binding [Nav.Chat], Source={x:Static loc:LocalizationService.Instance}}" FontSize="10.5" HorizontalAlignment="Center" Margin="0,3,0,0"/>
+                                        <TextBlock x:Name="NavChatLabel" Text="{Binding [Nav.Chat], Source={x:Static loc:LocalizationService.Instance}}" FontSize="10.5" HorizontalAlignment="Center" Margin="0,3,0,0"/>
                                     </StackPanel>
                                 </Button>
                             </Grid>
@@ -92,11 +94,11 @@
                                         Background="{DynamicResource AccentBrush}"
                                         Visibility="{Binding IsTransfersTab, Converter={StaticResource BoolToVis}}"/>
                                 <Button Style="{StaticResource GhostButtonStyle}" Command="{Binding SwitchTabCommand}" CommandParameter="Transfers"
-                                        ToolTip="{Binding [Nav.TransfersToolTip], Source={x:Static loc:LocalizationService.Instance}}" Padding="8,10" Margin="4,0,0,0">
+                                        ToolTip="{Binding [Nav.TransfersToolTip], Source={x:Static loc:LocalizationService.Instance}}" Padding="6,10" Margin="4,0,0,0">
                                     <StackPanel HorizontalAlignment="Center">
                                         <Path Data="M12,3 L12,15 M7,10 L12,15 L17,10 M5,19 L19,19"
                                               Stroke="{DynamicResource TextPrimaryBrush}" StrokeThickness="1.8" Width="20" Height="20" Stretch="Uniform"/>
-                                        <TextBlock Text="{Binding [Nav.Transfers], Source={x:Static loc:LocalizationService.Instance}}" FontSize="10.5" HorizontalAlignment="Center" Margin="0,3,0,0"/>
+                                        <TextBlock x:Name="NavTransfersLabel" Text="{Binding [Nav.Transfers], Source={x:Static loc:LocalizationService.Instance}}" FontSize="10.5" HorizontalAlignment="Center" Margin="0,3,0,0"/>
                                     </StackPanel>
                                 </Button>
                             </Grid>
@@ -107,11 +109,11 @@
                                         Background="{DynamicResource AccentBrush}"
                                         Visibility="{Binding IsBroadcastTab, Converter={StaticResource BoolToVis}}"/>
                                 <Button Style="{StaticResource GhostButtonStyle}" Command="{Binding SwitchTabCommand}" CommandParameter="Broadcast"
-                                        ToolTip="{Binding [Nav.BroadcastToolTip], Source={x:Static loc:LocalizationService.Instance}}" Padding="8,10" Margin="4,0,0,0">
+                                        ToolTip="{Binding [Nav.BroadcastToolTip], Source={x:Static loc:LocalizationService.Instance}}" Padding="6,10" Margin="4,0,0,0">
                                     <StackPanel HorizontalAlignment="Center">
                                         <Path Data="M4,12 L10,12 L17,6 L17,18 L10,12 M19,9 C20.2,10.5 20.2,13.5 19,15"
                                               Stroke="{DynamicResource TextPrimaryBrush}" StrokeThickness="1.7" Width="20" Height="20" Stretch="Uniform"/>
-                                        <TextBlock Text="{Binding [Nav.Broadcast], Source={x:Static loc:LocalizationService.Instance}}" FontSize="10.5" HorizontalAlignment="Center" Margin="0,3,0,0"/>
+                                        <TextBlock x:Name="NavBroadcastLabel" Text="{Binding [Nav.Broadcast], Source={x:Static loc:LocalizationService.Instance}}" FontSize="10.5" HorizontalAlignment="Center" Margin="0,3,0,0"/>
                                     </StackPanel>
                                 </Button>
                             </Grid>
@@ -122,11 +124,11 @@
                                         Background="{DynamicResource AccentBrush}"
                                         Visibility="{Binding IsDiagnosticsTab, Converter={StaticResource BoolToVis}}"/>
                                 <Button Style="{StaticResource GhostButtonStyle}" Command="{Binding SwitchTabCommand}" CommandParameter="Diagnostics"
-                                        ToolTip="{Binding [Nav.DiagnosticsToolTip], Source={x:Static loc:LocalizationService.Instance}}" Padding="8,10" Margin="4,0,0,0">
+                                        ToolTip="{Binding [Nav.DiagnosticsToolTip], Source={x:Static loc:LocalizationService.Instance}}" Padding="6,10" Margin="4,0,0,0">
                                     <StackPanel HorizontalAlignment="Center">
                                         <Path Data="M3,12 L7,12 L10,5 L14,19 L17,12 L21,12"
                                               Stroke="{DynamicResource TextPrimaryBrush}" StrokeThickness="1.8" Width="20" Height="20" Stretch="Uniform"/>
-                                        <TextBlock Text="{Binding [Nav.Diagnostics], Source={x:Static loc:LocalizationService.Instance}}" FontSize="10.5" HorizontalAlignment="Center" Margin="0,3,0,0"/>
+                                        <TextBlock x:Name="NavDiagnosticsLabel" Text="{Binding [Nav.Diagnostics], Source={x:Static loc:LocalizationService.Instance}}" FontSize="10.5" HorizontalAlignment="Center" Margin="0,3,0,0"/>
                                     </StackPanel>
                                 </Button>
                             </Grid>
@@ -137,11 +139,11 @@
                                         Background="{DynamicResource AccentBrush}"
                                         Visibility="{Binding IsSettingsTab, Converter={StaticResource BoolToVis}}"/>
                                 <Button Style="{StaticResource GhostButtonStyle}" Command="{Binding SwitchTabCommand}" CommandParameter="Settings"
-                                        ToolTip="{Binding [Nav.SettingsToolTip], Source={x:Static loc:LocalizationService.Instance}}" Padding="8,10" Margin="4,0,0,0">
+                                        ToolTip="{Binding [Nav.SettingsToolTip], Source={x:Static loc:LocalizationService.Instance}}" Padding="6,10" Margin="4,0,0,0">
                                     <StackPanel HorizontalAlignment="Center">
                                         <Path Data="M12,8 A4,4 0 1,1 11.99,8 M12,2 L12,4 M12,20 L12,22 M4.9,4.9 L6.3,6.3 M17.7,17.7 L19.1,19.1 M2,12 L4,12 M20,12 L22,12 M4.9,19.1 L6.3,17.7 M17.7,6.3 L19.1,4.9"
                                               Stroke="{DynamicResource TextPrimaryBrush}" StrokeThickness="1.7" Width="20" Height="20" Stretch="Uniform"/>
-                                        <TextBlock Text="{Binding [Nav.Settings], Source={x:Static loc:LocalizationService.Instance}}" FontSize="10.5" HorizontalAlignment="Center" Margin="0,3,0,0"/>
+                                        <TextBlock x:Name="NavSettingsLabel" Text="{Binding [Nav.Settings], Source={x:Static loc:LocalizationService.Instance}}" FontSize="10.5" HorizontalAlignment="Center" Margin="0,3,0,0"/>
                                     </StackPanel>
                                 </Button>
                             </Grid>
@@ -165,13 +167,14 @@
                 <!-- ==================== 2. CHAT TAB (DEVICES + CONVERSATION) ==================== -->
                 <Grid Grid.Column="1" Visibility="{Binding IsChatTab, Converter={StaticResource BoolToVis}}">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="295" MinWidth="230" MaxWidth="380"/>
-                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition x:Name="PeerListCol" Width="295" MinWidth="230" MaxWidth="380"/>
+                        <ColumnDefinition x:Name="ChatPaneCol" Width="*"/>
                     </Grid.ColumnDefinitions>
 
                     <!-- Devices Sidebar -->
                     <Border Grid.Column="0" Background="{DynamicResource BgSecondaryBrush}"
-                            BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0">
+                            BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0"
+                            Visibility="{Binding ShowPeerListPane, Converter={StaticResource BoolToVis}}">
                         <DockPanel>
                             <Grid DockPanel.Dock="Top" Margin="14,14,10,8">
                                 <Grid.ColumnDefinitions>
@@ -232,7 +235,8 @@
                                      SelectedItem="{Binding SelectedPeer}"
                                      Background="Transparent" BorderThickness="0"
                                      ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                                     MouseDoubleClick="OnPeerListDoubleClick">
+                                     MouseDoubleClick="OnPeerListDoubleClick"
+                                     PreviewMouseLeftButtonUp="OnPeerListItemClicked">
                                 <ListBox.ItemContainerStyle>
                                     <Style TargetType="ListBoxItem">
                                         <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
@@ -347,7 +351,7 @@
                     </Border>
 
                     <!-- Multi-Room Workspace (Open Tabs + Active Isolated ChatRoomControl) -->
-                    <DockPanel Grid.Column="1">
+                    <DockPanel Grid.Column="1" Visibility="{Binding ShowConversationPane, Converter={StaticResource BoolToVis}}">
                         <!-- Open Chat Room Tabs Bar (Compact strip for multi-room switching) -->
                         <Border DockPanel.Dock="Top" Background="{DynamicResource BgSecondaryBrush}"
                                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1"
@@ -443,7 +447,11 @@
                             </StackPanel>
 
                             <!-- Active Independent Chat Room -->
-                            <views:ChatRoomControl DataContext="{Binding ActiveRoom}"
+                            <views:ChatRoomControl x:Name="MainChatRoom"
+                                                   DataContext="{Binding ActiveRoom}"
+                                                   ShowBackButton="{Binding DataContext.ShowBackToPeersButton, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                   OtherUnreadCount="{Binding DataContext.OtherUnreadCount, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                   BackRequested="OnChatBackRequested"
                                                    Visibility="{Binding DataContext.HasActiveRoom, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}"/>
                         </Grid>
                     </DockPanel>
@@ -483,12 +491,18 @@
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <StackPanel>
-                                        <StackPanel Orientation="Horizontal">
-                                            <TextBlock Text="{Binding DirectionLabel}" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,8,0"/>
-                                            <TextBlock Text="{Binding FileDisplayName}" Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="SemiBold" FontSize="14"/>
-                                            <TextBlock Text="{Binding [Transfers.TargetLabel], Source={x:Static loc:LocalizationService.Instance}}" Foreground="{DynamicResource TextMutedBrush}" Margin="6,0,0,0"/>
-                                            <TextBlock Text="{Binding PeerName}" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                        </StackPanel>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="{Binding DirectionLabel}" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,8,0"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding FileDisplayName}" Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="SemiBold" FontSize="14" TextTrimming="CharacterEllipsis" ToolTip="{Binding FileDisplayName}"/>
+                                            <TextBlock Grid.Column="2" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Margin="6,0,0,0" VerticalAlignment="Center">
+                                                <Run Text="{Binding [Transfers.TargetLabel], Source={x:Static loc:LocalizationService.Instance}, Mode=OneWay}"/><Run Text="{Binding PeerName, Mode=OneWay}"/>
+                                            </TextBlock>
+                                        </Grid>
                                         <TextBlock FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,6">
                                             <Run Text="{Binding SizeProgressText, Mode=OneWay}"/>
                                             <Run Text="  ·  "/><Run Text="{Binding StateText, Mode=OneWay}"/>
@@ -537,11 +551,15 @@
 
                     <Grid Grid.Row="1">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="320"/>
-                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition x:Name="BroadcastTargetsCol" Width="280"/>
+                            <ColumnDefinition x:Name="BroadcastMsgCol" Width="*"/>
                         </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition x:Name="BroadcastTopRow" Height="*"/>
+                            <RowDefinition x:Name="BroadcastBottomRow" Height="Auto"/>
+                        </Grid.RowDefinitions>
 
-                        <Border Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="14" Margin="0,0,16,0">
+                        <Border x:Name="BroadcastTargetsCard" Grid.Row="0" Grid.Column="0" Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="14" Margin="0,0,16,0">
                             <DockPanel>
                                 <TextBlock DockPanel.Dock="Top" Text="{Binding [Broadcast.SelectTargets], Source={x:Static loc:LocalizationService.Instance}}" FontWeight="SemiBold" FontSize="14" Margin="0,0,0,10"/>
                                 <ListBox ItemsSource="{Binding Peers}" Background="Transparent" BorderThickness="0">
@@ -559,7 +577,7 @@
                             </DockPanel>
                         </Border>
 
-                        <Border Grid.Column="1" Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="16">
+                        <Border x:Name="BroadcastMsgCard" Grid.Row="0" Grid.Column="1" Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="16">
                             <DockPanel>
                                 <TextBlock DockPanel.Dock="Top" Text="{Binding [Broadcast.MessageContent], Source={x:Static loc:LocalizationService.Instance}}" FontWeight="SemiBold" FontSize="14" Margin="0,0,0,8"/>
                                 <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
@@ -608,23 +626,23 @@
                         <Button Content="{Binding [Diagnostics.Refresh], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource SecondaryButtonStyle}" Command="{Binding RefreshDiagnosticsCommand}" HorizontalAlignment="Right" VerticalAlignment="Top"/>
                     </Grid>
 
-                    <UniformGrid DockPanel.Dock="Top" Columns="3" Margin="0,0,0,14">
-                        <Border Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,0,8,0">
+                    <UniformGrid x:Name="DiagStatsGrid" DockPanel.Dock="Top" Columns="3" Margin="0,0,0,14">
+                        <Border Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="4">
                             <StackPanel>
                                 <TextBlock Text="{Binding [Diagnostics.UdpDiscovery], Source={x:Static loc:LocalizationService.Instance}}" FontSize="12" Foreground="{DynamicResource TextMutedBrush}"/>
-                                <TextBlock Text="{Binding UdpDiscoveryStatus}" FontWeight="SemiBold" FontSize="14" Margin="0,4,0,0"/>
+                                <TextBlock Text="{Binding UdpDiscoveryStatus}" FontWeight="SemiBold" FontSize="14" Margin="0,4,0,0" TextWrapping="Wrap"/>
                             </StackPanel>
                         </Border>
-                        <Border Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="4,0">
+                        <Border Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="4">
                             <StackPanel>
                                 <TextBlock Text="{Binding [Diagnostics.TcpListener], Source={x:Static loc:LocalizationService.Instance}}" FontSize="12" Foreground="{DynamicResource TextMutedBrush}"/>
-                                <TextBlock Text="{Binding TcpListenerStatus}" FontWeight="SemiBold" FontSize="14" Margin="0,4,0,0"/>
+                                <TextBlock Text="{Binding TcpListenerStatus}" FontWeight="SemiBold" FontSize="14" Margin="0,4,0,0" TextWrapping="Wrap"/>
                             </StackPanel>
                         </Border>
-                        <Border Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="8,0,0,0">
+                        <Border Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="4">
                             <StackPanel>
                                 <TextBlock Text="{Binding [Diagnostics.RudpPort], Source={x:Static loc:LocalizationService.Instance}}" FontSize="12" Foreground="{DynamicResource TextMutedBrush}"/>
-                                <TextBlock Text="{Binding RudpStatus}" FontWeight="SemiBold" FontSize="14" Margin="0,4,0,0"/>
+                                <TextBlock Text="{Binding RudpStatus}" FontWeight="SemiBold" FontSize="14" Margin="0,4,0,0" TextWrapping="Wrap"/>
                             </StackPanel>
                         </Border>
                     </UniformGrid>
@@ -635,7 +653,7 @@
                             <ItemsControl ItemsSource="{Binding LocalInterfaces}">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
-                                        <TextBlock FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2">
+                                        <TextBlock FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2" TextWrapping="Wrap">
                                             <Run Text="{Binding InterfaceName, Mode=OneWay}" FontWeight="SemiBold"/>
                                             <Run Text=" ("/><Run Text="{Binding InterfaceType, Mode=OneWay}"/><Run Text=") — IP: "/>
                                             <Run Text="{Binding Address, Mode=OneWay}" Foreground="{DynamicResource TextPrimaryBrush}"/>
@@ -650,10 +668,10 @@
                     <Border Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14">
                         <DockPanel>
                             <TextBlock DockPanel.Dock="Top" Text="{Binding [Diagnostics.EventLog], Source={x:Static loc:LocalizationService.Instance}}" FontWeight="SemiBold" Margin="0,0,0,8"/>
-                            <ListBox ItemsSource="{Binding DiagnosticLogs}" Background="Transparent" BorderThickness="0">
+                            <ListBox ItemsSource="{Binding DiagnosticLogs}" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                                 <ListBox.ItemTemplate>
                                     <DataTemplate>
-                                        <TextBlock FontFamily="Consolas" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}">
+                                        <TextBlock FontFamily="Consolas" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap">
                                             <Run Text="{Binding TimestampUtc, StringFormat='{}{0:HH:mm:ss}'}"/>
                                             <Run Text=" ["/><Run Text="{Binding Category, Mode=OneWay}" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}"/><Run Text="] "/>
                                             <Run Text="{Binding Message, Mode=OneWay}" Foreground="{DynamicResource TextPrimaryBrush}"/>
@@ -671,19 +689,21 @@
                     <StackPanel HorizontalAlignment="Stretch" MaxWidth="1120">
                         <TextBlock Text="{Binding [Settings.Title], Source={x:Static loc:LocalizationService.Instance}}" FontSize="22" FontWeight="Bold" Margin="0,0,0,18"/>
 
-                        <Grid>
+                        <Grid x:Name="SettingsTopGrid">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="16"/>
-                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition x:Name="SettingsColLeft" Width="*"/>
+                                <ColumnDefinition x:Name="SettingsColGap" Width="16"/>
+                                <ColumnDefinition x:Name="SettingsColRight" Width="*"/>
                             </Grid.ColumnDefinitions>
                             <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
 
                             <!-- Identity & Storage -->
-                            <Border Grid.Row="0" Grid.Column="0" Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="18" Margin="0,0,0,16">
+                            <Border x:Name="SettingsCardIdentity" Grid.Row="0" Grid.Column="0" Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="18" Margin="0,0,0,16">
                                 <StackPanel>
                                     <TextBlock Text="{Binding [Settings.IdentityStorageTitle], Source={x:Static loc:LocalizationService.Instance}}" FontSize="15.5" FontWeight="Bold" Margin="0,0,0,12"/>
                                     <TextBlock Text="{Binding [Settings.DisplayName], Source={x:Static loc:LocalizationService.Instance}}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
@@ -709,7 +729,7 @@
                             </Border>
 
                             <!-- File Receive & Security -->
-                            <Border Grid.Row="0" Grid.Column="2" Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="18" Margin="0,0,0,16">
+                            <Border x:Name="SettingsCardSecurity" Grid.Row="0" Grid.Column="2" Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="18" Margin="0,0,0,16">
                                 <StackPanel>
                                     <TextBlock Text="{Binding [Settings.FileSecurityTitle], Source={x:Static loc:LocalizationService.Instance}}" FontSize="15.5" FontWeight="Bold" Margin="0,0,0,12"/>
 
@@ -718,14 +738,14 @@
                                         <TextBlock Text="{Binding [Settings.AutoAcceptFiles], Source={x:Static loc:LocalizationService.Instance}}" VerticalAlignment="Center" TextWrapping="Wrap"/>
                                     </DockPanel>
 
-                                    <DockPanel Margin="0,6">
-                                        <ComboBox DockPanel.Dock="Right" Width="160"
+                                    <StackPanel Margin="0,6">
+                                        <TextBlock Text="{Binding [Settings.DuplicatePolicy], Source={x:Static loc:LocalizationService.Instance}}" Margin="0,0,0,4"/>
+                                        <ComboBox HorizontalAlignment="Stretch"
                                                   ItemsSource="{Binding DuplicatePolicyOptions}"
                                                   DisplayMemberPath="Label"
                                                   SelectedValuePath="Value"
                                                   SelectedValue="{Binding DuplicatePolicy}"/>
-                                        <TextBlock Text="{Binding [Settings.DuplicatePolicy], Source={x:Static loc:LocalizationService.Instance}}" VerticalAlignment="Center"/>
-                                    </DockPanel>
+                                    </StackPanel>
 
                                     <DockPanel Margin="0,6">
                                         <CheckBox DockPanel.Dock="Right" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding EnableEncryption}"/>
@@ -743,25 +763,25 @@
                             </Border>
 
                             <!-- Appearance & Themes -->
-                            <Border Grid.Row="1" Grid.Column="0" Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="18" Margin="0,0,0,24">
+                            <Border x:Name="SettingsCardAppearance" Grid.Row="1" Grid.Column="0" Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="18" Margin="0,0,0,16">
                                 <StackPanel>
                                     <TextBlock Text="{Binding [Settings.AppearanceTitle], Source={x:Static loc:LocalizationService.Instance}}" FontSize="15.5" FontWeight="Bold" Margin="0,0,0,12"/>
-                                    <DockPanel Margin="0,6">
-                                        <ComboBox DockPanel.Dock="Right" Width="210"
+                                    <StackPanel Margin="0,6">
+                                        <TextBlock Text="{Binding [Settings.Language], Source={x:Static loc:LocalizationService.Instance}}" Margin="0,0,0,4"/>
+                                        <ComboBox HorizontalAlignment="Stretch"
                                                   ItemsSource="{Binding LanguageOptions}"
                                                   DisplayMemberPath="Label"
                                                   SelectedValuePath="Code"
                                                   SelectedValue="{Binding SelectedLanguage}"/>
-                                        <TextBlock Text="{Binding [Settings.Language], Source={x:Static loc:LocalizationService.Instance}}" VerticalAlignment="Center"/>
-                                    </DockPanel>
-                                    <DockPanel Margin="0,6">
-                                        <ComboBox DockPanel.Dock="Right" Width="180"
+                                    </StackPanel>
+                                    <StackPanel Margin="0,6">
+                                        <TextBlock Text="{Binding [Settings.Theme], Source={x:Static loc:LocalizationService.Instance}}" Margin="0,0,0,4"/>
+                                        <ComboBox HorizontalAlignment="Stretch"
                                                   ItemsSource="{Binding ThemeOptions}"
                                                   DisplayMemberPath="Label"
                                                   SelectedValuePath="Value"
                                                   SelectedValue="{Binding SelectedTheme}"/>
-                                        <TextBlock Text="{Binding [Settings.Theme], Source={x:Static loc:LocalizationService.Instance}}" VerticalAlignment="Center"/>
-                                    </DockPanel>
+                                    </StackPanel>
                                     <StackPanel Margin="0,14,0,0">
                                         <TextBlock Text="{Binding [Settings.AccentColor], Source={x:Static loc:LocalizationService.Instance}}" Margin="0,0,0,10"/>
                                         <ItemsControl ItemsSource="{Binding AccentPresets}">
@@ -790,7 +810,7 @@
                             </Border>
 
                             <!-- Behavior & Network Ports -->
-                            <Border Grid.Row="1" Grid.Column="2" Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="18" Margin="0,0,0,24">
+                            <Border x:Name="SettingsCardBehavior" Grid.Row="1" Grid.Column="2" Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="18" Margin="0,0,0,16">
                                 <StackPanel>
                                     <TextBlock Text="{Binding [Settings.BehaviorNetworkTitle], Source={x:Static loc:LocalizationService.Instance}}" FontSize="15.5" FontWeight="Bold" Margin="0,0,0,12"/>
                                     <DockPanel Margin="0,5">
@@ -835,17 +855,15 @@
                                     <Button Content="{Binding [Settings.OpenDebugLog], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource SecondaryButtonStyle}"
                                             Command="{Binding OpenDebugLogFolderCommand}" HorizontalAlignment="Left" Padding="10,4" FontSize="11.5" Margin="0,2,0,8"/>
 
-                                    <DockPanel Margin="0,8,0,2">
-                                        <ComboBox DockPanel.Dock="Right" Width="250"
+                                    <StackPanel Margin="0,8,0,2">
+                                        <TextBlock Text="{Binding [Settings.TransportProtocol], Source={x:Static loc:LocalizationService.Instance}}"/>
+                                        <TextBlock Text="{Binding [Settings.TransportHint], Source={x:Static loc:LocalizationService.Instance}}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,1,0,4"/>
+                                        <ComboBox HorizontalAlignment="Stretch"
                                                   ItemsSource="{Binding TransportOptions}"
                                                   DisplayMemberPath="Label"
                                                   SelectedValuePath="Value"
                                                   SelectedValue="{Binding SelectedTransportPreference}"/>
-                                        <StackPanel Margin="0,0,10,0">
-                                            <TextBlock Text="{Binding [Settings.TransportProtocol], Source={x:Static loc:LocalizationService.Instance}}" VerticalAlignment="Center"/>
-                                            <TextBlock Text="{Binding [Settings.TransportHint], Source={x:Static loc:LocalizationService.Instance}}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap"/>
-                                        </StackPanel>
-                                    </DockPanel>
+                                    </StackPanel>
 
                                     <UniformGrid Columns="3" Margin="0,12,0,12">
                                         <StackPanel Margin="0,0,8,0">
@@ -870,63 +888,67 @@
                         <!-- Real-Time Video & Voice Call Settings Card -->
                         <Border Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="18" Margin="0,0,0,28">
                             <StackPanel>
-                                <DockPanel Margin="0,0,0,14">
-                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <WrapPanel Margin="0,0,0,14" VerticalAlignment="Center">
+                                    <StackPanel Margin="0,0,16,8">
+                                        <TextBlock Text="{Binding [Settings.MediaTitle], Source={x:Static loc:LocalizationService.Instance}}" FontSize="15.5" FontWeight="Bold" TextWrapping="Wrap"/>
+                                        <TextBlock Text="{Binding [Settings.MediaSubtitle], Source={x:Static loc:LocalizationService.Instance}}" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <WrapPanel VerticalAlignment="Center" Margin="0,0,0,4">
                                         <Button Content="{Binding MediaTestButtonLabel}" Style="{StaticResource PrimaryButtonStyle}"
-                                                Command="{Binding ToggleMediaTestCommand}" Padding="12,6" Margin="0,0,8,0"/>
+                                                Command="{Binding ToggleMediaTestCommand}" Padding="12,6" Margin="0,0,8,4"/>
                                         <Button Content="{Binding [Settings.TestSpeaker], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource SecondaryButtonStyle}"
-                                                Command="{Binding TestSpeakerToneCommand}" Padding="10,6" Margin="0,0,8,0"/>
+                                                Command="{Binding TestSpeakerToneCommand}" Padding="10,6" Margin="0,0,8,4"/>
                                         <Button Content="{Binding [Settings.RefreshDevices], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource SecondaryButtonStyle}"
-                                                Command="{Binding RefreshMediaDevicesCommand}" Padding="10,6"/>
-                                    </StackPanel>
-                                    <StackPanel>
-                                        <TextBlock Text="{Binding [Settings.MediaTitle], Source={x:Static loc:LocalizationService.Instance}}" FontSize="15.5" FontWeight="Bold"/>
-                                        <TextBlock Text="{Binding [Settings.MediaSubtitle], Source={x:Static loc:LocalizationService.Instance}}" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0"/>
-                                    </StackPanel>
-                                </DockPanel>
+                                                Command="{Binding RefreshMediaDevicesCommand}" Padding="10,6" Margin="0,0,0,4"/>
+                                    </WrapPanel>
+                                </WrapPanel>
 
-                                <Grid>
+                                <Grid x:Name="SettingsMediaGrid">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="1.15*"/>
-                                        <ColumnDefinition Width="18"/>
-                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition x:Name="SettingsMediaLeftCol" Width="1.15*"/>
+                                        <ColumnDefinition x:Name="SettingsMediaGapCol" Width="18"/>
+                                        <ColumnDefinition x:Name="SettingsMediaRightCol" Width="*"/>
                                     </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
 
                                     <!-- Left: Devices + Live Preview + Codec Settings -->
-                                    <StackPanel Grid.Column="0">
-                                        <DockPanel Margin="0,4">
-                                            <ComboBox DockPanel.Dock="Right" Width="280"
+                                    <StackPanel x:Name="SettingsMediaLeftPanel" Grid.Row="0" Grid.Column="0">
+                                        <StackPanel Margin="0,4">
+                                            <TextBlock Text="{Binding [Settings.CameraDevice], Source={x:Static loc:LocalizationService.Instance}}" Margin="0,0,0,3"/>
+                                            <ComboBox HorizontalAlignment="Stretch"
                                                       ItemsSource="{Binding AvailableCameras}"
                                                       DisplayMemberPath="Name"
                                                       SelectedValuePath="Id"
                                                       SelectedValue="{Binding SelectedCameraId}"/>
-                                            <TextBlock Text="{Binding [Settings.CameraDevice], Source={x:Static loc:LocalizationService.Instance}}" VerticalAlignment="Center"/>
-                                        </DockPanel>
+                                        </StackPanel>
 
-                                        <DockPanel Margin="0,6">
-                                            <ComboBox DockPanel.Dock="Right" Width="280"
+                                        <StackPanel Margin="0,6">
+                                            <TextBlock Text="{Binding [Settings.MicDevice], Source={x:Static loc:LocalizationService.Instance}}" Margin="0,0,0,3"/>
+                                            <ComboBox HorizontalAlignment="Stretch"
                                                       ItemsSource="{Binding AvailableMicrophones}"
                                                       DisplayMemberPath="Name"
                                                       SelectedValuePath="Id"
                                                       SelectedValue="{Binding SelectedMicId}"/>
-                                            <TextBlock Text="{Binding [Settings.MicDevice], Source={x:Static loc:LocalizationService.Instance}}" VerticalAlignment="Center"/>
-                                        </DockPanel>
+                                        </StackPanel>
 
-                                        <DockPanel Margin="0,6">
-                                            <ComboBox DockPanel.Dock="Right" Width="280"
+                                        <StackPanel Margin="0,6">
+                                            <TextBlock Text="{Binding [Settings.SpeakerDevice], Source={x:Static loc:LocalizationService.Instance}}" Margin="0,0,0,3"/>
+                                            <ComboBox HorizontalAlignment="Stretch"
                                                       ItemsSource="{Binding AvailableSpeakers}"
                                                       DisplayMemberPath="Name"
                                                       SelectedValuePath="Id"
                                                       SelectedValue="{Binding SelectedSpeakerId}"/>
-                                            <TextBlock Text="{Binding [Settings.SpeakerDevice], Source={x:Static loc:LocalizationService.Instance}}" VerticalAlignment="Center"/>
-                                        </DockPanel>
+                                        </StackPanel>
 
                                         <!-- Live Camera & Mic Test Preview Box -->
                                         <Border Background="#0E1117" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                                                 CornerRadius="8" Height="156" Margin="0,10,0,12" ClipToBounds="True">
                                             <Grid>
                                                 <TextBlock Text="{Binding [Settings.MediaPreviewIdle], Source={x:Static loc:LocalizationService.Instance}}"
-                                                           Foreground="#9CA3AF" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                           Foreground="#9CA3AF" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" Margin="12"/>
                                                 <Image Source="{Binding CallManager.SettingsPreviewBitmap}" Stretch="Uniform"/>
                                                 <Border VerticalAlignment="Bottom" Background="#99000000" Padding="10,5">
                                                     <DockPanel>
@@ -938,26 +960,26 @@
                                             </Grid>
                                         </Border>
 
-                                        <DockPanel Margin="0,4">
-                                            <ComboBox DockPanel.Dock="Right" Width="200"
+                                        <StackPanel Margin="0,4">
+                                            <TextBlock Text="{Binding [Call.TransportLabel], Source={x:Static loc:LocalizationService.Instance}}" Margin="0,0,0,3"/>
+                                            <ComboBox HorizontalAlignment="Stretch"
                                                       ItemsSource="{Binding MediaTransportOptions}"
                                                       SelectedItem="{Binding SelectedMediaTransport}"/>
-                                            <TextBlock Text="{Binding [Call.TransportLabel], Source={x:Static loc:LocalizationService.Instance}}" VerticalAlignment="Center"/>
-                                        </DockPanel>
+                                        </StackPanel>
 
-                                        <DockPanel Margin="0,6">
-                                            <ComboBox DockPanel.Dock="Right" Width="200"
+                                        <StackPanel Margin="0,6">
+                                            <TextBlock Text="{Binding [Call.VideoCodecLabel], Source={x:Static loc:LocalizationService.Instance}}" Margin="0,0,0,3"/>
+                                            <ComboBox HorizontalAlignment="Stretch"
                                                       ItemsSource="{Binding VideoCodecOptions}"
                                                       SelectedItem="{Binding SelectedVideoCodec}"/>
-                                            <TextBlock Text="{Binding [Call.VideoCodecLabel], Source={x:Static loc:LocalizationService.Instance}}" VerticalAlignment="Center"/>
-                                        </DockPanel>
+                                        </StackPanel>
 
-                                        <DockPanel Margin="0,6">
-                                            <ComboBox DockPanel.Dock="Right" Width="200"
+                                        <StackPanel Margin="0,6">
+                                            <TextBlock Text="{Binding [Call.AudioCodecLabel], Source={x:Static loc:LocalizationService.Instance}}" Margin="0,0,0,3"/>
+                                            <ComboBox HorizontalAlignment="Stretch"
                                                       ItemsSource="{Binding AudioCodecOptions}"
                                                       SelectedItem="{Binding SelectedAudioCodec}"/>
-                                            <TextBlock Text="{Binding [Call.AudioCodecLabel], Source={x:Static loc:LocalizationService.Instance}}" VerticalAlignment="Center"/>
-                                        </DockPanel>
+                                        </StackPanel>
 
                                         <UniformGrid Columns="2" Margin="0,8,0,0">
                                             <StackPanel Margin="0,0,6,0">
@@ -981,7 +1003,7 @@
                                     </StackPanel>
 
                                     <!-- Right: Toggles, Media Ports & Windows Native Hardware Probe -->
-                                    <StackPanel Grid.Column="2">
+                                    <StackPanel x:Name="SettingsMediaRightPanel" Grid.Row="0" Grid.Column="2">
                                         <DockPanel Margin="0,4">
                                             <CheckBox DockPanel.Dock="Right" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding EnableHardwareAccel}"/>
                                             <TextBlock Text="{Binding [Settings.EnableHardwareAccel], Source={x:Static loc:LocalizationService.Instance}}" VerticalAlignment="Center" TextWrapping="Wrap"/>
@@ -1035,7 +1057,7 @@
                                                     <DataTemplate>
                                                         <Grid Margin="0,3">
                                                             <Grid.ColumnDefinitions>
-                                                                <ColumnDefinition Width="135"/>
+                                                                <ColumnDefinition Width="Auto" MinWidth="80"/>
                                                                 <ColumnDefinition Width="*"/>
                                                             </Grid.ColumnDefinitions>
                                                             <TextBlock Text="{Binding CodecName}" FontWeight="SemiBold" FontSize="11.5" TextTrimming="CharacterEllipsis"/>
