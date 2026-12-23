@@ -27,6 +27,13 @@ public enum TransferState
     Cancelled
 }
 
+public sealed class MessageReaction
+{
+    public string ReactorDeviceId { get; set; } = string.Empty;
+    public string Emoji { get; set; } = string.Empty;
+    public DateTime UpdatedUtc { get; set; } = DateTime.UtcNow;
+}
+
 public sealed class ChatMessage
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
@@ -38,6 +45,7 @@ public sealed class ChatMessage
     public MessageDeliveryState DeliveryState { get; set; } = MessageDeliveryState.Sent;
     public bool IsRecalled { get; set; }
     public DateTime? RecalledUtc { get; set; }
+    public List<MessageReaction> Reactions { get; set; } = [];
 
     // Optional file/image attachment metadata
     public string? TransferId { get; set; }

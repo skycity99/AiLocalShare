@@ -242,7 +242,7 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
         foreach (var msg in history)
         {
             var localDate = msg.TimestampUtc.ToLocalTime().Date;
-            var vm = new ChatMessageViewModel(msg);
+            var vm = CreateMessageVm(msg);
             if (prevDate != localDate)
             {
                 vm.ShowDateHeader = true;
@@ -277,7 +277,7 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
 
         if (Messages.All(m => m.Id != msg.Id))
         {
-            var vm = new ChatMessageViewModel(msg);
+            var vm = CreateMessageVm(msg);
             var localDate = msg.TimestampUtc.ToLocalTime().Date;
             var lastDate = Messages.LastOrDefault()?.Model.TimestampUtc.ToLocalTime().Date;
             if (lastDate != localDate)
@@ -303,6 +303,27 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
         if (Messages.LastOrDefault()?.Id == msgId && vm is not null)
             Peer.UpdateLastMessage(vm.Model);
     }
+
+    public void ApplyMessageReactionUpdated(string msgId)
+    {
+        var vm = Messages.FirstOrDefault(m => m.Id == msgId);
+        vm?.RefreshReactions();
+    }
+
+    public async Task ToggleReactionAsync(ChatMessageViewModel msg, string emoji)
+    {
+        if (msg.IsRecalled || string.IsNullOrWhiteSpace(emoji))
+            return;
+
+        string target = string.Equals(msg.MyReactionEmoji, emoji, StringComparison.Ordinal)
+            ? string.Empty // Clicking same emoji removes reaction
+            : emoji;
+
+        await _engine.SetMessageReactionAsync(PeerDeviceId, msg.Id, target);
+    }
+
+    private ChatMessageViewModel CreateMessageVm(ChatMessage msg) =>
+        new(msg, _engine.Settings.DeviceId, _ => Peer.EffectiveName);
 
     public void ApplyMessageDeletedLocally(string msgId)
     {

@@ -467,6 +467,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public ICommand ResendMessageCommand { get; }
     public ICommand EditResendMessageCommand { get; }
     public ICommand DeleteLocalMessageCommand { get; }
+    public ICommand ToggleReactionCommand { get; }
     public ICommand CopyImageCommand { get; }
     public ICommand CopyFileToClipboardCommand { get; }
     public ICommand CopyFilePathCommand { get; }
@@ -679,6 +680,20 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
             if (_engine.DeleteMessageLocally(msg.Model.PeerDeviceId, msg.Id))
                 StatusBanner = LocalizationService.Instance["Status.DeletedLocalSuccess"];
+        });
+
+        ToggleReactionCommand = new AsyncRelayCommand(async p =>
+        {
+            if (p is ReactionPillViewModel pill)
+            {
+                if (_rooms.TryGetValue(pill.ParentMessage.Model.PeerDeviceId, out var r))
+                    await r.ToggleReactionAsync(pill.ParentMessage, pill.Emoji);
+                else
+                {
+                    string next = pill.IsMine ? string.Empty : pill.Emoji;
+                    await _engine.SetMessageReactionAsync(pill.ParentMessage.Model.PeerDeviceId, pill.ParentMessage.Id, next);
+                }
+            }
         });
 
         CopyImageCommand = new RelayCommand(p =>
@@ -920,6 +935,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _engine.MessageDelivered += (peerId, msgId) => _dispatcher.BeginInvoke(() => OnEngineMessageDelivered(peerId, msgId));
         _engine.MessageRecalled += (peerId, msgId) => _dispatcher.BeginInvoke(() => OnEngineMessageRecalled(peerId, msgId));
         _engine.MessageDeletedLocally += (peerId, msgId) => _dispatcher.BeginInvoke(() => OnEngineMessageDeletedLocally(peerId, msgId));
+        _engine.MessageReactionUpdated += (peerId, msgId) => _dispatcher.BeginInvoke(() => OnEngineMessageReactionUpdated(peerId, msgId));
         _engine.TransferAdded += item =>
         {
             var snap = CloneTransferSnapshot(item);
@@ -1556,6 +1572,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             var peerVm = Peers.FirstOrDefault(p => p.DeviceId == peerId);
             peerVm?.UpdateLastMessage(_engine.GetChatHistory(peerId).LastOrDefault());
         }
+    }
+
+    private void OnEngineMessageReactionUpdated(string peerId, string msgId)
+    {
+        // Quiet update: no toast, no sound, no unread bump
+        if (_rooms.TryGetValue(peerId, out var room))
+            room.ApplyMessageReactionUpdated(msgId);
     }
 
     private static FileTransferItem CloneTransferSnapshot(FileTransferItem item) => new()

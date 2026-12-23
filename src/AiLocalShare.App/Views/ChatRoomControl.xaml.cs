@@ -16,6 +16,7 @@ namespace AiLocalShare.App.Views;
 public partial class ChatRoomControl : WpfUserControl
 {
     private ChatRoomViewModel? _boundRoom;
+    private ChatMessageViewModel? _reactionTargetMessage;
     private bool _showPopOutButton = true;
     private bool _draggingMiniPip;
     private System.Windows.Point _miniPipDragStart;
@@ -42,6 +43,52 @@ public partial class ChatRoomControl : WpfUserControl
             if (args.SubmitImmediately)
                 await _boundRoom.SendCurrentTextAsync();
         };
+        ReactionEmojiPicker.EmojiPicked += async args =>
+        {
+            ReactionEmojiPopup.IsOpen = false;
+            var target = _reactionTargetMessage;
+            _reactionTargetMessage = null;
+            if (_boundRoom is null || target is null) return;
+            await _boundRoom.ToggleReactionAsync(target, args.Emoji);
+        };
+    }
+
+    private async void OnQuickReactionClicked(object sender, RoutedEventArgs e)
+    {
+        if (_boundRoom is null || sender is not FrameworkElement fe || fe.DataContext is not ChatMessageViewModel msg)
+            return;
+        if (fe.Tag is not string emoji || string.IsNullOrWhiteSpace(emoji))
+            return;
+        await _boundRoom.ToggleReactionAsync(msg, emoji);
+    }
+
+    private void OnAddReactionClicked(object sender, RoutedEventArgs e)
+    {
+        if (_boundRoom is null || sender is not FrameworkElement anchor || anchor.DataContext is not ChatMessageViewModel msg)
+            return;
+        OpenReactionPopup(anchor, msg);
+    }
+
+    private void OnBubbleContextAddReactionClicked(object sender, RoutedEventArgs e)
+    {
+        if (_boundRoom is null || sender is not System.Windows.Controls.MenuItem mi || mi.DataContext is not ChatMessageViewModel msg)
+            return;
+        var anchor = (mi.Parent as System.Windows.Controls.ContextMenu)?.PlacementTarget as FrameworkElement ?? this;
+        OpenReactionPopup(anchor, msg);
+    }
+
+    private void OpenReactionPopup(FrameworkElement anchor, ChatMessageViewModel msg)
+    {
+        if (_boundRoom is null || msg.IsRecalled) return;
+        _reactionTargetMessage = msg;
+        ReactionEmojiPopup.PlacementTarget = anchor;
+        ReactionEmojiPopup.IsOpen = true;
+        ReactionEmojiPicker.RefreshView();
+    }
+
+    private void OnReactionEmojiPopupClosed(object? sender, EventArgs e)
+    {
+        _reactionTargetMessage = null;
     }
 
     private void OnChatEmojiClicked(object sender, RoutedEventArgs e)
@@ -69,7 +116,8 @@ public partial class ChatRoomControl : WpfUserControl
             if (_boundRoom.Messages is INotifyCollectionChanged newNcc)
                 newNcc.CollectionChanged += OnMessagesChanged;
             EmbeddedWhiteboard.BindWithEngine(_boundRoom.GetOrCreateWhiteboard(), _boundRoom.Host.Engine);
-            ChatEmojiPicker.BindEngine(_boundRoom.Host.Engine, allowQuickSend: true);
+            ChatEmojiPicker.BindEngine(_boundRoom.Host.Engine, allowQuickSend: true, isReactionMode: false);
+            ReactionEmojiPicker.BindEngine(_boundRoom.Host.Engine, allowQuickSend: false, isReactionMode: true);
             ScrollToBottom();
         }
     }
@@ -220,6 +268,14 @@ public partial class ChatRoomControl : WpfUserControl
         var loc = LocalizationService.Instance;
         var host = _boundRoom.Host;
         var menu = new System.Windows.Controls.ContextMenu { PlacementTarget = anchor };
+
+        if (!msg.IsRecalled)
+        {
+            var reactItem = new System.Windows.Controls.MenuItem { Header = $"😊  {loc["Reaction.ChooseEmoji"]}" };
+            reactItem.Click += (_, _) => OpenReactionPopup(anchor, msg);
+            menu.Items.Add(reactItem);
+            menu.Items.Add(new System.Windows.Controls.Separator());
+        }
 
         if (msg.IsText)
         {

@@ -196,17 +196,32 @@ public sealed class PeerViewModel : ObservableObject
     }
 }
 
+public sealed class ReactionPillViewModel
+{
+    public required string Emoji { get; init; }
+    public required int Count { get; init; }
+    public bool ShowCount => Count > 1;
+    public required bool IsMine { get; init; }
+    public required string ToolTipText { get; init; }
+    public required ChatMessageViewModel ParentMessage { get; init; }
+    public BitmapSource ColorIcon => Views.ColorEmojiRenderer.Render(Emoji, 32);
+}
+
 public sealed class ChatMessageViewModel : ObservableObject
 {
     public ChatMessage Model { get; }
+    private readonly string _selfDeviceId;
+    private readonly Func<string, string>? _peerNameResolver;
     private BitmapImage? _thumbnail;
 
     public bool ShowDateHeader { get; set; }
     public string DateHeaderText { get; set; } = string.Empty;
 
-    public ChatMessageViewModel(ChatMessage model)
+    public ChatMessageViewModel(ChatMessage model, string selfDeviceId = "", Func<string, string>? peerNameResolver = null)
     {
         Model = model;
+        _selfDeviceId = selfDeviceId;
+        _peerNameResolver = peerNameResolver;
         TryLoadThumbnail();
     }
 
@@ -225,6 +240,58 @@ public sealed class ChatMessageViewModel : ObservableObject
     public bool CanEditResend => (IsText && !IsRecalled) || (IsRecalled && !string.IsNullOrEmpty(RecalledDraftText));
     public string? RecalledDraftText { get; set; }
     public bool CanReEditRecalled => IsRecalled && !string.IsNullOrEmpty(RecalledDraftText);
+    public string? MyReactionEmoji
+    {
+        get
+        {
+            if (Model.IsRecalled || string.IsNullOrEmpty(_selfDeviceId)) return null;
+            lock (Model.Reactions)
+                return Model.Reactions.FirstOrDefault(r => string.Equals(r.ReactorDeviceId, _selfDeviceId, StringComparison.OrdinalIgnoreCase))?.Emoji;
+        }
+    }
+    public bool IsQuickLikeSelected => string.Equals(MyReactionEmoji, "👍", StringComparison.Ordinal);
+    public bool IsQuickHeartSelected => string.Equals(MyReactionEmoji, "❤️", StringComparison.Ordinal);
+    public bool IsQuickLaughSelected => string.Equals(MyReactionEmoji, "😆", StringComparison.Ordinal);
+    public bool IsQuickWowSelected => string.Equals(MyReactionEmoji, "😮", StringComparison.Ordinal);
+    public bool HasReactions => !Model.IsRecalled && Model.Reactions.Count > 0;
+    public IReadOnlyList<ReactionPillViewModel> ReactionPills
+    {
+        get
+        {
+            if (Model.IsRecalled) return [];
+            List<MessageReaction> snapshot;
+            lock (Model.Reactions)
+            {
+                if (Model.Reactions.Count == 0) return [];
+                snapshot = Model.Reactions.ToList();
+            }
+
+            string youLabel = LocalizationService.Instance["Reaction.You"];
+            return snapshot
+                .GroupBy(r => r.Emoji, StringComparer.Ordinal)
+                .OrderBy(g => g.Min(x => x.UpdatedUtc))
+                .Select(g =>
+                {
+                    bool isMine = !string.IsNullOrEmpty(_selfDeviceId) &&
+                                  g.Any(x => string.Equals(x.ReactorDeviceId, _selfDeviceId, StringComparison.OrdinalIgnoreCase));
+                    var names = g
+                        .OrderByDescending(x => string.Equals(x.ReactorDeviceId, _selfDeviceId, StringComparison.OrdinalIgnoreCase))
+                        .Select(x => string.Equals(x.ReactorDeviceId, _selfDeviceId, StringComparison.OrdinalIgnoreCase)
+                            ? youLabel
+                            : (_peerNameResolver?.Invoke(x.ReactorDeviceId) ?? x.ReactorDeviceId))
+                        .ToList();
+                    return new ReactionPillViewModel
+                    {
+                        Emoji = g.Key,
+                        Count = g.Count(),
+                        IsMine = isMine,
+                        ToolTipText = string.Join("、", names),
+                        ParentMessage = this
+                    };
+                })
+                .ToList();
+        }
+    }
     public string RecalledLabel => Model.IsOutgoing
         ? LocalizationService.Instance["Chat.RecalledSelf"]
         : LocalizationService.Instance["Chat.RecalledPeer"];
@@ -314,6 +381,17 @@ public sealed class ChatMessageViewModel : ObservableObject
     }
 
     public void RefreshLocalization() => OnPropertyChanged(string.Empty);
+
+    public void RefreshReactions()
+    {
+        OnPropertyChanged(nameof(MyReactionEmoji));
+        OnPropertyChanged(nameof(IsQuickLikeSelected));
+        OnPropertyChanged(nameof(IsQuickHeartSelected));
+        OnPropertyChanged(nameof(IsQuickLaughSelected));
+        OnPropertyChanged(nameof(IsQuickWowSelected));
+        OnPropertyChanged(nameof(HasReactions));
+        OnPropertyChanged(nameof(ReactionPills));
+    }
 
     private void TryLoadThumbnail()
     {

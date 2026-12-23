@@ -17,6 +17,8 @@ public enum FrameType : byte
     Typing = 12,
     MessageRecall = 13,
     MessageRecallAck = 14,
+    MessageReaction = 15,
+    MessageReactionAck = 16,
     FileOffer = 20,
     FileAccept = 21,
     FileReject = 22,
@@ -182,6 +184,21 @@ public sealed class MessageRecallPayload
 public sealed class MessageRecallAckPayload
 {
     public string MessageId { get; set; } = string.Empty;
+}
+
+public sealed class MessageReactionPayload
+{
+    public string MessageId { get; set; } = string.Empty;
+    public string ReactorDeviceId { get; set; } = string.Empty;
+    public string? Emoji { get; set; } // null or empty = remove reaction
+    public long UpdatedUnixMs { get; set; }
+}
+
+public sealed class MessageReactionAckPayload
+{
+    public string MessageId { get; set; } = string.Empty;
+    public string ReactorDeviceId { get; set; } = string.Empty;
+    public long UpdatedUnixMs { get; set; }
 }
 
 public sealed class TypingPayload

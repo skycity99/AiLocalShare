@@ -89,6 +89,26 @@ public sealed class SqliteDatabaseStore : IDisposable
                     recalled_utc INTEGER NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS message_reactions (
+                    message_id TEXT NOT NULL,
+                    reactor_device_id TEXT NOT NULL,
+                    emoji TEXT NOT NULL,
+                    updated_utc INTEGER NOT NULL,
+                    PRIMARY KEY (message_id, reactor_device_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_message_reactions_msg
+                    ON message_reactions(message_id);
+
+                CREATE TABLE IF NOT EXISTS pending_reactions (
+                    message_id TEXT NOT NULL,
+                    peer_device_id TEXT NOT NULL,
+                    reactor_device_id TEXT NOT NULL,
+                    emoji TEXT,
+                    updated_utc INTEGER NOT NULL,
+                    PRIMARY KEY (message_id, reactor_device_id)
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_messages_peer_time
                     ON messages(peer_device_id, timestamp_utc);
 
@@ -298,7 +318,9 @@ public sealed class SqliteDatabaseStore : IDisposable
             {
                 "DELETE FROM messages WHERE id = $id;",
                 "DELETE FROM messages_fts WHERE id = $id;",
-                "DELETE FROM pending_recalls WHERE message_id = $id;"
+                "DELETE FROM pending_recalls WHERE message_id = $id;",
+                "DELETE FROM message_reactions WHERE message_id = $id;",
+                "DELETE FROM pending_reactions WHERE message_id = $id;"
             })
             {
                 using var cmd = conn.CreateCommand();
@@ -366,6 +388,138 @@ public sealed class SqliteDatabaseStore : IDisposable
         }
     }
 
+    public void UpsertReaction(string messageId, string reactorDeviceId, string? emoji, DateTime updatedUtc)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            if (string.IsNullOrWhiteSpace(emoji))
+            {
+                cmd.CommandText = "DELETE FROM message_reactions WHERE message_id = $mid AND reactor_device_id = $rid;";
+                cmd.Parameters.AddWithValue("$mid", messageId);
+                cmd.Parameters.AddWithValue("$rid", reactorDeviceId);
+            }
+            else
+            {
+                cmd.CommandText = """
+                    INSERT INTO message_reactions (message_id, reactor_device_id, emoji, updated_utc)
+                    VALUES ($mid, $rid, $emoji, $ts)
+                    ON CONFLICT(message_id, reactor_device_id) DO UPDATE SET
+                        emoji = excluded.emoji,
+                        updated_utc = excluded.updated_utc
+                    WHERE excluded.updated_utc >= message_reactions.updated_utc;
+                    """;
+                cmd.Parameters.AddWithValue("$mid", messageId);
+                cmd.Parameters.AddWithValue("$rid", reactorDeviceId);
+                cmd.Parameters.AddWithValue("$emoji", emoji);
+                cmd.Parameters.AddWithValue("$ts", new DateTimeOffset(updatedUtc).ToUnixTimeMilliseconds());
+            }
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public void DeleteReactionsForMessage(string messageId)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var tx = conn.BeginTransaction();
+            foreach (string sql in new[]
+            {
+                "DELETE FROM message_reactions WHERE message_id = $mid;",
+                "DELETE FROM pending_reactions WHERE message_id = $mid;"
+            })
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = sql;
+                cmd.Parameters.AddWithValue("$mid", messageId);
+                cmd.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
+    }
+
+    public void EnqueuePendingReaction(string messageId, string peerDeviceId, string reactorDeviceId, string? emoji, DateTime updatedUtc)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO pending_reactions (message_id, peer_device_id, reactor_device_id, emoji, updated_utc)
+                VALUES ($mid, $peer, $rid, $emoji, $ts)
+                ON CONFLICT(message_id, reactor_device_id) DO UPDATE SET
+                    peer_device_id = excluded.peer_device_id,
+                    emoji = excluded.emoji,
+                    updated_utc = excluded.updated_utc
+                WHERE excluded.updated_utc >= pending_reactions.updated_utc;
+                """;
+            cmd.Parameters.AddWithValue("$mid", messageId);
+            cmd.Parameters.AddWithValue("$peer", peerDeviceId);
+            cmd.Parameters.AddWithValue("$rid", reactorDeviceId);
+            cmd.Parameters.AddWithValue("$emoji", string.IsNullOrWhiteSpace(emoji) ? DBNull.Value : emoji);
+            cmd.Parameters.AddWithValue("$ts", new DateTimeOffset(updatedUtc).ToUnixTimeMilliseconds());
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public List<(string MessageId, string ReactorDeviceId, string? Emoji, DateTime UpdatedUtc)> GetPendingReactions(string peerDeviceId)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT message_id, reactor_device_id, emoji, updated_utc FROM pending_reactions WHERE peer_device_id = $peer ORDER BY updated_utc ASC;";
+            cmd.Parameters.AddWithValue("$peer", peerDeviceId);
+            var list = new List<(string, string, string?, DateTime)>();
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                list.Add((
+                    r.GetString(0),
+                    r.GetString(1),
+                    r.IsDBNull(2) ? null : r.GetString(2),
+                    DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(3)).UtcDateTime));
+            }
+            return list;
+        }
+    }
+
+    public void RemovePendingReaction(string messageId, string reactorDeviceId, long ackedUnixMs)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM pending_reactions WHERE message_id = $mid AND reactor_device_id = $rid AND updated_utc <= $ts;";
+            cmd.Parameters.AddWithValue("$mid", messageId);
+            cmd.Parameters.AddWithValue("$rid", reactorDeviceId);
+            cmd.Parameters.AddWithValue("$ts", ackedUnixMs);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public void MigratePendingPeerId(string oldPeerId, string newPeerId)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var tx = conn.BeginTransaction();
+            foreach (string table in new[] { "pending_recalls", "pending_reactions" })
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = $"UPDATE {table} SET peer_device_id = $newId WHERE peer_device_id = $oldId;";
+                cmd.Parameters.AddWithValue("$newId", newPeerId);
+                cmd.Parameters.AddWithValue("$oldId", oldPeerId);
+                cmd.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
+    }
+
     public void UpdateMessageDelivery(string messageId, MessageDeliveryState state)
     {
         lock (_dbLock)
@@ -400,7 +554,9 @@ public sealed class SqliteDatabaseStore : IDisposable
                 """;
             cmd.Parameters.AddWithValue("$peer", peerDeviceId);
             cmd.Parameters.AddWithValue("$limit", limit);
-            return ReadMessages(cmd);
+            var messages = ReadMessages(cmd);
+            AttachReactions(conn, messages);
+            return messages;
         }
     }
 
@@ -430,7 +586,9 @@ public sealed class SqliteDatabaseStore : IDisposable
             cmd.Parameters.AddWithValue("$peer", peerDeviceId);
             cmd.Parameters.AddWithValue("$pat", $"%{trimmed}%");
             cmd.Parameters.AddWithValue("$limit", limit);
-            return ReadMessages(cmd);
+            var messages = ReadMessages(cmd);
+            AttachReactions(conn, messages);
+            return messages;
         }
     }
 
@@ -477,16 +635,30 @@ public sealed class SqliteDatabaseStore : IDisposable
             using (var c1 = conn.CreateCommand())
             {
                 c1.Transaction = tx;
-                c1.CommandText = "DELETE FROM messages WHERE peer_device_id = $peer;";
+                c1.CommandText = "DELETE FROM message_reactions WHERE message_id IN (SELECT id FROM messages WHERE peer_device_id = $peer);";
                 c1.Parameters.AddWithValue("$peer", peerDeviceId);
                 c1.ExecuteNonQuery();
             }
             using (var c2 = conn.CreateCommand())
             {
                 c2.Transaction = tx;
-                c2.CommandText = "DELETE FROM messages_fts WHERE peer_device_id = $peer;";
+                c2.CommandText = "DELETE FROM pending_reactions WHERE peer_device_id = $peer;";
                 c2.Parameters.AddWithValue("$peer", peerDeviceId);
                 c2.ExecuteNonQuery();
+            }
+            using (var c3 = conn.CreateCommand())
+            {
+                c3.Transaction = tx;
+                c3.CommandText = "DELETE FROM messages WHERE peer_device_id = $peer;";
+                c3.Parameters.AddWithValue("$peer", peerDeviceId);
+                c3.ExecuteNonQuery();
+            }
+            using (var c4 = conn.CreateCommand())
+            {
+                c4.Transaction = tx;
+                c4.CommandText = "DELETE FROM messages_fts WHERE peer_device_id = $peer;";
+                c4.Parameters.AddWithValue("$peer", peerDeviceId);
+                c4.ExecuteNonQuery();
             }
             tx.Commit();
         }
@@ -617,6 +789,38 @@ public sealed class SqliteDatabaseStore : IDisposable
             }
             tx.Commit();
             File.WriteAllText(marker, DateTime.UtcNow.ToString("O"));
+        }
+    }
+
+    private static void AttachReactions(SqliteConnection conn, List<ChatMessage> messages)
+    {
+        if (messages.Count == 0) return;
+        var map = messages.ToDictionary(m => m.Id, m => m, StringComparer.Ordinal);
+        using var cmd = conn.CreateCommand();
+        var placeholders = new List<string>(messages.Count);
+        for (int i = 0; i < messages.Count; i++)
+        {
+            string p = $"$m{i}";
+            placeholders.Add(p);
+            cmd.Parameters.AddWithValue(p, messages[i].Id);
+        }
+        cmd.CommandText = $"""
+            SELECT message_id, reactor_device_id, emoji, updated_utc
+            FROM message_reactions
+            WHERE message_id IN ({string.Join(",", placeholders)})
+            ORDER BY updated_utc ASC;
+            """;
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            string mid = r.GetString(0);
+            if (!map.TryGetValue(mid, out var msg)) continue;
+            msg.Reactions.Add(new MessageReaction
+            {
+                ReactorDeviceId = r.GetString(1),
+                Emoji = r.GetString(2),
+                UpdatedUtc = DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(3)).UtcDateTime
+            });
         }
     }
 

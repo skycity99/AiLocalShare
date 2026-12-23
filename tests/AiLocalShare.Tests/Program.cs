@@ -48,6 +48,7 @@ internal static class Program
         await RunTestAsync("23. [Media-Settings] Video/Audio Codec, Hardware Accel & Media Transport Settings Persistence", TestMediaSettingsPersistence);
         await RunTestAsync("24. [DebugLog] File Debug Logger Default-On, Flush & Toggle Persistence", TestDebugLoggerPersistence);
         await RunTestAsync("25. [Recall+Resend+Delete] Both-Side Recall (Online+Offline), File Removal, Resend & Local Delete", TestRecallResendAndLocalDeleteAsync);
+        await RunTestAsync("26. [Reactions] Add/Modify/Delete Sync, Offline Queue, LWW, SQLite Reload & Recall Cleanup", TestMessageReactionsSyncAndPersistenceAsync);
 
         Console.WriteLine();
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
@@ -1635,6 +1636,122 @@ internal static class Program
             Assert(resent is not null && resent.Id == failedMsg.Id, "ResendFailedTextMessageAsync sent using original message Id");
             var rxResent = await b2GotResent.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert(rxResent.Text == "retry-after-reconnect", "B received resent failed text cleanly");
+        }
+        finally
+        {
+            SqliteDatabaseStoreCleanup(root);
+        }
+    }
+
+    private static async Task TestMessageReactionsSyncAndPersistenceAsync()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "ails_test_rx_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var cfgA = new SettingsService(Path.Combine(root, "A"));
+            var sA = cfgA.Load();
+            sA.DeviceId = "rx-aaaa";
+            sA.DisplayName = "NodeA";
+            sA.DiscoveryPort = 47310;
+            sA.TcpListenPort = 47311;
+            sA.UdpTransportPort = 47312;
+            sA.DefaultEmojiSkinTone = "🏼";
+            cfgA.Save(sA);
+            Assert(cfgA.Load().DefaultEmojiSkinTone == "🏼", "DefaultEmojiSkinTone persisted");
+
+            var cfgB = new SettingsService(Path.Combine(root, "B"));
+            var sB = cfgB.Load();
+            sB.DeviceId = "rx-bbbb";
+            sB.DisplayName = "NodeB";
+            sB.DiscoveryPort = 47320;
+            sB.TcpListenPort = 47321;
+            sB.UdpTransportPort = 47322;
+            cfgB.Save(sB);
+
+            using var nodeA = new LanMessengerEngine(cfgA);
+            var nodeB = new LanMessengerEngine(cfgB);
+            nodeA.Start();
+            nodeB.Start();
+
+            var peerB = await nodeA.ConnectPeerAsync(nodeA.AddManualPeer("127.0.0.1", nodeB.BoundTcpPort, nodeB.BoundUdpTransportPort).DeviceId);
+
+            var rxMsgTcs = new TaskCompletionSource<ChatMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            nodeB.MessageReceived += m => { if (m.Text == "react-target") rxMsgTcs.TrySetResult(m); };
+            var msgA = await nodeA.SendTextAsync(peerB.DeviceId, "react-target");
+            await rxMsgTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // 1. Add reaction 👍 from A -> synced to B
+            var bRx1 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            nodeB.MessageReactionUpdated += (_, mid) => { if (mid == msgA.Id) bRx1.TrySetResult(true); };
+            Assert(await nodeA.SetMessageReactionAsync(peerB.DeviceId, msgA.Id, "👍"), "A added 👍");
+            await bRx1.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(nodeB.GetChatHistory(sA.DeviceId).First(x => x.Id == msgA.Id).Reactions.Any(r => r.ReactorDeviceId == sA.DeviceId && r.Emoji == "👍"),
+                "B received A's 👍");
+
+            // 2. B also reacts 👍 -> 2 distinct entries
+            var aRxFromB = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            nodeA.MessageReactionUpdated += (_, mid) => { if (mid == msgA.Id) aRxFromB.TrySetResult(true); };
+            Assert(await nodeB.SetMessageReactionAsync(sA.DeviceId, msgA.Id, "👍"), "B added 👍");
+            await aRxFromB.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(nodeA.GetChatHistory(peerB.DeviceId).First(x => x.Id == msgA.Id).Reactions.Count == 2,
+                "Both A and B reactions coexist");
+
+            // 3. A modifies 👍 -> ❤️ (1 reaction per user per message!)
+            var bRxMod = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            nodeB.MessageReactionUpdated += (_, mid) => { if (mid == msgA.Id) bRxMod.TrySetResult(true); };
+            await Task.Delay(15);
+            Assert(await nodeA.SetMessageReactionAsync(peerB.DeviceId, msgA.Id, "❤️"), "A replaced 👍 with ❤️");
+            await bRxMod.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var bReacts = nodeB.GetChatHistory(sA.DeviceId).First(x => x.Id == msgA.Id).Reactions;
+            Assert(bReacts.Count == 2 &&
+                   bReacts.First(r => r.ReactorDeviceId == sA.DeviceId).Emoji == "❤️" &&
+                   bReacts.First(r => r.ReactorDeviceId == sB.DeviceId).Emoji == "👍",
+                "Replacing keeps 1 reaction per user and preserves peer's reaction");
+
+            // 4. B deletes own reaction
+            var aRxDel = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            nodeA.MessageReactionUpdated += (_, mid) => { if (mid == msgA.Id) aRxDel.TrySetResult(true); };
+            await Task.Delay(15);
+            Assert(await nodeB.SetMessageReactionAsync(sA.DeviceId, msgA.Id, ""), "B removed own reaction");
+            await aRxDel.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var aReacts = nodeA.GetChatHistory(peerB.DeviceId).First(x => x.Id == msgA.Id).Reactions;
+            Assert(aReacts.Count == 1 && aReacts[0].ReactorDeviceId == sA.DeviceId && aReacts[0].Emoji == "❤️",
+                "Only A's ❤️ remains after B removes own reaction");
+
+            // 5. SQLite LWW check + persistence reload
+            using (var dbCheck = new SqliteDatabaseStore(Path.Combine(root, "A")))
+            {
+                var olderTs = DateTime.UtcNow.AddMinutes(-5);
+                dbCheck.UpsertReaction(msgA.Id, sA.DeviceId, "😮", olderTs);
+                var reloaded = dbCheck.LoadMessages(peerB.DeviceId).First(x => x.Id == msgA.Id);
+                Assert(reloaded.Reactions.Count == 1 && reloaded.Reactions[0].Emoji == "❤️",
+                    "Older timestamp reaction ignored by SQLite LWW guard");
+            }
+
+            // 6. Offline reaction change queued & flushed when B reconnects
+            nodeB.Dispose();
+            await Task.Delay(150);
+            Assert(await nodeA.SetMessageReactionAsync(peerB.DeviceId, msgA.Id, "😆"), "A updated reaction offline to 😆");
+
+            using var nodeB2 = new LanMessengerEngine(cfgB);
+            var b2GotRx = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            nodeB2.MessageReactionUpdated += (_, mid) => { if (mid == msgA.Id) b2GotRx.TrySetResult(true); };
+            nodeB2.Start();
+
+            await nodeA.ConnectPeerAsync(peerB.DeviceId);
+            await b2GotRx.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(nodeB2.GetChatHistory(sA.DeviceId).First(x => x.Id == msgA.Id).Reactions.Any(r => r.ReactorDeviceId == sA.DeviceId && r.Emoji == "😆"),
+                "Offline reaction change synced automatically after B reconnect");
+
+            // 7. Recalling message clears reactions on both sides and rejects new reactions
+            var b2Recalled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            nodeB2.MessageRecalled += (_, mid) => { if (mid == msgA.Id) b2Recalled.TrySetResult(true); };
+            Assert(await nodeA.RecallMessageAsync(peerB.DeviceId, msgA.Id), "Recall succeeded");
+            await b2Recalled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(nodeA.GetChatHistory(peerB.DeviceId).First(x => x.Id == msgA.Id).Reactions.Count == 0, "A reactions cleared on recall");
+            Assert(nodeB2.GetChatHistory(sA.DeviceId).First(x => x.Id == msgA.Id).Reactions.Count == 0, "B reactions cleared on recall");
+            Assert(!await nodeA.SetMessageReactionAsync(peerB.DeviceId, msgA.Id, "👍"), "Cannot react to recalled message");
         }
         finally
         {

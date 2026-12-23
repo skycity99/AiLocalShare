@@ -116,6 +116,7 @@ public sealed class AppSettings
 
     // Emoji Picker Preferences
     public bool EmojiStayOpen { get; set; } = false;
+    public string DefaultEmojiSkinTone { get; set; } = string.Empty; // "" or U+1F3FB..U+1F3FF
     public List<string> RecentEmojis { get; set; } =
     [
         "👍", "❤️", "😂", "🎉", "👌", "🙏", "🔥", "👀",

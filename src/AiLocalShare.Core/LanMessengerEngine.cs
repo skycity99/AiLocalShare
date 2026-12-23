@@ -49,6 +49,7 @@ public sealed class LanMessengerEngine : IDisposable
     public event Action<string, string>? MessageDelivered; // peerId, messageId
     public event Action<string, string>? MessageRecalled; // peerId, messageId
     public event Action<string, string>? MessageDeletedLocally; // peerId, messageId
+    public event Action<string, string>? MessageReactionUpdated; // peerId, messageId
     public event Action<string, bool>? PeerTypingChanged;
     public event Action<FileTransferItem>? TransferAdded;
     public event Action<FileTransferItem>? TransferUpdated;
@@ -445,6 +446,7 @@ public sealed class LanMessengerEngine : IDisposable
 
         DateTime recalledUtc = DateTime.UtcNow;
         ClearMessageForRecall(msg, recalledUtc);
+        _db.DeleteReactionsForMessage(msg.Id);
         PersistMessageIfEnabled(msg);
 
         _db.EnqueuePendingRecall(msg.Id, peerDeviceId, transferId, recalledUtc);
@@ -494,6 +496,106 @@ public sealed class LanMessengerEngine : IDisposable
         msg.ProgressPercent = 0;
         msg.BytesPerSecond = 0;
         msg.TransferError = null;
+        msg.Reactions.Clear();
+    }
+
+    public async Task<bool> SetMessageReactionAsync(string peerDeviceId, string messageId, string? emoji, CancellationToken ct = default)
+    {
+        var history = GetChatHistory(peerDeviceId);
+        ChatMessage? msg;
+        lock (history)
+            msg = history.FirstOrDefault(m => m.Id == messageId);
+
+        if (msg is null || msg.IsRecalled)
+            return false;
+
+        string normalized = string.IsNullOrWhiteSpace(emoji) ? string.Empty : emoji.Trim();
+        string myId = Settings.DeviceId;
+        DateTime updatedUtc = DateTime.UtcNow;
+        long updatedMs = new DateTimeOffset(updatedUtc).ToUnixTimeMilliseconds();
+
+        if (!ApplyReactionInternal(msg, myId, normalized, updatedUtc))
+            return false;
+
+        if (Settings.SaveChatHistory)
+            _db.UpsertReaction(msg.Id, myId, string.IsNullOrEmpty(normalized) ? null : normalized, updatedUtc);
+
+        _db.EnqueuePendingReaction(msg.Id, peerDeviceId, myId, string.IsNullOrEmpty(normalized) ? null : normalized, updatedUtc);
+        MessageReactionUpdated?.Invoke(peerDeviceId, msg.Id);
+
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is { IsAlive: true })
+        {
+            try
+            {
+                await session.SendControlAsync(FrameType.MessageReaction, new MessageReactionPayload
+                {
+                    MessageId = msg.Id,
+                    ReactorDeviceId = myId,
+                    Emoji = string.IsNullOrEmpty(normalized) ? null : normalized,
+                    UpdatedUnixMs = updatedMs
+                }, ct).ConfigureAwait(false);
+            }
+            catch { }
+        }
+
+        return true;
+    }
+
+    private static bool ApplyReactionInternal(ChatMessage msg, string reactorDeviceId, string? emoji, DateTime updatedUtc)
+    {
+        lock (msg.Reactions)
+        {
+            var existing = msg.Reactions.FirstOrDefault(r =>
+                string.Equals(r.ReactorDeviceId, reactorDeviceId, StringComparison.OrdinalIgnoreCase));
+
+            if (existing is not null && updatedUtc < existing.UpdatedUtc)
+                return false; // Ignore older out-of-order update (LWW)
+
+            if (string.IsNullOrWhiteSpace(emoji))
+            {
+                if (existing is null) return false;
+                msg.Reactions.Remove(existing);
+                return true;
+            }
+
+            if (existing is not null)
+            {
+                existing.Emoji = emoji;
+                existing.UpdatedUtc = updatedUtc;
+            }
+            else
+            {
+                msg.Reactions.Add(new MessageReaction
+                {
+                    ReactorDeviceId = reactorDeviceId,
+                    Emoji = emoji,
+                    UpdatedUtc = updatedUtc
+                });
+            }
+            return true;
+        }
+    }
+
+    private async Task FlushPendingReactionsAsync(PeerSession session)
+    {
+        if (!session.IsAlive) return;
+        try
+        {
+            var pending = _db.GetPendingReactions(session.RemoteDeviceId);
+            foreach (var (messageId, reactorDeviceId, emoji, updatedUtc) in pending)
+            {
+                if (!session.IsAlive) break;
+                await session.SendControlAsync(FrameType.MessageReaction, new MessageReactionPayload
+                {
+                    MessageId = messageId,
+                    ReactorDeviceId = reactorDeviceId,
+                    Emoji = string.IsNullOrWhiteSpace(emoji) ? null : emoji,
+                    UpdatedUnixMs = new DateTimeOffset(updatedUtc).ToUnixTimeMilliseconds()
+                }).ConfigureAwait(false);
+            }
+        }
+        catch { }
     }
 
     private async Task FlushPendingRecallsAsync(PeerSession session)
@@ -757,6 +859,7 @@ public sealed class LanMessengerEngine : IDisposable
         _db.UpsertPeer(peer);
         PeerUpdated?.Invoke(peer);
         _ = Task.Run(() => FlushPendingRecallsAsync(session));
+        _ = Task.Run(() => FlushPendingReactionsAsync(session));
     }
 
     private void MergeMatchingManualPeer(PeerInfo realPeer)
@@ -770,6 +873,7 @@ public sealed class LanMessengerEngine : IDisposable
             if (_peers.TryRemove(candidate.DeviceId, out _))
             {
                 _whiteboards.MergePeerId(candidate.DeviceId, realPeer.DeviceId);
+                _db.MigratePendingPeerId(candidate.DeviceId, realPeer.DeviceId);
                 if (_chatCache.TryRemove(candidate.DeviceId, out var oldMsgs) && oldMsgs.Count > 0)
                 {
                     var targetList = GetChatHistory(realPeer.DeviceId);
@@ -906,6 +1010,7 @@ public sealed class LanMessengerEngine : IDisposable
                             ? DateTimeOffset.FromUnixTimeMilliseconds(recall.RecalledUnixMs).UtcDateTime
                             : DateTime.UtcNow;
                         ClearMessageForRecall(found, recalledUtc);
+                        _db.DeleteReactionsForMessage(found.Id);
                         PersistMessageIfEnabled(found);
                         MessageRecalled?.Invoke(session.RemoteDeviceId, found.Id);
                     }
@@ -921,6 +1026,55 @@ public sealed class LanMessengerEngine : IDisposable
                     var ack = FrameCodec.DeserializeJson<MessageRecallAckPayload>(payload);
                     if (ack is not null && !string.IsNullOrWhiteSpace(ack.MessageId))
                         _db.RemovePendingRecall(ack.MessageId);
+                    break;
+                }
+                case FrameType.MessageReaction:
+                {
+                    var rx = FrameCodec.DeserializeJson<MessageReactionPayload>(payload);
+                    if (rx is null || string.IsNullOrWhiteSpace(rx.MessageId)) return;
+
+                    string reactorId = string.IsNullOrWhiteSpace(rx.ReactorDeviceId)
+                        ? session.RemoteDeviceId
+                        : rx.ReactorDeviceId;
+                    long updatedMs = rx.UpdatedUnixMs > 0
+                        ? rx.UpdatedUnixMs
+                        : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    DateTime updatedUtc = DateTimeOffset.FromUnixTimeMilliseconds(updatedMs).UtcDateTime;
+                    string? emoji = string.IsNullOrWhiteSpace(rx.Emoji) ? null : rx.Emoji.Trim();
+
+                    var list = GetChatHistory(session.RemoteDeviceId);
+                    ChatMessage? found;
+                    lock (list)
+                        found = list.FirstOrDefault(m => m.Id == rx.MessageId);
+
+                    if (found is not null && !found.IsRecalled)
+                    {
+                        if (ApplyReactionInternal(found, reactorId, emoji, updatedUtc))
+                        {
+                            if (Settings.SaveChatHistory)
+                                _db.UpsertReaction(found.Id, reactorId, emoji, updatedUtc);
+                            MessageReactionUpdated?.Invoke(session.RemoteDeviceId, found.Id);
+                        }
+                    }
+
+                    await session.SendControlAsync(FrameType.MessageReactionAck, new MessageReactionAckPayload
+                    {
+                        MessageId = rx.MessageId,
+                        ReactorDeviceId = reactorId,
+                        UpdatedUnixMs = updatedMs
+                    }).ConfigureAwait(false);
+                    break;
+                }
+                case FrameType.MessageReactionAck:
+                {
+                    var ack = FrameCodec.DeserializeJson<MessageReactionAckPayload>(payload);
+                    if (ack is not null && !string.IsNullOrWhiteSpace(ack.MessageId))
+                    {
+                        string reactorId = string.IsNullOrWhiteSpace(ack.ReactorDeviceId)
+                            ? Settings.DeviceId
+                            : ack.ReactorDeviceId;
+                        _db.RemovePendingReaction(ack.MessageId, reactorId, ack.UpdatedUnixMs);
+                    }
                     break;
                 }
                 case FrameType.Typing:
