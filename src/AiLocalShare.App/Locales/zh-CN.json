@@ -116,7 +116,14 @@
   "Settings.TransportForceUdp": "强制 Reliable UDP（文字与文件均走 UDP）",
   "Settings.TransportBroadcastUdp": "广播/组播兼容模式（跨 OA 隔离环境，强制加密）",
   "Settings.TransportTcpOnly": "仅使用 TCP（不降级 UDP）",
-  "Settings.BroadcastRateLimit": "广播/组播限速 (KB/s，默认 96)",
+  "Settings.BroadcastRateLimit": "广播/组播限速 (KB/s，即时生效)",
+  "Settings.BroadcastMinCwnd": "最小窗口 cwnd",
+  "Settings.BroadcastInitialCwnd": "初始窗口 cwnd",
+  "Settings.BroadcastMaxCwnd": "最大窗口 cwnd",
+  "Settings.BroadcastMinRto": "最小 RTO (ms)",
+  "Settings.BroadcastMaxRto": "最大 RTO (ms)",
+  "Settings.BroadcastRtoMargin": "RTO 裕量 (ms)",
+  "Settings.ResetBroadcastTuning": "重置默认值",
   "Settings.DiscoveryPort": "UDP 发现端口",
   "Settings.TcpPort": "TCP 监听端口",
   "Settings.UdpPort": "UDP 备用传输端口",
@@ -361,5 +368,6 @@
   "Security.VerifyBanner": "首次连接请核对双方 6 位安全码：{0}（指纹 {1}）",
   "Security.ChangedBanner": "警告！对方身份密钥已变更（可能重装或遭伪冒）。新安全码：{0}（指纹 {1}）",
   "Security.TrustSavedStatus": "已确认并钉选对方身份指纹",
-  "Security.TrustResetStatus": "已清除对方身份信任记录"
+  "Security.TrustResetStatus": "已清除对方身份信任记录",
+  "Peers.RemoveOffline": "移除此离线设备"
 }

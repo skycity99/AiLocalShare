@@ -331,6 +331,7 @@ public sealed class ReliableUdpStream : Stream
     private int _currentReadOffset;
 
     // Smart RFC 6298 RTT/RTO + AIMD Congestion Window
+    private readonly UdpStreamPerfCounters _perf = new();
     private double _srttMs = 40;
     private double _rttVarMs = 20;
     private bool _hasRttSample;
@@ -347,8 +348,17 @@ public sealed class ReliableUdpStream : Stream
     public int RttMs => (int)Math.Round(_srttMs);
     public int CurrentRtoMs => Math.Clamp((int)Math.Round(_srttMs + 4.0 * _rttVarMs), 40, 1500);
     public int Cwnd => Volatile.Read(ref _cwnd);
-    public long PacketsSent { get; private set; }
-    public long PacketsRetransmitted { get; private set; }
+    public long PacketsSent => _perf.TotalTxPackets;
+    public long PacketsRetransmitted => _perf.TotalRetransmits;
+
+    public UdpStreamPerfSnapshot GetPerfSnapshotAndResetInterval() =>
+        _perf.TakeIntervalSnapshot(
+            RttMs,
+            (int)Math.Round(_rttVarMs),
+            CurrentRtoMs,
+            Cwnd,
+            MaxCwnd,
+            _txInFlight.Count);
 
     public ReliableUdpStream(ReliableUdpTransport transport, IPEndPoint remoteEndPoint, Action<string, string> log)
     {
@@ -393,6 +403,7 @@ public sealed class ReliableUdpStream : Stream
     {
         if (IsClosed) return;
         _lastInboundUtc = DateTime.UtcNow;
+        _perf.RecordRxPacket(ReliableUdpTransport.HeaderSize + payload.Length);
 
         switch (type)
         {
@@ -495,8 +506,7 @@ public sealed class ReliableUdpStream : Stream
                 missingPkt.GapHits = 0;
                 missingPkt.RetryCount++;
                 missingPkt.LastSentUtc = now;
-                PacketsRetransmitted++;
-                PacketsSent++;
+                _perf.RecordFastRetransmit(missingPkt.Datagram.Length);
                 ShrinkCwndOnLoss(now);
                 _ = _transport.SendRawAsync(_remoteEndPoint, missingPkt.Datagram);
             }
@@ -511,6 +521,7 @@ public sealed class ReliableUdpStream : Stream
 
     private void UpdateRttSample(double sampleMs)
     {
+        _perf.RecordRttSample(sampleMs);
         lock (_ccLock)
         {
             if (!_hasRttSample)
@@ -563,6 +574,7 @@ public sealed class ReliableUdpStream : Stream
         {
             if (seq < _rxNextExpected)
             {
+                _perf.RecordDuplicate();
                 needImmediateAck = true;
             }
             else if (seq < _rxNextExpected + MaxReceiveBuffer)
@@ -582,7 +594,10 @@ public sealed class ReliableUdpStream : Stream
                 }
                 else
                 {
-                    _rxOutOfOrder.TryAdd(seq, payload);
+                    if (_rxOutOfOrder.TryAdd(seq, payload))
+                        _perf.RecordOutOfOrder();
+                    else
+                        _perf.RecordDuplicate();
                     needImmediateAck = true;
                 }
             }
@@ -695,8 +710,7 @@ public sealed class ReliableUdpStream : Stream
 
                     pkt.RetryCount++;
                     pkt.LastSentUtc = now;
-                    PacketsRetransmitted++;
-                    PacketsSent++;
+                    _perf.RecordRtoRetransmit(pkt.Datagram.Length);
                     ShrinkCwndOnLoss(now);
                     await _transport.SendRawAsync(_remoteEndPoint, pkt.Datagram).ConfigureAwait(false);
                 }
@@ -727,7 +741,9 @@ public sealed class ReliableUdpStream : Stream
 
                 while (_txInFlight.Count >= Cwnd && !IsClosed)
                 {
+                    long waitStart = Environment.TickCount64;
                     await _windowWaitSignal.WaitAsync(50, cancellationToken).ConfigureAwait(false);
+                    _perf.RecordWinWaitMs(Environment.TickCount64 - waitStart);
                 }
 
                 if (IsClosed)
@@ -760,7 +776,7 @@ public sealed class ReliableUdpStream : Stream
                     LastSentUtc = now
                 };
 
-                PacketsSent++;
+                _perf.RecordTxPacket(datagram.Length);
                 _lastOutboundUtc = now;
                 await _transport.SendRawAsync(_remoteEndPoint, datagram).ConfigureAwait(false);
                 offset += chunkLen;

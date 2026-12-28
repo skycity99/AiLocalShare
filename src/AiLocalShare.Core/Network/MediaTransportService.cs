@@ -83,6 +83,21 @@ public sealed class MediaTransportService : IDisposable
         public long FramesReceived;
         public long VideoTxFrames;
         public long AudioTxFrames;
+        public long ReassemblyDrops;
+        public long DecryptFailures;
+
+        // Interval snapshot baselines for low-overhead 3s perf sampling
+        public long LastPerfTicks = Environment.TickCount64;
+        public long LastPerfBytesSent;
+        public long LastPerfBytesReceived;
+        public long LastPerfFramesSent;
+        public long LastPerfFramesReceived;
+        public long LastPerfVideoOk;
+        public long LastPerfVideoLost;
+        public long LastPerfAudioOk;
+        public long LastPerfAudioLost;
+        public long LastPerfReassemblyDrops;
+        public long LastPerfDecryptFailures;
 
         public bool LoggedFirstRxVideo;
         public bool LoggedFirstRxAudio;
@@ -384,6 +399,66 @@ public sealed class MediaTransportService : IDisposable
     {
         if (_tagByCallId.TryRemove(callId, out uint tag) && _callsByTag.TryRemove(tag, out var ep))
             ep.Dispose();
+    }
+
+    public List<MediaCallPerfSnapshot> TakePerfSnapshotsAndResetInterval()
+    {
+        var result = new List<MediaCallPerfSnapshot>();
+        long now = Environment.TickCount64;
+
+        foreach (var ep in _callsByTag.Values)
+        {
+            if (ep.Disposed) continue;
+            long prevTicks = Interlocked.Exchange(ref ep.LastPerfTicks, now);
+            double winSec = Math.Max((now - prevTicks) / 1000.0, 0.001);
+
+            long bs = Interlocked.Read(ref ep.BytesSent);
+            long br = Interlocked.Read(ref ep.BytesReceived);
+            long fs = Interlocked.Read(ref ep.FramesSent);
+            long fr = Interlocked.Read(ref ep.FramesReceived);
+            long vOk = Interlocked.Read(ref ep.VideoFramesOk);
+            long vLost = Interlocked.Read(ref ep.VideoFramesLost);
+            long aOk = Interlocked.Read(ref ep.AudioFramesOk);
+            long aLost = Interlocked.Read(ref ep.AudioFramesLost);
+            long rd = Interlocked.Read(ref ep.ReassemblyDrops);
+            long df = Interlocked.Read(ref ep.DecryptFailures);
+
+            long dBs = Math.Max(0, bs - Interlocked.Exchange(ref ep.LastPerfBytesSent, bs));
+            long dBr = Math.Max(0, br - Interlocked.Exchange(ref ep.LastPerfBytesReceived, br));
+            long dFs = Math.Max(0, fs - Interlocked.Exchange(ref ep.LastPerfFramesSent, fs));
+            long dFr = Math.Max(0, fr - Interlocked.Exchange(ref ep.LastPerfFramesReceived, fr));
+            long dVOk = Math.Max(0, vOk - Interlocked.Exchange(ref ep.LastPerfVideoOk, vOk));
+            long dVLost = Math.Max(0, vLost - Interlocked.Exchange(ref ep.LastPerfVideoLost, vLost));
+            long dAOk = Math.Max(0, aOk - Interlocked.Exchange(ref ep.LastPerfAudioOk, aOk));
+            long dALost = Math.Max(0, aLost - Interlocked.Exchange(ref ep.LastPerfAudioLost, aLost));
+            long dRd = Math.Max(0, rd - Interlocked.Exchange(ref ep.LastPerfReassemblyDrops, rd));
+            long dDf = Math.Max(0, df - Interlocked.Exchange(ref ep.LastPerfDecryptFailures, df));
+
+            long dOk = dVOk + dAOk;
+            long dLost = dVLost + dALost;
+            double lossPct = (dOk + dLost) > 0 ? Math.Round(dLost * 100.0 / (dOk + dLost), 2) : 0.0;
+            bool hasTraffic = dBs > 0 || dBr > 0 || dFs > 0 || dFr > 0 || dRd > 0 || dDf > 0;
+
+            result.Add(new MediaCallPerfSnapshot(
+                CallId: ep.CallId,
+                Protocol: ep.Protocol.ToString(),
+                WindowSeconds: winSec,
+                TxKBps: Math.Round(dBs / 1024.0 / winSec, 1),
+                RxKBps: Math.Round(dBr / 1024.0 / winSec, 1),
+                TxPps: Math.Round(dFs / winSec, 1),
+                RxPps: Math.Round(dFr / winSec, 1),
+                DeltaVideoOk: dVOk,
+                DeltaVideoLost: dVLost,
+                DeltaAudioOk: dAOk,
+                DeltaAudioLost: dALost,
+                LossPercent: lossPct,
+                JitterMs: Math.Round(ep.JitterMs, 1),
+                DeltaReassemblyDrops: dRd,
+                DeltaDecryptFailures: dDf,
+                HasTraffic: hasTraffic));
+        }
+
+        return result;
     }
 
     public MediaTransportStats GetStats(string callId)
@@ -754,6 +829,7 @@ public sealed class MediaTransportService : IDisposable
         }
         catch (Exception ex)
         {
+            Interlocked.Increment(ref ep.DecryptFailures);
             _log("MEDIA", $"Decrypt FAILED on {kind} seq={seq}, len={wireData.Length}: {ex.Message}");
             return;
         }
@@ -861,6 +937,7 @@ public sealed class MediaTransportService : IDisposable
                     {
                         if (ep.Reassembly.TryRemove(kv.Key, out var stale))
                         {
+                            Interlocked.Increment(ref ep.ReassemblyDrops);
                             if (stale.StreamKind == MediaStreamKind.Video)
                             {
                                 Interlocked.Increment(ref ep.VideoFramesLost);

@@ -116,7 +116,14 @@
   "Settings.TransportForceUdp": "Reliable UDP 強制（テキスト・ファイルとも UDP）",
   "Settings.TransportBroadcastUdp": "ブロードキャスト/マルチキャスト互換モード（強制暗号化）",
   "Settings.TransportTcpOnly": "TCP のみ（UDP へフォールバックしない）",
-  "Settings.BroadcastRateLimit": "ブロードキャスト/マルチキャスト帯域制限 (KB/s、既定 96)",
+  "Settings.BroadcastRateLimit": "ブロードキャスト帯域制限 (KB/s、即時反映)",
+  "Settings.BroadcastMinCwnd": "最小 cwnd",
+  "Settings.BroadcastInitialCwnd": "初期 cwnd",
+  "Settings.BroadcastMaxCwnd": "最大 cwnd",
+  "Settings.BroadcastMinRto": "最小 RTO (ms)",
+  "Settings.BroadcastMaxRto": "最大 RTO (ms)",
+  "Settings.BroadcastRtoMargin": "RTO マージン (ms)",
+  "Settings.ResetBroadcastTuning": "初期値に戻す",
   "Settings.DiscoveryPort": "UDP 探索ポート",
   "Settings.TcpPort": "TCP 待ち受けポート",
   "Settings.UdpPort": "UDP 予備転送ポート",
@@ -361,5 +368,6 @@
   "Security.VerifyBanner": "初回接続：双方の 6 桁安全コードを確認してください：{0}（指紋 {1}）",
   "Security.ChangedBanner": "警告！相手の識別鍵が変更されました（再インストールまたはなりすましの可能性）。新コード：{0}（指紋 {1}）",
   "Security.TrustSavedStatus": "相手の識別指紋を確認・保存しました",
-  "Security.TrustResetStatus": "相手の信頼記録をクリアしました"
+  "Security.TrustResetStatus": "相手の信頼記録をクリアしました",
+  "Peers.RemoveOffline": "このオフライン端末を削除"
 }

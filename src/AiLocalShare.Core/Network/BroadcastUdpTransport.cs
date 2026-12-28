@@ -6,8 +6,46 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Channels;
 using AiLocalShare.Core.Crypto;
+using AiLocalShare.Core.Models;
 
 namespace AiLocalShare.Core.Network;
+
+public readonly record struct BroadcastRudpTuning(
+    int MinCwnd,
+    int InitialCwnd,
+    int MaxCwnd,
+    int MinRtoMs,
+    int MaxRtoMs,
+    int RtoMarginMs)
+{
+    public static BroadcastRudpTuning Default => new(
+        MinCwnd: 4,
+        InitialCwnd: 8,
+        MaxCwnd: 24,
+        MinRtoMs: 450,
+        MaxRtoMs: 3000,
+        RtoMarginMs: 150);
+
+    public BroadcastRudpTuning Clamped()
+    {
+        int minC = Math.Clamp(MinCwnd, 1, 32);
+        int maxC = Math.Clamp(MaxCwnd, minC, 64);
+        int initC = Math.Clamp(InitialCwnd, minC, maxC);
+        int minR = Math.Clamp(MinRtoMs, 150, 2000);
+        int maxR = Math.Clamp(MaxRtoMs, Math.Max(minR, 500), 10000);
+        int margin = Math.Clamp(RtoMarginMs, 50, 1000);
+        return new BroadcastRudpTuning(minC, initC, maxC, minR, maxR, margin);
+    }
+
+    public static BroadcastRudpTuning FromSettings(AppSettings s) =>
+        new BroadcastRudpTuning(
+            s.BroadcastMinCwnd,
+            s.BroadcastInitialCwnd,
+            s.BroadcastMaxCwnd,
+            s.BroadcastMinRtoMs,
+            s.BroadcastMaxRtoMs,
+            s.BroadcastRtoMarginMs).Clamped();
+}
 
 public enum BroadcastRudpPacketType : byte
 {
@@ -37,14 +75,32 @@ public sealed class BroadcastUdpTransport : IDisposable
     private readonly int _port;
     private readonly Func<byte[], IPEndPoint, Task> _sendRawAsync;
     private readonly Func<int> _getRateLimitKBps;
+    private readonly Func<BroadcastRudpTuning> _getTuning;
     private readonly Action<string, string> _log;
     private readonly IPEndPoint _multicastEndPoint;
     private readonly IPEndPoint _limitedBroadcastEndPoint;
 
     private readonly ConcurrentDictionary<ulong, BroadcastUdpStream> _streams = new();
     private readonly ConcurrentDictionary<ulong, TaskCompletionSource<byte>> _pendingProbes = new();
+    private long _echoFilteredCount;
+    private long _otherDstFilteredCount;
+    private long _badCrcCount;
+    private long _lastEchoFiltered;
+    private long _lastOtherDstFiltered;
+    private long _lastBadCrc;
     private bool _isStarted;
     private bool _disposed;
+
+    public (long DeltaEcho, long DeltaOtherDst, long DeltaBadCrc) TakeNoiseSnapshot()
+    {
+        long e = Interlocked.Read(ref _echoFilteredCount);
+        long o = Interlocked.Read(ref _otherDstFilteredCount);
+        long b = Interlocked.Read(ref _badCrcCount);
+        return (
+            Math.Max(0, e - Interlocked.Exchange(ref _lastEchoFiltered, e)),
+            Math.Max(0, o - Interlocked.Exchange(ref _lastOtherDstFiltered, o)),
+            Math.Max(0, b - Interlocked.Exchange(ref _lastBadCrc, b)));
+    }
 
     public int Port => _port;
     public ulong LocalTag => _localTag;
@@ -59,17 +115,21 @@ public sealed class BroadcastUdpTransport : IDisposable
         Func<int> getRateLimitKBps,
         Action<string, string> log,
         IPAddress? multicastGroup = null,
-        IPAddress? broadcastAddress = null)
+        IPAddress? broadcastAddress = null,
+        Func<BroadcastRudpTuning>? getTuning = null)
     {
         _localDeviceId = localDeviceId;
         _localTag = ComputeDeviceTag(localDeviceId);
         _port = port;
         _sendRawAsync = sendRawAsync;
         _getRateLimitKBps = getRateLimitKBps;
+        _getTuning = getTuning ?? (() => BroadcastRudpTuning.Default);
         _log = log;
         _multicastEndPoint = new IPEndPoint(multicastGroup ?? UdpDiscoveryService.MulticastGroup, port);
         _limitedBroadcastEndPoint = new IPEndPoint(broadcastAddress ?? IPAddress.Broadcast, port);
     }
+
+    public BroadcastRudpTuning GetTuning() => _getTuning().Clamped();
 
     public static ulong ComputeDeviceTag(string deviceId)
     {
@@ -194,11 +254,22 @@ public sealed class BroadcastUdpTransport : IDisposable
 
         if (!TryParsePacket(buffer, out var type, out byte routeFlag, out ulong srcTag, out ulong dstTag,
                 out uint epoch, out uint seq, out uint ack, out uint sackMask, out var payload))
+        {
+            Interlocked.Increment(ref _badCrcCount);
             return;
+        }
 
         // O(1) self-echo suppression & target filtering on shared broadcast domain
-        if (srcTag == _localTag || dstTag != _localTag)
+        if (srcTag == _localTag)
+        {
+            Interlocked.Increment(ref _echoFilteredCount);
             return;
+        }
+        if (dstTag != _localTag)
+        {
+            Interlocked.Increment(ref _otherDstFilteredCount);
+            return;
+        }
 
         if (routeFlag is not (RouteMulticast or RouteLimitedBroadcast))
             routeFlag = RouteLimitedBroadcast;
@@ -339,11 +410,6 @@ public sealed class BroadcastUdpTransport : IDisposable
 
 public sealed class BroadcastUdpStream : Stream
 {
-    private const int MinCwnd = 1;
-    private const int InitialCwnd = 2;
-    private const int MaxCwnd = 8;
-    private const int MinRtoMs = 200;
-    private const int MaxRtoMs = 2500;
     private const int MaxReceiveBuffer = 64;
     private const int MaxRetries = 20;
 
@@ -386,10 +452,11 @@ public sealed class BroadcastUdpStream : Stream
     private int _currentReadOffset;
 
     // Conservative RTT/RTO + AIMD + pacing for enterprise Wi-Fi broadcast/multicast
-    private double _srttMs = 150;
-    private double _rttVarMs = 75;
+    private readonly UdpStreamPerfCounters _perf = new();
+    private double _srttMs = 200;
+    private double _rttVarMs = 80;
     private bool _hasRttSample;
-    private int _cwnd = InitialCwnd;
+    private int _cwnd;
     private int _cleanAckAcc;
     private DateTime _lastCongestionShrinkUtc = DateTime.MinValue;
     private DateTime _lastAckSentUtc = DateTime.MinValue;
@@ -403,16 +470,45 @@ public sealed class BroadcastUdpStream : Stream
     public byte ActiveRoute => _activeRoute;
     public string RouteLabel => BroadcastUdpTransport.RouteName(_activeRoute);
     public int RttMs => (int)Math.Round(_srttMs);
-    public int CurrentRtoMs => Math.Clamp((int)Math.Round(_srttMs + 4.0 * _rttVarMs), MinRtoMs, MaxRtoMs);
-    public int Cwnd => Volatile.Read(ref _cwnd);
-    public long PacketsSent { get; private set; }
-    public long PacketsRetransmitted { get; private set; }
+    public int CurrentRtoMs
+    {
+        get
+        {
+            var t = _transport.GetTuning();
+            // Guarantee a safety floor over SRTT so low-variance Wi-Fi DTIM round trips do not trigger spurious RTOs
+            double rto = Math.Max(_srttMs + Math.Max(4.0 * _rttVarMs, t.RtoMarginMs), _srttMs * 1.6);
+            return Math.Clamp((int)Math.Round(rto), t.MinRtoMs, t.MaxRtoMs);
+        }
+    }
+    public int Cwnd
+    {
+        get
+        {
+            var t = _transport.GetTuning();
+            return Math.Clamp(Volatile.Read(ref _cwnd), t.MinCwnd, t.MaxCwnd);
+        }
+    }
+    public long PacketsSent => _perf.TotalTxPackets;
+    public long PacketsRetransmitted => _perf.TotalRetransmits;
+
+    public UdpStreamPerfSnapshot GetPerfSnapshotAndResetInterval()
+    {
+        var t = _transport.GetTuning();
+        return _perf.TakeIntervalSnapshot(
+            RttMs,
+            (int)Math.Round(_rttVarMs),
+            CurrentRtoMs,
+            Cwnd,
+            t.MaxCwnd,
+            _txInFlight.Count);
+    }
 
     public BroadcastUdpStream(BroadcastUdpTransport transport, ulong remoteTag, byte initialRoute, Action<string, string> log)
     {
         _transport = transport;
         _remoteTag = remoteTag;
         _activeRoute = initialRoute;
+        _cwnd = transport.GetTuning().InitialCwnd;
         _log = log;
         _maintenanceTask = Task.Run(() => MaintenanceLoopAsync(_cts.Token));
     }
@@ -454,6 +550,7 @@ public sealed class BroadcastUdpStream : Stream
         if (IsClosed) return;
         _lastInboundUtc = DateTime.UtcNow;
         _activeRoute = routeFlag;
+        _perf.RecordRxPacket(BroadcastUdpTransport.HeaderSize + payload.Length);
 
         switch (type)
         {
@@ -552,8 +649,7 @@ public sealed class BroadcastUdpStream : Stream
                 missingPkt.GapHits = 0;
                 missingPkt.RetryCount++;
                 missingPkt.LastSentUtc = now;
-                PacketsRetransmitted++;
-                PacketsSent++;
+                _perf.RecordFastRetransmit(missingPkt.Datagram.Length);
                 ShrinkCwndOnLoss(now);
                 _ = SendPacedAsync(missingPkt.Datagram, _cts.Token);
             }
@@ -568,6 +664,7 @@ public sealed class BroadcastUdpStream : Stream
 
     private void UpdateRttSample(double sampleMs)
     {
+        _perf.RecordRttSample(sampleMs);
         lock (_ccLock)
         {
             if (!_hasRttSample)
@@ -586,13 +683,16 @@ public sealed class BroadcastUdpStream : Stream
 
     private void GrowCwndOnCleanAck(int ackedCount)
     {
+        var t = _transport.GetTuning();
         lock (_ccLock)
         {
             _cleanAckAcc += ackedCount;
+            if (_cwnd < t.MinCwnd)
+                _cwnd = t.MinCwnd;
             if (_cleanAckAcc >= Math.Max(_cwnd * 2, 2))
             {
                 _cleanAckAcc = 0;
-                if (_cwnd < MaxCwnd)
+                if (_cwnd < t.MaxCwnd)
                     _cwnd++;
             }
         }
@@ -600,12 +700,13 @@ public sealed class BroadcastUdpStream : Stream
 
     private void ShrinkCwndOnLoss(DateTime now)
     {
+        var t = _transport.GetTuning();
         lock (_ccLock)
         {
             if ((now - _lastCongestionShrinkUtc).TotalMilliseconds < Math.Max(_srttMs, 150))
                 return;
             _lastCongestionShrinkUtc = now;
-            _cwnd = Math.Max(MinCwnd, _cwnd / 2);
+            _cwnd = Math.Clamp(_cwnd / 2, t.MinCwnd, t.MaxCwnd);
             _cleanAckAcc = 0;
         }
     }
@@ -620,6 +721,7 @@ public sealed class BroadcastUdpStream : Stream
         {
             if (seq < _rxNextExpected)
             {
+                _perf.RecordDuplicate();
                 needImmediateAck = true;
             }
             else if (seq < _rxNextExpected + MaxReceiveBuffer)
@@ -639,7 +741,10 @@ public sealed class BroadcastUdpStream : Stream
                 }
                 else
                 {
-                    _rxOutOfOrder.TryAdd(seq, payload);
+                    if (_rxOutOfOrder.TryAdd(seq, payload))
+                        _perf.RecordOutOfOrder();
+                    else
+                        _perf.RecordDuplicate();
                     needImmediateAck = true;
                 }
             }
@@ -712,8 +817,10 @@ public sealed class BroadcastUdpStream : Stream
 
         if (wait > TimeSpan.Zero)
         {
+            long start = Environment.TickCount64;
             try { await Task.Delay(wait, ct).ConfigureAwait(false); }
             catch (OperationCanceledException) { return; }
+            _perf.RecordPaceWaitMs(Environment.TickCount64 - start);
         }
 
         if (!IsClosed)
@@ -767,10 +874,11 @@ public sealed class BroadcastUdpStream : Stream
             }
 
             int baseRto = CurrentRtoMs;
+            int maxRto = _transport.GetTuning().MaxRtoMs;
             foreach (var kv in _txInFlight)
             {
                 var pkt = kv.Value;
-                int rtoMs = (int)Math.Min(baseRto * Math.Pow(1.5, Math.Min(pkt.RetryCount, 4)), MaxRtoMs);
+                int rtoMs = (int)Math.Min(baseRto * Math.Pow(1.5, Math.Min(pkt.RetryCount, 4)), maxRto);
                 if ((now - pkt.LastSentUtc).TotalMilliseconds >= rtoMs)
                 {
                     if (pkt.RetryCount >= MaxRetries)
@@ -782,8 +890,7 @@ public sealed class BroadcastUdpStream : Stream
 
                     pkt.RetryCount++;
                     pkt.LastSentUtc = now;
-                    PacketsRetransmitted++;
-                    PacketsSent++;
+                    _perf.RecordRtoRetransmit(pkt.Datagram.Length);
                     ShrinkCwndOnLoss(now);
                     await SendPacedAsync(pkt.Datagram, ct).ConfigureAwait(false);
                 }
@@ -813,7 +920,9 @@ public sealed class BroadcastUdpStream : Stream
 
                 while (_txInFlight.Count >= Cwnd && !IsClosed)
                 {
+                    long waitStart = Environment.TickCount64;
                     await _windowWaitSignal.WaitAsync(50, cancellationToken).ConfigureAwait(false);
+                    _perf.RecordWinWaitMs(Environment.TickCount64 - waitStart);
                 }
 
                 if (IsClosed)
@@ -849,7 +958,7 @@ public sealed class BroadcastUdpStream : Stream
                     LastSentUtc = now
                 };
 
-                PacketsSent++;
+                _perf.RecordTxPacket(datagram.Length);
                 _lastOutboundUtc = now;
                 await SendPacedAsync(datagram, cancellationToken).ConfigureAwait(false);
                 offset += chunkLen;

@@ -52,6 +52,7 @@ internal static class Program
         await RunTestAsync("27. [BRUDP] Multicast Priority, LimitedBcast Fallback, Echo/DstTag Filter, Loss Recovery & Mandatory Encryption", TestBroadcastUdpProtocolAndForcedEncryptionAsync);
         await RunTestAsync("28. [BRUDP-Settings+Call] BroadcastUdp Persistence, Auto Fallback & Call Guard", TestBroadcastUdpSettingsAndCallGuardAsync);
         await RunTestAsync("29. [SAS+TOFU] Persistent ECDSA Identity, Signature MITM Rejection, SAS Match & Key-Change Alert", TestSasAndTofuIdentityPinningAsync);
+        await RunTestAsync("30. [Perf+AsyncLog] Async Logger Drain, UDP/BRUDP/Media Perf Snapshots & Noise Counters", TestAsyncLoggerAndUdpPerfSnapshotsAsync);
 
         Console.WriteLine();
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
@@ -1506,6 +1507,7 @@ internal static class Program
                 logger.Write("CALL", "Line2-Disabled");
                 logger.IsEnabled = true;
                 logger.Write("CALL", "Line3-Reenabled");
+                logger.Flush();
                 using var fs = new FileStream(logger.CurrentLogFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                 using var sr = new StreamReader(fs);
                 string text = sr.ReadToEnd();
@@ -1892,6 +1894,23 @@ internal static class Program
             var reloaded = svc.Load();
             Assert(reloaded.TransportPreference == TransportPreference.BroadcastUdp, "BroadcastUdp preference persisted");
             Assert(reloaded.BroadcastRateLimitKBps == 96, "BroadcastRateLimitKBps default 96 persisted");
+            Assert(reloaded.BroadcastMinCwnd == 4 && reloaded.BroadcastInitialCwnd == 8 && reloaded.BroadcastMaxCwnd == 24 &&
+                   reloaded.BroadcastMinRtoMs == 450 && reloaded.BroadcastMaxRtoMs == 3000 && reloaded.BroadcastRtoMarginMs == 150,
+                "BroadcastRudp tuning defaults must match Wi-Fi DTIM-safe values");
+
+            // Verify clamping handles inverted bounds safely
+            var badTuning = BroadcastRudpTuning.FromSettings(new AppSettings
+            {
+                BroadcastMinCwnd = 50,
+                BroadcastInitialCwnd = 2,
+                BroadcastMaxCwnd = 1,
+                BroadcastMinRtoMs = 5000,
+                BroadcastMaxRtoMs = 100,
+                BroadcastRtoMarginMs = -10
+            });
+            Assert(badTuning.MinCwnd <= badTuning.InitialCwnd && badTuning.InitialCwnd <= badTuning.MaxCwnd &&
+                   badTuning.MinRtoMs <= badTuning.MaxRtoMs && badTuning.RtoMarginMs >= 50,
+                "BroadcastRudpTuning.Clamped must maintain safe invariants");
 
             // EnsurePeerSessionAsync & Auto fallback using localhost Broadcast RUDP on same DiscoveryPort
             // with unreachable TCP/RUDP ports on peer A so Auto must fall back to Broadcast/Multicast RUDP
@@ -2082,6 +2101,112 @@ internal static class Program
                 Assert(nodeA.GetPeers().First(p => p.DeviceId == sb.DeviceId).TrustState == IdentityTrustState.UnverifiedNew,
                     "ResetPeerTrust on active authenticated session should return to UnverifiedNew");
             }
+        }
+        finally
+        {
+            SqliteDatabaseStoreCleanup(root);
+        }
+    }
+
+    private static async Task TestAsyncLoggerAndUdpPerfSnapshotsAsync()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "ails_test_perf_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            // 1. Async batched AppDebugLogger: rapid burst + Dispose drains every line, CRASH flushes immediately
+            string logDir = Path.Combine(root, "logs");
+            string logPath;
+            using (var logger = new AppDebugLogger(logDir, enabled: true))
+            {
+                logPath = logger.CurrentLogFilePath;
+                for (int i = 0; i < 400; i++)
+                    logger.Write("PERF", $"burst-line-{i}");
+                logger.Write("CRASH", "sync-crash-marker");
+                using (var fs = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (var sr = new StreamReader(fs))
+                    Assert(sr.ReadToEnd().Contains("sync-crash-marker"), "CRASH line must flush synchronously");
+                Assert(logger.DroppedLines == 0, $"Expected 0 dropped lines, got {logger.DroppedLines}");
+            }
+            string allLog = File.ReadAllText(logPath);
+            Assert(allLog.Contains("burst-line-0") && allLog.Contains("burst-line-399"), "All async queued lines must drain cleanly on Dispose");
+
+            // 2. BroadcastUdpTransport noise counters & stream perf snapshot
+            var mcastIp = IPAddress.Parse("239.255.45.78");
+            var bcastIp = IPAddress.Broadcast;
+            var nodes = new List<BroadcastUdpTransport>();
+            int dropEveryNth = 0;
+            int dataIdx = 0;
+
+            Task BusSend(byte[] bytes, IPEndPoint ep)
+            {
+                if (bytes.Length >= BroadcastUdpTransport.HeaderSize && bytes[2] == (byte)BroadcastRudpPacketType.Data && dropEveryNth > 0)
+                {
+                    if ((Interlocked.Increment(ref dataIdx) % dropEveryNth) == 0)
+                        return Task.CompletedTask;
+                }
+                var from = new IPEndPoint(IPAddress.Parse("10.0.0.1"), ep.Port);
+                var copy = (byte[])bytes.Clone();
+                _ = Task.Run(() => { foreach (var n in nodes.ToArray()) n.ProcessIncomingDatagram(copy, from); });
+                return Task.CompletedTask;
+            }
+
+            using var tA = new BroadcastUdpTransport("perf-a", 45678, BusSend, () => 512, (_, _) => { }, mcastIp, bcastIp);
+            using var tB = new BroadcastUdpTransport("perf-b", 45678, BusSend, () => 512, (_, _) => { }, mcastIp, bcastIp);
+            nodes.AddRange([tA, tB]);
+            var bStreamTcs = new TaskCompletionSource<BroadcastUdpStream>(TaskCreationOptions.RunContinuationsAsynchronously);
+            tB.IncomingSession += (_, s) => bStreamTcs.TrySetResult(s);
+            tA.Start();
+            tB.Start();
+
+            // Inject bad CRC packet & other-dst packet to verify noise counters
+            byte[] bad = [ (byte)'R', (byte)'B', 1, 2, 3 ];
+            tA.ProcessIncomingDatagram(bad, new IPEndPoint(IPAddress.Loopback, 45678));
+            ulong tagX = BroadcastUdpTransport.ComputeDeviceTag("other-src");
+            ulong tagY = BroadcastUdpTransport.ComputeDeviceTag("other-dst");
+            byte[] otherPkt = BroadcastUdpTransport.BuildPacket(BroadcastRudpPacketType.Probe, 0, tagX, tagY, 0, 0, 0, 0, ReadOnlySpan<byte>.Empty);
+            tA.ProcessIncomingDatagram(otherPkt, new IPEndPoint(IPAddress.Loopback, 45678));
+
+            using (var sA = await tA.ConnectAsync("perf-b", CancellationToken.None))
+            using (var sB = await bStreamTcs.Task.WaitAsync(TimeSpan.FromSeconds(5)))
+            {
+                dropEveryNth = 4;
+                byte[] payload = new byte[12 * 1024];
+                RandomNumberGenerator.Fill(payload);
+                var writeTask = sA.WriteAsync(payload).AsTask();
+                var readBuf = new byte[payload.Length];
+                int got = 0;
+                while (got < readBuf.Length)
+                    got += await sB.ReadAsync(readBuf.AsMemory(got));
+                await writeTask;
+                Assert(readBuf.SequenceEqual(payload), "Payload intact for perf test");
+
+                var snapActive = sA.GetPerfSnapshotAndResetInterval();
+                Assert(snapActive.HasTraffic, "Active BRUDP snapshot must report HasTraffic=true");
+                Assert(snapActive.DeltaPacketsSent > 0 && snapActive.DeltaPacketsReceived > 0, "Expected non-zero TX/RX packets");
+                Assert(snapActive.DeltaRetransmits > 0, $"Expected retransmits under 25% loss, got {snapActive.DeltaRetransmits}");
+                Assert(snapActive.MinRttMs <= snapActive.AvgRttMs && snapActive.AvgRttMs <= snapActive.MaxRttMs,
+                    $"RTT ordering invariant violated: {snapActive.MinRttMs}/{snapActive.AvgRttMs}/{snapActive.MaxRttMs}");
+
+                var (dEcho, dOtherDst, dBadCrc) = tA.TakeNoiseSnapshot();
+                Assert(dEcho > 0 && dOtherDst >= 1 && dBadCrc >= 1,
+                    $"Expected noise counters > 0 (echo={dEcho}, otherDst={dOtherDst}, badCrc={dBadCrc})");
+
+                var snapIdle = sA.GetPerfSnapshotAndResetInterval();
+                Assert(!snapIdle.HasTraffic, "Subsequent idle snapshot must report HasTraffic=false");
+            }
+
+            // 3. MediaTransportService perf snapshot
+            using var media = new MediaTransportService(0, 0, (_, _) => { });
+            media.Start();
+            media.RegisterCall("call-perf-1", IPAddress.Loopback, media.BoundUdpPort, media.BoundTcpPort,
+                MediaTransportProtocol.Udp, null, connectTcpOutbound: false);
+            await media.SendMediaFrameAsync("call-perf-1", MediaStreamKind.Audio, 1, false, 10, new byte[120]);
+            await Task.Delay(50); // Allow loopback UDP receive loop to consume the sent packet
+            var mSnaps = media.TakePerfSnapshotsAndResetInterval();
+            Assert(mSnaps.Count == 1 && mSnaps[0].HasTraffic && mSnaps[0].TxKBps >= 0 && mSnaps[0].TxPps > 0 && mSnaps[0].RxPps > 0,
+                "MediaTransportService snapshot must report active TX/RX traffic");
+            var mIdle = media.TakePerfSnapshotsAndResetInterval();
+            Assert(mIdle.Count == 1 && !mIdle[0].HasTraffic, "MediaTransportService idle snapshot must report HasTraffic=false");
         }
         finally
         {

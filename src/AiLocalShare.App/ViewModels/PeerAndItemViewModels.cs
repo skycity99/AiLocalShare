@@ -145,7 +145,9 @@ public sealed class PeerViewModel : ObservableObject
     }
 
     public string DeviceId => Model.DeviceId;
+    public string MachineName => Model.MachineName;
     public string EffectiveName => Model.EffectiveName;
+    public bool CanRemoveOffline => !Model.IsOnline && !IsConnected;
     public string Initials => FormatHelpers.GetInitials(EffectiveName);
     public string IpAddress => string.IsNullOrWhiteSpace(Model.IpAddress) ? LocalizationService.Instance["Peer.UnknownIp"] : Model.IpAddress;
     public string Subtitle => Model.IsTyping

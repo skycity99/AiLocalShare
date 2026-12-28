@@ -29,6 +29,8 @@ public sealed class LanMessengerEngine : IDisposable
     private readonly ConcurrentDictionary<string, byte> _manuallyDisconnectedPeers = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentQueue<DiagnosticEvent> _diagnostics = new();
     private readonly Timer _offlineSweepTimer;
+    private readonly Timer _perfLogTimer;
+    private long _lastDiscPerfTicks = Environment.TickCount64;
     private bool _disposed;
 
     public AppSettings Settings { get; }
@@ -91,7 +93,8 @@ public sealed class LanMessengerEngine : IDisposable
             Settings.DiscoveryPort,
             _discovery.SendRawToAsync,
             () => Settings.BroadcastRateLimitKBps,
-            LogDiagnostic);
+            LogDiagnostic,
+            getTuning: () => BroadcastRudpTuning.FromSettings(Settings));
         _discovery.RawBroadcastPacketReceived += _broadcastUdp.ProcessIncomingDatagram;
         _connManager = new PeerConnectionManager(Settings, _discovery, _rudp, LogDiagnostic, _broadcastUdp, _identity);
         _transfers = new FileTransferManager(Settings, LogDiagnostic);
@@ -120,6 +123,7 @@ public sealed class LanMessengerEngine : IDisposable
             AddOrUpdateManualPeerInternal(manual);
 
         _offlineSweepTimer = new Timer(_ => SweepStalePeers(), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+        _perfLogTimer = new Timer(_ => SampleAndLogUdpPerf(forceLog: false), null, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(3));
     }
 
     public void Start()
@@ -144,7 +148,8 @@ public sealed class LanMessengerEngine : IDisposable
             : string.Join(" | ", nics.Select(n => $"{n.InterfaceName}({n.InterfaceType}) IP={n.Address} Mask={n.SubnetMask} Bcast={n.BroadcastAddress}"));
 
         LogDiagnostic("NET", $"[{reason}] Interfaces: {nicSummary}");
-        LogDiagnostic("NET", $"[{reason}] Broadcast: {_discovery.GetBroadcastCapabilitySummary()}, BroadcastRudp={(_broadcastUdp.IsRunning ? "OK" : "OFF")}(RateLimit={_broadcastUdp.GetClampedRateLimitKBps()}KB/s)");
+        var bt = _broadcastUdp.GetTuning();
+        LogDiagnostic("NET", $"[{reason}] Broadcast: {_discovery.GetBroadcastCapabilitySummary()}, BroadcastRudp={(_broadcastUdp.IsRunning ? "OK" : "OFF")}(RateLimit={_broadcastUdp.GetClampedRateLimitKBps()}KB/s, cwnd={bt.MinCwnd}/{bt.InitialCwnd}/{bt.MaxCwnd}, rto={bt.MinRtoMs}-{bt.MaxRtoMs}ms, margin={bt.RtoMarginMs}ms)");
         LogDiagnostic("NET", $"[{reason}] Unicast: DiscoveryUdp={Settings.DiscoveryPort}({(_discovery.IsListening ? "OK" : $"ERR:{_discovery.LastBindError}")}), Tcp={BoundTcpPort}({(_connManager.IsTcpListening ? "OK" : $"ERR:{_connManager.LastTcpListenError}")}), RudpUdp={BoundUdpTransportPort}({(_rudp.IsListening ? "OK" : $"ERR:{_rudp.LastError}")}, EnableBroadcast={_rudp.BroadcastEnabled}), MediaUdp={BoundMediaUdpPort}, MediaTcp={BoundMediaTcpPort}, Preference={Settings.TransportPreference}");
 
         if (string.Equals(reason, "refresh", StringComparison.OrdinalIgnoreCase))
@@ -164,6 +169,63 @@ public sealed class LanMessengerEngine : IDisposable
                     string trustStr = _peers.TryGetValue(s.RemoteDeviceId, out var p) ? p.TrustState.ToString() : "Unknown";
                     LogDiagnostic("SEC", $"[{reason}] Peer {s.RemoteDisplayName}: KeyExchange={(s.IsEncrypted ? "OK" : "PLAIN")}({s.CipherName}), IdAuth={(s.IsIdentityAuthenticated ? "OK" : "NO")}, SAS={s.SafetyCode ?? "n/a"}, Trust={trustStr}, KeyUsage(TX={s.EncryptedFramesSent}, RX={s.EncryptedFramesReceived})");
                 }
+            }
+
+            SampleAndLogUdpPerf(forceLog: true);
+        }
+    }
+
+    public void SampleAndLogUdpPerf(bool forceLog = false)
+    {
+        if (_disposed) return;
+        if (!forceLog && !_fileLogger.IsEnabled && DiagnosticLogged is null)
+            return;
+
+        // 1. Active RUDP & Broadcast RUDP streams (every 3s ONLY when there is traffic, or immediately on refresh)
+        foreach (var s in _connManager.GetActiveSessions())
+        {
+            if (s.Mode is not (TransportMode.UdpReliable or TransportMode.UdpBroadcast))
+                continue;
+
+            var snap = s.TakeUdpPerfSnapshot();
+            if (snap is null) continue;
+            var v = snap.Value;
+            if (!forceLog && !v.HasTraffic)
+                continue;
+
+            if (s.Mode == TransportMode.UdpBroadcast)
+            {
+                LogDiagnostic("PERF",
+                    $"BRUDP[{s.BroadcastRouteLabel ?? "AUTO"}] Peer={s.RemoteDisplayName} win={v.WindowSeconds:F1}s | TX={v.TxKBps:F1}KB/s({v.TxPps:F1}pps) RX={v.RxKBps:F1}KB/s({v.RxPps:F1}pps) | RTT={v.MinRttMs}/{v.AvgRttMs}/{v.MaxRttMs}ms(var={v.RttVarMs}) RTO={v.RtoMs}ms cwnd={v.Cwnd}/{v.MaxCwnd} inf={v.InFlight} | Retx={v.DeltaRetransmits}({v.RetransmitPercent:F1}%, fast={v.DeltaFastRetransmits}, rto={v.DeltaRtoRetransmits}) OOO={v.DeltaOutOfOrder} Dup={v.DeltaDuplicate} | PaceWait={v.DeltaPaceWaitMs}ms WinWait={v.DeltaWinWaitMs}ms | RateLimit={_broadcastUdp.GetClampedRateLimitKBps()}KB/s");
+            }
+            else
+            {
+                LogDiagnostic("PERF",
+                    $"RUDP Peer={s.RemoteDisplayName} win={v.WindowSeconds:F1}s | TX={v.TxKBps:F1}KB/s({v.TxPps:F1}pps) RX={v.RxKBps:F1}KB/s({v.RxPps:F1}pps) | RTT={v.MinRttMs}/{v.AvgRttMs}/{v.MaxRttMs}ms(var={v.RttVarMs}) RTO={v.RtoMs}ms cwnd={v.Cwnd}/{v.MaxCwnd} inf={v.InFlight} | Retx={v.DeltaRetransmits}({v.RetransmitPercent:F1}%, fast={v.DeltaFastRetransmits}, rto={v.DeltaRtoRetransmits}) OOO={v.DeltaOutOfOrder} Dup={v.DeltaDuplicate} | WinWait={v.DeltaWinWaitMs}ms");
+            }
+        }
+
+        // 2. Active Media UDP/TCP calls
+        foreach (var m in _mediaTransport.TakePerfSnapshotsAndResetInterval())
+        {
+            if (!forceLog && !m.HasTraffic)
+                continue;
+
+            LogDiagnostic("PERF",
+                $"MEDIA[{m.Protocol}] call={m.CallId[..Math.Min(8, m.CallId.Length)]} win={m.WindowSeconds:F1}s | TX={m.TxKBps:F1}KB/s({m.TxPps:F1}fps) RX={m.RxKBps:F1}KB/s({m.RxPps:F1}fps) | V={m.DeltaVideoOk}/lost={m.DeltaVideoLost} A={m.DeltaAudioOk}/lost={m.DeltaAudioLost} Loss={m.LossPercent:F1}% Jitter={m.JitterMs:F1}ms | ReasmDrop={m.DeltaReassemblyDrops} DecFail={m.DeltaDecryptFailures}");
+        }
+
+        // 3. Discovery / broadcast background noise (every 30s when active, or immediately on refresh)
+        long now = Environment.TickCount64;
+        if (forceLog || (now - Volatile.Read(ref _lastDiscPerfTicks)) >= 30_000)
+        {
+            Volatile.Write(ref _lastDiscPerfTicks, now);
+            var (dJsonRx, dJsonBad, dRbRx) = _discovery.TakeRxCountersSnapshot();
+            var (dEcho, dOtherDst, dBadCrc) = _broadcastUdp.TakeNoiseSnapshot();
+            if (forceLog || dJsonBad > 0 || dRbRx > 0 || dBadCrc > 0)
+            {
+                LogDiagnostic("PERF",
+                    $"DISC port={Settings.DiscoveryPort} | JSON(rx={dJsonRx}, bad={dJsonBad}) RB(rx={dRbRx}, echo={dEcho}, otherDst={dOtherDst}, badCrc={dBadCrc}) | LogDrop={_fileLogger.DroppedLines}");
             }
         }
     }
@@ -235,6 +297,28 @@ public sealed class LanMessengerEngine : IDisposable
     {
         _chatCache[peerDeviceId] = [];
         _db.ClearPeerMessages(peerDeviceId);
+    }
+
+    public bool RemoveOfflinePeer(string peerDeviceId)
+    {
+        if (string.IsNullOrWhiteSpace(peerDeviceId))
+            return false;
+
+        if (_connManager.GetActiveSession(peerDeviceId) is not null)
+            return false;
+
+        if (_peers.TryGetValue(peerDeviceId, out var peer) && peer.IsOnline)
+            return false;
+
+        if (_peers.TryRemove(peerDeviceId, out var removed))
+        {
+            _autoReconnectPeers.TryRemove(peerDeviceId, out _);
+            _manuallyDisconnectedPeers.TryRemove(peerDeviceId, out _);
+            _db.DeletePeer(peerDeviceId);
+            LogDiagnostic("SYS", $"Removed offline cached peer {removed.EffectiveName} ({removed.DeviceId}) from peer list.");
+            return true;
+        }
+        return false;
     }
 
     public Task RescanAsync() => _discovery.AnnounceNowAsync();
@@ -1646,6 +1730,7 @@ public sealed class LanMessengerEngine : IDisposable
         if (_disposed) return;
         _disposed = true;
         _offlineSweepTimer.Dispose();
+        _perfLogTimer.Dispose();
         _mediaTransport.Dispose();
         _transfers.Dispose();
         _connManager.Dispose();

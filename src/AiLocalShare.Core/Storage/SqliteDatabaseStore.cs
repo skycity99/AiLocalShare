@@ -208,6 +208,18 @@ public sealed class SqliteDatabaseStore : IDisposable
         }
     }
 
+    public void DeletePeer(string deviceId)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM peers WHERE device_id = $id;";
+            cmd.Parameters.AddWithValue("$id", deviceId);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
     public List<PeerInfo> LoadCachedPeers()
     {
         lock (_dbLock)

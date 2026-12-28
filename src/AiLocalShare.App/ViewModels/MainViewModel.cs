@@ -48,7 +48,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public ObservableCollection<ChatRoomViewModel> OpenRooms { get; } = [];
     public ObservableCollection<TransferViewModel> Transfers { get; } = [];
     public ObservableCollection<LocalNetworkEndpoint> LocalInterfaces { get; } = [];
-    public ObservableCollection<DiagnosticEvent> DiagnosticLogs { get; } = [];
+    private readonly object _diagLock = new();
+    private readonly LinkedList<DiagnosticEvent> _diagBuffer = new();
+    private volatile bool _diagDirty;
+    private System.Windows.Threading.DispatcherTimer? _diagFlushTimer;
     private string _diagnosticLogsText = string.Empty;
     public string DiagnosticLogsText
     {
@@ -154,7 +157,16 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(IsBroadcastTab));
                 OnPropertyChanged(nameof(IsDiagnosticsTab));
                 OnPropertyChanged(nameof(IsSettingsTab));
-                if (value == NavTab.Diagnostics) RefreshDiagnostics();
+                if (value == NavTab.Diagnostics)
+                {
+                    RefreshDiagnostics();
+                    RefreshDiagnosticLogsText();
+                    _diagFlushTimer?.Start();
+                }
+                else
+                {
+                    _diagFlushTimer?.Stop();
+                }
                 if (value != NavTab.Settings && IsTestingMediaDevices)
                 {
                     CallManager.StopSettingsPreview();
@@ -466,6 +478,104 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    public int BroadcastMinCwnd
+    {
+        get => _engine.Settings.BroadcastMinCwnd;
+        set
+        {
+            int clamped = Math.Clamp(value, 1, 32);
+            if (_engine.Settings.BroadcastMinCwnd == clamped) return;
+            _engine.Settings.BroadcastMinCwnd = clamped;
+            if (_engine.Settings.BroadcastMaxCwnd < clamped)
+            {
+                _engine.Settings.BroadcastMaxCwnd = clamped;
+                OnPropertyChanged(nameof(BroadcastMaxCwnd));
+            }
+            if (_engine.Settings.BroadcastInitialCwnd < clamped)
+            {
+                _engine.Settings.BroadcastInitialCwnd = clamped;
+                OnPropertyChanged(nameof(BroadcastInitialCwnd));
+            }
+            OnPropertyChanged();
+            _engine.SaveSettings();
+        }
+    }
+
+    public int BroadcastInitialCwnd
+    {
+        get => _engine.Settings.BroadcastInitialCwnd;
+        set
+        {
+            int clamped = Math.Clamp(value, _engine.Settings.BroadcastMinCwnd, Math.Max(_engine.Settings.BroadcastMinCwnd, _engine.Settings.BroadcastMaxCwnd));
+            if (_engine.Settings.BroadcastInitialCwnd == clamped) return;
+            _engine.Settings.BroadcastInitialCwnd = clamped;
+            OnPropertyChanged();
+            _engine.SaveSettings();
+        }
+    }
+
+    public int BroadcastMaxCwnd
+    {
+        get => _engine.Settings.BroadcastMaxCwnd;
+        set
+        {
+            int clamped = Math.Clamp(value, Math.Max(4, _engine.Settings.BroadcastMinCwnd), 64);
+            if (_engine.Settings.BroadcastMaxCwnd == clamped) return;
+            _engine.Settings.BroadcastMaxCwnd = clamped;
+            if (_engine.Settings.BroadcastInitialCwnd > clamped)
+            {
+                _engine.Settings.BroadcastInitialCwnd = clamped;
+                OnPropertyChanged(nameof(BroadcastInitialCwnd));
+            }
+            OnPropertyChanged();
+            _engine.SaveSettings();
+        }
+    }
+
+    public int BroadcastMinRtoMs
+    {
+        get => _engine.Settings.BroadcastMinRtoMs;
+        set
+        {
+            int clamped = Math.Clamp(value, 150, 2000);
+            if (_engine.Settings.BroadcastMinRtoMs == clamped) return;
+            _engine.Settings.BroadcastMinRtoMs = clamped;
+            if (_engine.Settings.BroadcastMaxRtoMs < clamped)
+            {
+                _engine.Settings.BroadcastMaxRtoMs = Math.Max(clamped, 500);
+                OnPropertyChanged(nameof(BroadcastMaxRtoMs));
+            }
+            OnPropertyChanged();
+            _engine.SaveSettings();
+        }
+    }
+
+    public int BroadcastMaxRtoMs
+    {
+        get => _engine.Settings.BroadcastMaxRtoMs;
+        set
+        {
+            int clamped = Math.Clamp(value, Math.Max(500, _engine.Settings.BroadcastMinRtoMs), 10000);
+            if (_engine.Settings.BroadcastMaxRtoMs == clamped) return;
+            _engine.Settings.BroadcastMaxRtoMs = clamped;
+            OnPropertyChanged();
+            _engine.SaveSettings();
+        }
+    }
+
+    public int BroadcastRtoMarginMs
+    {
+        get => _engine.Settings.BroadcastRtoMarginMs;
+        set
+        {
+            int clamped = Math.Clamp(value, 50, 1000);
+            if (_engine.Settings.BroadcastRtoMarginMs == clamped) return;
+            _engine.Settings.BroadcastRtoMarginMs = clamped;
+            OnPropertyChanged();
+            _engine.SaveSettings();
+        }
+    }
+
     public bool MinimizeToTrayOnClose
     {
         get => _engine.Settings.MinimizeToTrayOnClose;
@@ -566,6 +676,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public ICommand RestartNetworkCommand { get; }
     public ICommand RefreshDiagnosticsCommand { get; }
     public ICommand CopyDiagnosticLogsCommand { get; }
+    public ICommand RemoveOfflinePeerCommand { get; }
+    public ICommand ResetBroadcastTuningCommand { get; }
     public ICommand AddBroadcastFilesCommand { get; }
     public ICommand ClearBroadcastFilesCommand { get; }
     public ICommand SendBroadcastCommand { get; }
@@ -930,6 +1042,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         {
             try
             {
+                if (_diagDirty)
+                    RefreshDiagnosticLogsText();
                 if (!string.IsNullOrEmpty(DiagnosticLogsText))
                 {
                     System.Windows.Clipboard.SetText(DiagnosticLogsText);
@@ -940,6 +1054,39 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             {
                 // Clipboard may be temporarily locked by another process
             }
+        });
+
+        RemoveOfflinePeerCommand = new RelayCommand(p =>
+        {
+            if (p is not PeerViewModel vm) return;
+            if (!_engine.RemoveOfflinePeer(vm.DeviceId)) return;
+            Peers.Remove(vm);
+            if (_rooms.Remove(vm.DeviceId, out var room))
+            {
+                OpenRooms.Remove(room);
+                room.Dispose();
+            }
+            RefreshFilteredPeers();
+        });
+
+        ResetBroadcastTuningCommand = new RelayCommand(() =>
+        {
+            var d = BroadcastRudpTuning.Default;
+            _engine.Settings.BroadcastRateLimitKBps = 96;
+            _engine.Settings.BroadcastMinCwnd = d.MinCwnd;
+            _engine.Settings.BroadcastInitialCwnd = d.InitialCwnd;
+            _engine.Settings.BroadcastMaxCwnd = d.MaxCwnd;
+            _engine.Settings.BroadcastMinRtoMs = d.MinRtoMs;
+            _engine.Settings.BroadcastMaxRtoMs = d.MaxRtoMs;
+            _engine.Settings.BroadcastRtoMarginMs = d.RtoMarginMs;
+            _engine.SaveSettings();
+            OnPropertyChanged(nameof(BroadcastRateLimitKBps));
+            OnPropertyChanged(nameof(BroadcastMinCwnd));
+            OnPropertyChanged(nameof(BroadcastInitialCwnd));
+            OnPropertyChanged(nameof(BroadcastMaxCwnd));
+            OnPropertyChanged(nameof(BroadcastMinRtoMs));
+            OnPropertyChanged(nameof(BroadcastMaxRtoMs));
+            OnPropertyChanged(nameof(BroadcastRtoMarginMs));
         });
 
         AddBroadcastFilesCommand = new RelayCommand(() =>
@@ -1053,13 +1200,27 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             var snap = CloneTransferSnapshot(item);
             _dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () => UpsertTransfer(snap));
         };
-        _engine.DiagnosticLogged += evt => _dispatcher.BeginInvoke(() =>
+        _diagFlushTimer = new System.Windows.Threading.DispatcherTimer(
+            TimeSpan.FromMilliseconds(300),
+            System.Windows.Threading.DispatcherPriority.Background,
+            (_, _) =>
+            {
+                if (_diagDirty && IsDiagnosticsTab)
+                    RefreshDiagnosticLogsText();
+            },
+            _dispatcher);
+        _diagFlushTimer.Stop();
+
+        _engine.DiagnosticLogged += evt =>
         {
-            DiagnosticLogs.Insert(0, evt);
-            while (DiagnosticLogs.Count > 200)
-                DiagnosticLogs.RemoveAt(DiagnosticLogs.Count - 1);
-            RefreshDiagnosticLogsText();
-        });
+            lock (_diagLock)
+            {
+                _diagBuffer.AddFirst(evt);
+                while (_diagBuffer.Count > 200)
+                    _diagBuffer.RemoveLast();
+            }
+            _diagDirty = true;
+        };
 
         foreach (var peer in _engine.GetPeers())
         {
@@ -1070,8 +1231,15 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         foreach (var transfer in _engine.GetRecentTransfers())
             Transfers.Add(new TransferViewModel(transfer));
-        foreach (var evt in _engine.GetDiagnostics().Reverse())
-            DiagnosticLogs.Add(evt);
+        lock (_diagLock)
+        {
+            foreach (var evt in _engine.GetDiagnostics().Reverse())
+            {
+                _diagBuffer.AddLast(evt);
+                if (_diagBuffer.Count >= 200) break;
+            }
+        }
+        _diagDirty = true;
         RefreshDiagnosticLogsText();
 
         RefreshDiagnostics();
@@ -1579,10 +1747,35 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         var previousSelected = _selectedPeer;
         string q = PeerFilterText.Trim();
+
+        // Hide stale offline cached duplicates (same MachineName + IP, different DeviceId) when an online instance exists.
+        // Chat history & trust records are NOT deleted and never silently transferred to the new DeviceId; searching reveals archived entries.
+        var onlineKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrEmpty(q))
+        {
+            foreach (var op in Peers)
+            {
+                if (op.IsOnline && !string.IsNullOrWhiteSpace(op.MachineName) && !string.IsNullOrWhiteSpace(op.Model.IpAddress))
+                    onlineKeys.Add($"{op.MachineName}|{op.Model.IpAddress}");
+            }
+        }
+
         var sorted = Peers
-            .Where(p => string.IsNullOrEmpty(q)
-                || p.EffectiveName.Contains(q, StringComparison.OrdinalIgnoreCase)
-                || p.IpAddress.Contains(q, StringComparison.OrdinalIgnoreCase))
+            .Where(p =>
+            {
+                if (string.IsNullOrEmpty(q))
+                {
+                    if (!p.IsOnline && !p.IsConnected && !p.IsPinned && p.UnreadCount == 0 &&
+                        !string.IsNullOrWhiteSpace(p.MachineName) && !string.IsNullOrWhiteSpace(p.Model.IpAddress) &&
+                        onlineKeys.Contains($"{p.MachineName}|{p.Model.IpAddress}"))
+                    {
+                        return false;
+                    }
+                    return true;
+                }
+                return p.EffectiveName.Contains(q, StringComparison.OrdinalIgnoreCase)
+                    || p.IpAddress.Contains(q, StringComparison.OrdinalIgnoreCase);
+            })
             .OrderByDescending(p => p.IsPinned)
             .ThenByDescending(p => p.IsOnline)
             .ThenByDescending(p => p.UnreadCount)
@@ -1730,7 +1923,22 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private void RefreshDiagnosticLogsText()
     {
-        DiagnosticLogsText = string.Join(Environment.NewLine, DiagnosticLogs.Select(e => e.FormattedLine));
+        _diagDirty = false;
+        var sb = new System.Text.StringBuilder(200 * 120);
+        lock (_diagLock)
+        {
+            foreach (var e in _diagBuffer)
+            {
+                if (sb.Length > 0)
+                    sb.AppendLine();
+                sb.Append(e.TimestampUtc.ToString("HH:mm:ss"))
+                  .Append(" [")
+                  .Append(e.Category)
+                  .Append("] ")
+                  .Append(e.Message);
+            }
+        }
+        DiagnosticLogsText = sb.ToString();
     }
 
     private void RefreshDiagnostics()

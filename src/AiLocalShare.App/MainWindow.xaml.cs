@@ -113,7 +113,7 @@ public partial class MainWindow : Window
 
         // Left navigation rail: compact 52px icon-only rail in narrow mode
         bool narrowRail = width < 680;
-        LeftRailCol.Width = new GridLength(narrowRail ? 52 : 70);
+        LeftRailCol.Width = new GridLength(narrowRail ? 52 : 78);
         var labelVis = narrowRail ? Visibility.Collapsed : Visibility.Visible;
         NavChatLabel.Visibility = labelVis;
         NavTransfersLabel.Visibility = labelVis;

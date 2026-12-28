@@ -64,7 +64,7 @@
             <!-- ==================== BODY GRID ==================== -->
             <Grid Grid.Row="1">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition x:Name="LeftRailCol" Width="70"/>
+                    <ColumnDefinition x:Name="LeftRailCol" Width="78"/>
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
 
@@ -72,18 +72,18 @@
                 <Border Grid.Column="0" Background="{DynamicResource BgSecondaryBrush}"
                         BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0">
                     <DockPanel LastChildFill="False">
-                        <StackPanel DockPanel.Dock="Top" Margin="6,12,6,0">
+                        <StackPanel DockPanel.Dock="Top" Margin="4,12,4,0">
                             <!-- Chat Nav -->
                             <Grid Margin="0,2">
                                 <Border Width="3.5" Height="24" CornerRadius="2" HorizontalAlignment="Left"
                                         Background="{DynamicResource AccentBrush}"
                                         Visibility="{Binding IsChatTab, Converter={StaticResource BoolToVis}}"/>
                                 <Button Style="{StaticResource GhostButtonStyle}" Command="{Binding SwitchTabCommand}" CommandParameter="Chat"
-                                        ToolTip="{Binding [Nav.ChatToolTip], Source={x:Static loc:LocalizationService.Instance}}" Padding="6,10" Margin="4,0,0,0">
+                                        ToolTip="{Binding [Nav.ChatToolTip], Source={x:Static loc:LocalizationService.Instance}}" Padding="4,10" Margin="4,0,0,0">
                                     <StackPanel HorizontalAlignment="Center">
                                         <Path Data="M4,6 C4,4.9 4.9,4 6,4 L18,4 C19.1,4 20,4.9 20,6 L20,14 C20,15.1 19.1,16 18,16 L9,16 L5,20 L5,16 C4.4,16 4,15.1 4,14 Z"
                                               Stroke="{DynamicResource TextPrimaryBrush}" StrokeThickness="1.7" Width="20" Height="20" Stretch="Uniform"/>
-                                        <TextBlock x:Name="NavChatLabel" Text="{Binding [Nav.Chat], Source={x:Static loc:LocalizationService.Instance}}" FontSize="10.5" HorizontalAlignment="Center" Margin="0,3,0,0"/>
+                                        <TextBlock x:Name="NavChatLabel" Text="{Binding [Nav.Chat], Source={x:Static loc:LocalizationService.Instance}}" FontSize="10" HorizontalAlignment="Center" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" MaxWidth="58"/>
                                     </StackPanel>
                                 </Button>
                             </Grid>
@@ -94,11 +94,11 @@
                                         Background="{DynamicResource AccentBrush}"
                                         Visibility="{Binding IsTransfersTab, Converter={StaticResource BoolToVis}}"/>
                                 <Button Style="{StaticResource GhostButtonStyle}" Command="{Binding SwitchTabCommand}" CommandParameter="Transfers"
-                                        ToolTip="{Binding [Nav.TransfersToolTip], Source={x:Static loc:LocalizationService.Instance}}" Padding="6,10" Margin="4,0,0,0">
+                                        ToolTip="{Binding [Nav.TransfersToolTip], Source={x:Static loc:LocalizationService.Instance}}" Padding="4,10" Margin="4,0,0,0">
                                     <StackPanel HorizontalAlignment="Center">
                                         <Path Data="M12,3 L12,15 M7,10 L12,15 L17,10 M5,19 L19,19"
                                               Stroke="{DynamicResource TextPrimaryBrush}" StrokeThickness="1.8" Width="20" Height="20" Stretch="Uniform"/>
-                                        <TextBlock x:Name="NavTransfersLabel" Text="{Binding [Nav.Transfers], Source={x:Static loc:LocalizationService.Instance}}" FontSize="10.5" HorizontalAlignment="Center" Margin="0,3,0,0"/>
+                                        <TextBlock x:Name="NavTransfersLabel" Text="{Binding [Nav.Transfers], Source={x:Static loc:LocalizationService.Instance}}" FontSize="10" HorizontalAlignment="Center" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" MaxWidth="58"/>
                                     </StackPanel>
                                 </Button>
                             </Grid>
@@ -109,11 +109,11 @@
                                         Background="{DynamicResource AccentBrush}"
                                         Visibility="{Binding IsBroadcastTab, Converter={StaticResource BoolToVis}}"/>
                                 <Button Style="{StaticResource GhostButtonStyle}" Command="{Binding SwitchTabCommand}" CommandParameter="Broadcast"
-                                        ToolTip="{Binding [Nav.BroadcastToolTip], Source={x:Static loc:LocalizationService.Instance}}" Padding="6,10" Margin="4,0,0,0">
+                                        ToolTip="{Binding [Nav.BroadcastToolTip], Source={x:Static loc:LocalizationService.Instance}}" Padding="4,10" Margin="4,0,0,0">
                                     <StackPanel HorizontalAlignment="Center">
                                         <Path Data="M4,12 L10,12 L17,6 L17,18 L10,12 M19,9 C20.2,10.5 20.2,13.5 19,15"
                                               Stroke="{DynamicResource TextPrimaryBrush}" StrokeThickness="1.7" Width="20" Height="20" Stretch="Uniform"/>
-                                        <TextBlock x:Name="NavBroadcastLabel" Text="{Binding [Nav.Broadcast], Source={x:Static loc:LocalizationService.Instance}}" FontSize="10.5" HorizontalAlignment="Center" Margin="0,3,0,0"/>
+                                        <TextBlock x:Name="NavBroadcastLabel" Text="{Binding [Nav.Broadcast], Source={x:Static loc:LocalizationService.Instance}}" FontSize="10" HorizontalAlignment="Center" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" MaxWidth="58"/>
                                     </StackPanel>
                                 </Button>
                             </Grid>
@@ -124,11 +124,11 @@
                                         Background="{DynamicResource AccentBrush}"
                                         Visibility="{Binding IsDiagnosticsTab, Converter={StaticResource BoolToVis}}"/>
                                 <Button Style="{StaticResource GhostButtonStyle}" Command="{Binding SwitchTabCommand}" CommandParameter="Diagnostics"
-                                        ToolTip="{Binding [Nav.DiagnosticsToolTip], Source={x:Static loc:LocalizationService.Instance}}" Padding="6,10" Margin="4,0,0,0">
+                                        ToolTip="{Binding [Nav.DiagnosticsToolTip], Source={x:Static loc:LocalizationService.Instance}}" Padding="4,10" Margin="4,0,0,0">
                                     <StackPanel HorizontalAlignment="Center">
                                         <Path Data="M3,12 L7,12 L10,5 L14,19 L17,12 L21,12"
                                               Stroke="{DynamicResource TextPrimaryBrush}" StrokeThickness="1.8" Width="20" Height="20" Stretch="Uniform"/>
-                                        <TextBlock x:Name="NavDiagnosticsLabel" Text="{Binding [Nav.Diagnostics], Source={x:Static loc:LocalizationService.Instance}}" FontSize="10.5" HorizontalAlignment="Center" Margin="0,3,0,0"/>
+                                        <TextBlock x:Name="NavDiagnosticsLabel" Text="{Binding [Nav.Diagnostics], Source={x:Static loc:LocalizationService.Instance}}" FontSize="10" HorizontalAlignment="Center" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" MaxWidth="58"/>
                                     </StackPanel>
                                 </Button>
                             </Grid>
@@ -139,11 +139,11 @@
                                         Background="{DynamicResource AccentBrush}"
                                         Visibility="{Binding IsSettingsTab, Converter={StaticResource BoolToVis}}"/>
                                 <Button Style="{StaticResource GhostButtonStyle}" Command="{Binding SwitchTabCommand}" CommandParameter="Settings"
-                                        ToolTip="{Binding [Nav.SettingsToolTip], Source={x:Static loc:LocalizationService.Instance}}" Padding="6,10" Margin="4,0,0,0">
+                                        ToolTip="{Binding [Nav.SettingsToolTip], Source={x:Static loc:LocalizationService.Instance}}" Padding="4,10" Margin="4,0,0,0">
                                     <StackPanel HorizontalAlignment="Center">
                                         <Path Data="M12,8 A4,4 0 1,1 11.99,8 M12,2 L12,4 M12,20 L12,22 M4.9,4.9 L6.3,6.3 M17.7,17.7 L19.1,19.1 M2,12 L4,12 M20,12 L22,12 M4.9,19.1 L6.3,17.7 M17.7,6.3 L19.1,4.9"
                                               Stroke="{DynamicResource TextPrimaryBrush}" StrokeThickness="1.7" Width="20" Height="20" Stretch="Uniform"/>
-                                        <TextBlock x:Name="NavSettingsLabel" Text="{Binding [Nav.Settings], Source={x:Static loc:LocalizationService.Instance}}" FontSize="10.5" HorizontalAlignment="Center" Margin="0,3,0,0"/>
+                                        <TextBlock x:Name="NavSettingsLabel" Text="{Binding [Nav.Settings], Source={x:Static loc:LocalizationService.Instance}}" FontSize="10" HorizontalAlignment="Center" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" MaxWidth="58"/>
                                     </StackPanel>
                                 </Button>
                             </Grid>
@@ -182,7 +182,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="{Binding [Peers.Title], Source={x:Static loc:LocalizationService.Instance}}" FontSize="16" FontWeight="Bold" VerticalAlignment="Center"/>
+                                <TextBlock Text="{Binding [Peers.Title], Source={x:Static loc:LocalizationService.Instance}}" FontSize="16" FontWeight="Bold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,6,0"/>
                                 <Button Grid.Column="1" Style="{StaticResource GhostButtonStyle}" Command="{Binding RescanCommand}" ToolTip="{Binding [Peers.RescanToolTip], Source={x:Static loc:LocalizationService.Instance}}">
                                     <Path Data="M20,12 A8,8 0 1,1 17.6,6.3 M20,4 L20,9 L15,9"
                                           Stroke="{DynamicResource TextPrimaryBrush}" StrokeThickness="1.8" Width="16" Height="16" Stretch="Uniform"/>
@@ -217,7 +217,7 @@
                                          FontSize="12.5"/>
                                 <TextBlock Text="{Binding [Peers.SearchPlaceholder], Source={x:Static loc:LocalizationService.Instance}}" IsHitTestVisible="False"
                                            Foreground="{DynamicResource TextMutedBrush}" FontSize="12.5"
-                                           Margin="12,0,0,0" VerticalAlignment="Center">
+                                           Margin="12,0,12,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
                                     <TextBlock.Style>
                                         <Style TargetType="TextBlock">
                                             <Setter Property="Visibility" Value="Collapsed"/>
@@ -264,7 +264,16 @@
                                 </ListBox.ItemContainerStyle>
                                 <ListBox.ItemTemplate>
                                     <DataTemplate DataType="{x:Type vm:PeerViewModel}">
-                                        <Grid ToolTip="{Binding [Peers.ItemToolTip], Source={x:Static loc:LocalizationService.Instance}}">
+                                        <Grid ToolTip="{Binding [Peers.ItemToolTip], Source={x:Static loc:LocalizationService.Instance}}"
+                                              Tag="{Binding DataContext, RelativeSource={RelativeSource AncestorType=Window}}"
+                                              ContextMenuService.IsEnabled="{Binding CanRemoveOffline}">
+                                            <Grid.ContextMenu>
+                                                <ContextMenu>
+                                                    <MenuItem Header="{Binding [Peers.RemoveOffline], Source={x:Static loc:LocalizationService.Instance}}"
+                                                              Command="{Binding PlacementTarget.Tag.RemoveOfflinePeerCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                              CommandParameter="{Binding}"/>
+                                                </ContextMenu>
+                                            </Grid.ContextMenu>
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="Auto"/>
                                                 <ColumnDefinition Width="*"/>
@@ -296,30 +305,31 @@
                                                     <Grid.ColumnDefinitions>
                                                         <ColumnDefinition Width="*"/>
                                                         <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="Auto"/>
                                                     </Grid.ColumnDefinitions>
-                                                    <StackPanel Orientation="Horizontal">
-                                                        <TextBlock Text="{Binding EffectiveName}" FontWeight="SemiBold" FontSize="13.5"
-                                                                   Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" MaxWidth="130"/>
-                                                        <TextBlock Text=" 📌" FontSize="11" Visibility="{Binding IsPinned, Converter={StaticResource BoolToVis}}"/>
-                                                    </StackPanel>
-                                                    <TextBlock Grid.Column="1" Text="{Binding LastMessageTimeText}" FontSize="10.5"
+                                                    <TextBlock Text="{Binding EffectiveName}" FontWeight="SemiBold" FontSize="13.5"
+                                                               Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                                    <TextBlock Grid.Column="1" Text=" 📌" FontSize="11" VerticalAlignment="Center" Visibility="{Binding IsPinned, Converter={StaticResource BoolToVis}}"/>
+                                                    <TextBlock Grid.Column="2" Text="{Binding LastMessageTimeText}" FontSize="10.5" Margin="6,0,0,0"
                                                                Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center"/>
                                                 </Grid>
                                                 <TextBlock Text="{Binding Subtitle}" FontSize="11"
                                                            Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" Margin="0,1,0,0"/>
+                                                <TextBlock views:ColorEmojiHelper.InlineText="{Binding LastMessagePreview}" FontSize="11"
+                                                           Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis"
+                                                           Margin="0,2,0,0"
+                                                           Visibility="{Binding LastMessagePreview, Converter={StaticResource NotEmptyToVis}}"/>
                                                 <Grid Margin="0,4,0,0">
                                                     <Grid.ColumnDefinitions>
                                                         <ColumnDefinition Width="*"/>
                                                         <ColumnDefinition Width="Auto"/>
                                                     </Grid.ColumnDefinitions>
-                                                    <TextBlock views:ColorEmojiHelper.InlineText="{Binding LastMessagePreview}" FontSize="11"
-                                                               Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis"
-                                                               VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                                    <DockPanel VerticalAlignment="Center" Margin="0,0,6,0" LastChildFill="True">
+                                                        <Ellipse DockPanel.Dock="Left" Width="7" Height="7" Fill="{Binding ConnectionStateBrush}" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                                        <TextBlock Text="{Binding ConnectionStateLabel}" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}"
+                                                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                                    </DockPanel>
                                                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,6,0">
-                                                            <Ellipse Width="7" Height="7" Fill="{Binding ConnectionStateBrush}" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                                                            <TextBlock Text="{Binding ConnectionStateLabel}" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
-                                                        </StackPanel>
                                                         <Button Content="{Binding [Peers.Connect], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource PrimaryButtonStyle}"
                                                                 Padding="8,2" FontSize="10.5"
                                                                 Visibility="{Binding IsDisconnected, Converter={StaticResource BoolToVis}}"
@@ -872,8 +882,41 @@
                                     </StackPanel>
 
                                     <StackPanel Margin="0,10,0,2">
-                                        <TextBlock Text="{Binding [Settings.BroadcastRateLimit], Source={x:Static loc:LocalizationService.Instance}}" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                        <DockPanel Margin="0,0,0,4">
+                                            <Button DockPanel.Dock="Right" Content="{Binding [Settings.ResetBroadcastTuning], Source={x:Static loc:LocalizationService.Instance}}"
+                                                    Style="{StaticResource GhostButtonStyle}" Command="{Binding ResetBroadcastTuningCommand}" Padding="8,2" FontSize="11"/>
+                                            <TextBlock Text="{Binding [Settings.BroadcastRateLimit], Source={x:Static loc:LocalizationService.Instance}}" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                        </DockPanel>
                                         <TextBox Style="{StaticResource ModernTextBoxStyle}" Text="{Binding BroadcastRateLimitKBps, UpdateSourceTrigger=LostFocus}" Width="120" HorizontalAlignment="Left"/>
+
+                                        <UniformGrid Columns="3" Margin="0,8,0,0">
+                                            <StackPanel Margin="0,0,6,0">
+                                                <TextBlock Text="{Binding [Settings.BroadcastMinCwnd], Source={x:Static loc:LocalizationService.Instance}}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" Margin="0,0,0,2"/>
+                                                <TextBox Style="{StaticResource ModernTextBoxStyle}" Text="{Binding BroadcastMinCwnd, UpdateSourceTrigger=LostFocus}"/>
+                                            </StackPanel>
+                                            <StackPanel Margin="3,0">
+                                                <TextBlock Text="{Binding [Settings.BroadcastInitialCwnd], Source={x:Static loc:LocalizationService.Instance}}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" Margin="0,0,0,2"/>
+                                                <TextBox Style="{StaticResource ModernTextBoxStyle}" Text="{Binding BroadcastInitialCwnd, UpdateSourceTrigger=LostFocus}"/>
+                                            </StackPanel>
+                                            <StackPanel Margin="6,0,0,0">
+                                                <TextBlock Text="{Binding [Settings.BroadcastMaxCwnd], Source={x:Static loc:LocalizationService.Instance}}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" Margin="0,0,0,2"/>
+                                                <TextBox Style="{StaticResource ModernTextBoxStyle}" Text="{Binding BroadcastMaxCwnd, UpdateSourceTrigger=LostFocus}"/>
+                                            </StackPanel>
+                                        </UniformGrid>
+                                        <UniformGrid Columns="3" Margin="0,6,0,0">
+                                            <StackPanel Margin="0,0,6,0">
+                                                <TextBlock Text="{Binding [Settings.BroadcastMinRto], Source={x:Static loc:LocalizationService.Instance}}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" Margin="0,0,0,2"/>
+                                                <TextBox Style="{StaticResource ModernTextBoxStyle}" Text="{Binding BroadcastMinRtoMs, UpdateSourceTrigger=LostFocus}"/>
+                                            </StackPanel>
+                                            <StackPanel Margin="3,0">
+                                                <TextBlock Text="{Binding [Settings.BroadcastMaxRto], Source={x:Static loc:LocalizationService.Instance}}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" Margin="0,0,0,2"/>
+                                                <TextBox Style="{StaticResource ModernTextBoxStyle}" Text="{Binding BroadcastMaxRtoMs, UpdateSourceTrigger=LostFocus}"/>
+                                            </StackPanel>
+                                            <StackPanel Margin="6,0,0,0">
+                                                <TextBlock Text="{Binding [Settings.BroadcastRtoMargin], Source={x:Static loc:LocalizationService.Instance}}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" Margin="0,0,0,2"/>
+                                                <TextBox Style="{StaticResource ModernTextBoxStyle}" Text="{Binding BroadcastRtoMarginMs, UpdateSourceTrigger=LostFocus}"/>
+                                            </StackPanel>
+                                        </UniformGrid>
                                     </StackPanel>
 
                                     <UniformGrid Columns="3" Margin="0,12,0,12">

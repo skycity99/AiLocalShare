@@ -124,18 +124,36 @@ public sealed class LocalizationService : INotifyPropertyChanged
         try
         {
             var path = Path.Combine(AppContext.BaseDirectory, "Locales", $"{langCode}.json");
-            if (!File.Exists(path))
-                return new Dictionary<string, string>(StringComparer.Ordinal);
-
-            var json = File.ReadAllText(path);
-            var dict = JsonSerializer.Deserialize<Dictionary<string, string>>(json);
-            return dict is not null
-                ? new Dictionary<string, string>(dict, StringComparer.Ordinal)
-                : new Dictionary<string, string>(StringComparer.Ordinal);
+            if (File.Exists(path))
+            {
+                var json = File.ReadAllText(path);
+                var dict = JsonSerializer.Deserialize<Dictionary<string, string>>(json);
+                if (dict is not null && dict.Count > 0)
+                    return new Dictionary<string, string>(dict, StringComparer.Ordinal);
+            }
         }
         catch
         {
-            return new Dictionary<string, string>(StringComparer.Ordinal);
+            // Fall through to embedded resource
         }
+
+        try
+        {
+            var asm = typeof(LocalizationService).Assembly;
+            var resName = $"AiLocalShare.App.Locales.{langCode}.json";
+            using var stream = asm.GetManifestResourceStream(resName);
+            if (stream is not null)
+            {
+                var dict = JsonSerializer.Deserialize<Dictionary<string, string>>(stream);
+                if (dict is not null && dict.Count > 0)
+                    return new Dictionary<string, string>(dict, StringComparer.Ordinal);
+            }
+        }
+        catch
+        {
+            // Ignore resource load errors
+        }
+
+        return new Dictionary<string, string>(StringComparer.Ordinal);
     }
 }

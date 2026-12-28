@@ -62,6 +62,12 @@ public sealed class AppSettings
     public int UdpTransportPort { get; set; } = 45680;
     public TransportPreference TransportPreference { get; set; } = TransportPreference.Auto;
     public int BroadcastRateLimitKBps { get; set; } = 96;
+    public int BroadcastMinCwnd { get; set; } = 4;
+    public int BroadcastInitialCwnd { get; set; } = 8;
+    public int BroadcastMaxCwnd { get; set; } = 24;
+    public int BroadcastMinRtoMs { get; set; } = 450;
+    public int BroadcastMaxRtoMs { get; set; } = 3000;
+    public int BroadcastRtoMarginMs { get; set; } = 150;
 
     // Behavior & Notifications
     public bool MinimizeToTrayOnClose { get; set; } = true;

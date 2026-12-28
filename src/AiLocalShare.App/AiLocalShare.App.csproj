@@ -23,6 +23,7 @@
     <Content Include="Locales\*.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <EmbeddedResource Include="Locales\*.json" LogicalName="AiLocalShare.App.Locales.%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

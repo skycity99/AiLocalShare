@@ -116,7 +116,14 @@
   "Settings.TransportForceUdp": "Force Reliable UDP (Text & files over UDP)",
   "Settings.TransportBroadcastUdp": "Broadcast/Multicast Mode (AP-isolated Wi-Fi, encrypted)",
   "Settings.TransportTcpOnly": "TCP Only (No UDP fallback)",
-  "Settings.BroadcastRateLimit": "Broadcast/Multicast Rate Limit (KB/s, default 96)",
+  "Settings.BroadcastRateLimit": "Broadcast/Multicast Rate Limit (KB/s, live)",
+  "Settings.BroadcastMinCwnd": "Min cwnd",
+  "Settings.BroadcastInitialCwnd": "Initial cwnd",
+  "Settings.BroadcastMaxCwnd": "Max cwnd",
+  "Settings.BroadcastMinRto": "Min RTO (ms)",
+  "Settings.BroadcastMaxRto": "Max RTO (ms)",
+  "Settings.BroadcastRtoMargin": "RTO Margin (ms)",
+  "Settings.ResetBroadcastTuning": "Reset Defaults",
   "Settings.DiscoveryPort": "UDP Discovery Port",
   "Settings.TcpPort": "TCP Listen Port",
   "Settings.UdpPort": "UDP Fallback Port",
@@ -361,5 +368,6 @@
   "Security.VerifyBanner": "First connection: compare 6-digit safety code on both sides: {0} (FP {1})",
   "Security.ChangedBanner": "WARNING: Peer identity key CHANGED (reinstall or possible MITM). New SAS: {0} (FP {1})",
   "Security.TrustSavedStatus": "Peer identity fingerprint verified & pinned",
-  "Security.TrustResetStatus": "Peer identity trust cleared"
+  "Security.TrustResetStatus": "Peer identity trust cleared",
+  "Peers.RemoveOffline": "Remove offline device"
 }

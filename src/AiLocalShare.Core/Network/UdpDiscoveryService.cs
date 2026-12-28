@@ -38,7 +38,24 @@ public sealed class UdpDiscoveryService : IDisposable
     private CancellationTokenSource? _cts;
     private Task? _listenTask;
     private Task? _broadcastTask;
+    private long _jsonRxCount;
+    private long _jsonBadCount;
+    private long _rbRxCount;
+    private long _lastJsonRx;
+    private long _lastJsonBad;
+    private long _lastRbRx;
     private bool _disposed;
+
+    public (long DeltaJsonRx, long DeltaJsonBad, long DeltaRbRx) TakeRxCountersSnapshot()
+    {
+        long jr = Interlocked.Read(ref _jsonRxCount);
+        long jb = Interlocked.Read(ref _jsonBadCount);
+        long rr = Interlocked.Read(ref _rbRxCount);
+        return (
+            Math.Max(0, jr - Interlocked.Exchange(ref _lastJsonRx, jr)),
+            Math.Max(0, jb - Interlocked.Exchange(ref _lastJsonBad, jb)),
+            Math.Max(0, rr - Interlocked.Exchange(ref _lastRbRx, rr)));
+    }
 
     public bool IsListening { get; private set; }
     public bool BroadcastEnabled { get; private set; }
@@ -469,12 +486,17 @@ public sealed class UdpDiscoveryService : IDisposable
                 var result = await client.ReceiveAsync(ct).ConfigureAwait(false);
                 if (result.Buffer.Length >= 2 && result.Buffer[0] == (byte)'R' && result.Buffer[1] == (byte)'B')
                 {
+                    Interlocked.Increment(ref _rbRxCount);
                     RawBroadcastPacketReceived?.Invoke(result.Buffer, result.RemoteEndPoint);
                     continue;
                 }
                 if (result.Buffer.Length == 0 || result.Buffer[0] != (byte)'{')
+                {
+                    Interlocked.Increment(ref _jsonBadCount);
                     continue;
+                }
 
+                Interlocked.Increment(ref _jsonRxCount);
                 var packet = JsonSerializer.Deserialize<DiscoveryPacket>(result.Buffer);
                 if (packet is null || packet.Magic != "AILS_DISC_V1")
                     continue;

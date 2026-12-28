@@ -71,6 +71,14 @@ public sealed class PeerSession : IDisposable
             _ => (0, 0, 0, 0)
         };
 
+    public UdpStreamPerfSnapshot? TakeUdpPerfSnapshot() =>
+        _underlyingTransport switch
+        {
+            ReliableUdpStream rudp => rudp.GetPerfSnapshotAndResetInterval(),
+            BroadcastUdpStream br => br.GetPerfSnapshotAndResetInterval(),
+            _ => null
+        };
+
     public event Func<PeerSession, FrameType, byte[], Task>? FrameReceived;
     public event Action<PeerSession>? StatsUpdated;
     public event Action<PeerSession, string?>? Disconnected;
