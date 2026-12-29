@@ -964,7 +964,18 @@
                             <TextBlock Text="{Binding Peer.Initials}" Foreground="White" FontWeight="Bold" FontSize="15"
                                        HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
-                        <Image Source="{Binding Host.CallManager.RemoteVideoBitmap}" Stretch="UniformToFill"/>
+                        <Image Source="{Binding Host.CallManager.RemoteVideoBitmap}">
+                            <Image.Style>
+                                <Style TargetType="Image">
+                                    <Setter Property="Stretch" Value="UniformToFill"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Host.CallManager.RemoteScreenSharing}" Value="True">
+                                            <Setter Property="Stretch" Value="Uniform"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Image.Style>
+                        </Image>
 
                         <!-- Top badge: Duration & Live indicator -->
                         <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8,8,0,0"

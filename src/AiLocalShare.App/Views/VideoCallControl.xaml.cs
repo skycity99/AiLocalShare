@@ -21,6 +21,7 @@ public partial class VideoCallControl : System.Windows.Controls.UserControl
 {
     private readonly DispatcherTimer _hudRefreshTimer;
     private bool _showHud = true;
+    private bool _lastRemoteScreenSharing;
     private bool _isDraggingSelfView;
     private WpfPoint _dragStart;
     private double _dragOrigX;
@@ -104,6 +105,32 @@ public partial class VideoCallControl : System.Windows.Controls.UserControl
         ScreenShareBtn.Background = new WpfBrush(mgr.IsScreenSharing ? WpfColor.FromRgb(34, 197, 94) : WpfColor.FromArgb(40, 255, 255, 255));
         RecordBtn.Background = new WpfBrush(mgr.IsRecording ? WpfColor.FromRgb(220, 38, 38) : WpfColor.FromArgb(40, 255, 255, 255));
 
+        // Remote screen share indicator & auto-fit so shared text is never cropped
+        bool remoteSharing = isThisPeer && mgr.State == CallState.Active && mgr.RemoteScreenSharing;
+        RemoteSharePill.Visibility = remoteSharing ? Visibility.Visible : Visibility.Collapsed;
+        if (remoteSharing && !_lastRemoteScreenSharing)
+        {
+            RemoteVideoImage.Stretch = Stretch.Uniform;
+            StretchToggleBtn.Content = "⤢ Fill";
+        }
+        _lastRemoteScreenSharing = remoteSharing;
+
+        // Local self-view adapts cleanly between camera & shared screen/window
+        if (mgr.IsScreenSharing)
+        {
+            SelfViewImage.Stretch = Stretch.Uniform;
+            SelfViewContainer.BorderBrush = new WpfBrush(WpfColor.FromRgb(34, 197, 94));
+            SelfViewLabelText.Text = string.Format(
+                LocalizationService.Instance["Call.SharingNowFormat"],
+                mgr.ActiveShareDisplayName);
+        }
+        else
+        {
+            SelfViewImage.Stretch = Stretch.UniformToFill;
+            SelfViewContainer.BorderBrush = new WpfBrush(WpfColor.FromArgb(77, 255, 255, 255));
+            SelfViewLabelText.Text = LocalizationService.Instance["Call.SelfViewLabel"];
+        }
+
         // Gentle auto-dim dock after 4s idle during active call
         if (inCall && mgr.State == CallState.Active && LiveConfigPopover.Visibility != Visibility.Visible)
         {
@@ -156,7 +183,46 @@ public partial class VideoCallControl : System.Windows.Controls.UserControl
     private void OnToggleSystemAudioClicked(object sender, RoutedEventArgs e) => CallMgr?.ToggleSystemAudio();
     private void OnToggleCamClicked(object sender, RoutedEventArgs e) => CallMgr?.ToggleCamera();
     private void OnToggleSpeakerClicked(object sender, RoutedEventArgs e) => CallMgr?.ToggleSpeakerMute();
-    private void OnToggleScreenShareClicked(object sender, RoutedEventArgs e) => CallMgr?.ToggleScreenShare();
+    private void OnOpenScreenSharePickerClicked(object sender, RoutedEventArgs e)
+    {
+        if (CallMgr is null) return;
+        CallMgr.OpenScreenSharePicker(Window.GetWindow(this));
+    }
+
+    private void OnScreenShareMenuClicked(object sender, RoutedEventArgs e)
+    {
+        if (CallMgr is null) return;
+        var menu = new ContextMenu { PlacementTarget = sender as UIElement };
+
+        var pickItem = new MenuItem
+        {
+            Header = "🖥 " + LocalizationService.Instance["Call.SharePickerTitle"] + "..."
+        };
+        pickItem.Click += (_, _) => CallMgr.OpenScreenSharePicker(Window.GetWindow(this));
+        menu.Items.Add(pickItem);
+
+        var sysItem = new MenuItem
+        {
+            Header = "🎵 " + LocalizationService.Instance["Call.ShareIncludeSound"],
+            IsCheckable = true,
+            IsChecked = CallMgr.IsSystemAudioEnabled
+        };
+        sysItem.Click += (_, _) => CallMgr.ToggleSystemAudio();
+        menu.Items.Add(sysItem);
+
+        if (CallMgr.IsScreenSharing)
+        {
+            menu.Items.Add(new Separator());
+            var stopItem = new MenuItem
+            {
+                Header = "⏹ " + LocalizationService.Instance["Call.StopShare"]
+            };
+            stopItem.Click += (_, _) => CallMgr.StopScreenShare();
+            menu.Items.Add(stopItem);
+        }
+
+        menu.IsOpen = true;
+    }
     private void OnSnapshotClicked(object sender, RoutedEventArgs e) => CallMgr?.CaptureRemoteSnapshot();
     private void OnToggleRecordClicked(object sender, RoutedEventArgs e) => CallMgr?.ToggleRecording();
     private async void OnHangupClicked(object sender, RoutedEventArgs e)
@@ -361,8 +427,14 @@ public partial class VideoCallControl : System.Windows.Controls.UserControl
         sys.Click += OnToggleSystemAudioClicked; menu.Items.Add(sys);
         var spk = new MenuItem { Header = "🔊 靜音 / 開啟喇叭", IsCheckable = true, IsChecked = CallMgr?.IsSpeakerMuted == true };
         spk.Click += OnToggleSpeakerClicked; menu.Items.Add(spk);
-        var share = new MenuItem { Header = "🖥 分享螢幕畫面", IsCheckable = true, IsChecked = CallMgr?.IsScreenSharing == true };
-        share.Click += OnToggleScreenShareClicked; menu.Items.Add(share);
+        var share = new MenuItem { Header = "🖥 " + LocalizationService.Instance["Call.SharePickerTitle"] + "..." };
+        share.Click += OnOpenScreenSharePickerClicked; menu.Items.Add(share);
+        if (CallMgr?.IsScreenSharing == true)
+        {
+            var stopShare = new MenuItem { Header = "⏹ " + LocalizationService.Instance["Call.StopShare"] };
+            stopShare.Click += (_, _) => CallMgr?.StopScreenShare();
+            menu.Items.Add(stopShare);
+        }
         menu.Items.Add(new Separator());
         var snap = new MenuItem { Header = "📸 擷取畫面截圖" }; snap.Click += OnSnapshotClicked; menu.Items.Add(snap);
         var rec = new MenuItem { Header = CallMgr?.IsRecording == true ? "⏹ 停止錄製 MP4" : "⏺ 開始錄製 MP4" };

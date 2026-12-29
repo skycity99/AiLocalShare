@@ -18,7 +18,8 @@ public sealed class RawVideoFrame
 
 /// <summary>
 /// Captures frames from either a Windows camera (Media Foundation IMFSourceReader)
-/// or the primary screen (for live screen-sharing over the video pipeline).
+/// or a selected desktop monitor / application window via Windows Graphics Capture (WGC)
+/// with automatic GDI/PrintWindow fallback.
 /// Outputs uniform top-down BGRA32 frames ready for both WPF preview and video encoding.
 /// </summary>
 public sealed class VideoCaptureSource : IDisposable
@@ -31,6 +32,7 @@ public sealed class VideoCaptureSource : IDisposable
 
     public string CameraId { get; private set; } = string.Empty;
     public VideoSourceMode SourceMode { get; private set; } = VideoSourceMode.Camera;
+    public ScreenShareTarget? ActiveShareTarget { get; private set; }
     public int TargetWidth { get; private set; } = 1280;
     public int TargetHeight { get; private set; } = 720;
     public int TargetFps { get; private set; } = 30;
@@ -41,6 +43,7 @@ public sealed class VideoCaptureSource : IDisposable
 
     public event Action<RawVideoFrame>? FrameCaptured;
     public event Action<string>? CaptureError;
+    public event Action? ShareTargetClosed;
 
     public VideoCaptureSource(Action<string, string> log)
     {
@@ -52,7 +55,8 @@ public sealed class VideoCaptureSource : IDisposable
         string cameraId,
         int width,
         int height,
-        int fps)
+        int fps,
+        ScreenShareTarget? shareTarget = null)
     {
         Stop();
 
@@ -61,6 +65,7 @@ public sealed class VideoCaptureSource : IDisposable
             if (_disposed) return;
             SourceMode = mode;
             CameraId = cameraId;
+            ActiveShareTarget = mode == VideoSourceMode.Screen ? shareTarget : null;
             TargetWidth = width;
             TargetHeight = height;
             TargetFps = Math.Clamp(fps, 5, 60);
@@ -234,61 +239,236 @@ public sealed class VideoCaptureSource : IDisposable
 
     private void ScreenCaptureLoop(CancellationToken ct)
     {
-        var bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+        var target = ActiveShareTarget;
+        if (target is null)
+        {
+            target = ScreenShareEnumerator.EnumerateMonitors().FirstOrDefault();
+            if (target is null)
+            {
+                var bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+                target = new ScreenShareTarget(
+                    ScreenShareTargetKind.Monitor, 0, "mon:primary", "主螢幕",
+                    $"{bounds.Width} × {bounds.Height}", bounds.Width, bounds.Height,
+                    IsPrimary: true, Left: bounds.Left, Top: bounds.Top);
+            }
+        }
+
         int intervalMs = Math.Max(16, 1000 / TargetFps);
-        _log("SCREEN", $"Screen share stream started: {bounds.Width}x{bounds.Height} -> {TargetWidth}x{TargetHeight}@{TargetFps}fps");
 
-        using var rawBmp = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppArgb);
-        using var scaledBmp = new Bitmap(TargetWidth, TargetHeight, PixelFormat.Format32bppArgb);
-        using var gRaw = Graphics.FromImage(rawBmp);
-        using var gScaled = Graphics.FromImage(scaledBmp);
-        gScaled.InterpolationMode = InterpolationMode.Bilinear;
-        gScaled.CompositingMode = CompositingMode.SourceCopy;
+        // Prefer Windows Graphics Capture (WGC) for crisp occlusion-free window/desktop sharing
+        if (target.Handle != 0 && WgcCaptureSession.IsSupported())
+        {
+            if (TryRunWgcLoop(target, intervalMs, ct))
+                return;
 
-        while (!ct.IsCancellationRequested)
+            if (ct.IsCancellationRequested)
+                return;
+
+            _log("WGC", "Falling back to GDI/PrintWindow screen capture.");
+        }
+
+        GdiScreenCaptureLoop(target, intervalMs, ct);
+    }
+
+    private bool TryRunWgcLoop(ScreenShareTarget target, int intervalMs, CancellationToken ct)
+    {
+        using var wgc = new WgcCaptureSession(_log);
+        long lastEmitTicks = 0;
+
+        if (!wgc.Start(target, TargetWidth, TargetHeight))
+            return false;
+
+        _log("SCREEN", $"Screen share stream active (WGC): {target.Kind} '{target.DisplayName}' -> {TargetWidth}x{TargetHeight}@{TargetFps}fps");
+
+        while (!ct.IsCancellationRequested && !wgc.IsClosed)
         {
             long start = Environment.TickCount64;
-            try
-            {
-                gRaw.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, bounds.Size, CopyPixelOperation.SourceCopy);
-                gScaled.DrawImage(rawBmp, 0, 0, TargetWidth, TargetHeight);
 
-                var rect = new Rectangle(0, 0, TargetWidth, TargetHeight);
-                var data = scaledBmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-                try
-                {
-                    int byteCount = TargetWidth * TargetHeight * 4;
-                    var buf = new byte[byteCount];
-                    int srcStride = data.Stride;
-                    int dstStride = TargetWidth * 4;
-                    for (int y = 0; y < TargetHeight; y++)
-                    {
-                        Marshal.Copy(data.Scan0 + y * srcStride, buf, y * dstStride, dstStride);
-                    }
-                    FrameCaptured?.Invoke(new RawVideoFrame
-                    {
-                        Width = TargetWidth,
-                        Height = TargetHeight,
-                        BgraData = buf,
-                        TimestampMs = start
-                    });
-                }
-                finally
-                {
-                    scaledBmp.UnlockBits(data);
-                }
-            }
-            catch (Exception ex)
+            if (target.Kind == ScreenShareTargetKind.Window && !ScreenShareEnumerator.IsWindowAlive(target.Handle))
             {
-                _log("SCREEN", $"Screen frame error: {ex.Message}");
+                _log("SCREEN", $"Shared target closed: '{target.DisplayName}'");
+                ShareTargetClosed?.Invoke();
+                break;
+            }
+
+            var frame = wgc.TryCaptureNextFrame();
+            if (frame is not null)
+            {
+                lastEmitTicks = start;
+                FrameCaptured?.Invoke(frame);
+            }
+            else if (wgc.LastFrameData is { Length: > 0 } last && start - lastEmitTicks >= 600)
+            {
+                // Keepalive emit when static so late keyframes / UI always receive the latest image
+                lastEmitTicks = start;
+                FrameCaptured?.Invoke(new RawVideoFrame
+                {
+                    Width = wgc.LastFrameWidth,
+                    Height = wgc.LastFrameHeight,
+                    BgraData = last,
+                    TimestampMs = start
+                });
             }
 
             int elapsed = (int)(Environment.TickCount64 - start);
-            int sleep = intervalMs - elapsed;
-            if (sleep > 1)
+            int sleep = Math.Max(4, intervalMs - elapsed);
+            try { Task.Delay(sleep, ct).Wait(ct); } catch { break; }
+        }
+
+        if (!ct.IsCancellationRequested && wgc.IsClosed)
+        {
+            _log("SCREEN", $"Shared target closed: '{target.DisplayName}'");
+            ShareTargetClosed?.Invoke();
+        }
+
+        return true;
+    }
+
+    private void GdiScreenCaptureLoop(ScreenShareTarget target, int intervalMs, CancellationToken ct)
+    {
+        _log("SCREEN", $"Screen share stream active (GDI): {target.Kind} '{target.DisplayName}' -> {TargetWidth}x{TargetHeight}@{TargetFps}fps");
+
+        int bufBytes = TargetWidth * TargetHeight * 4;
+        var ringBuffers = new byte[4][];
+        for (int i = 0; i < ringBuffers.Length; i++)
+            ringBuffers[i] = new byte[bufBytes];
+        int ringIdx = 0;
+        byte[]? lastValidFrame = null;
+        long lastEmitTicks = 0;
+
+        Bitmap? monitorBmp = null;
+        Graphics? monitorG = null;
+        int monitorW = 0, monitorH = 0;
+
+        try
+        {
+            while (!ct.IsCancellationRequested)
             {
-                try { Task.Delay(sleep, ct).Wait(ct); } catch { break; }
+                long start = Environment.TickCount64;
+                try
+                {
+                    if (target.Kind == ScreenShareTargetKind.Monitor)
+                    {
+                        ScreenShareEnumerator.RECT rect;
+                        if (target.Handle == 0 || !ScreenShareEnumerator.TryGetMonitorPhysicalBounds(target.Handle, out rect))
+                        {
+                            var b = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+                            rect = new ScreenShareEnumerator.RECT { left = b.Left, top = b.Top, right = b.Right, bottom = b.Bottom };
+                        }
+
+                        int sw = Math.Max(1, rect.right - rect.left);
+                        int sh = Math.Max(1, rect.bottom - rect.top);
+                        if (monitorBmp is null || monitorW != sw || monitorH != sh)
+                        {
+                            monitorG?.Dispose();
+                            monitorBmp?.Dispose();
+                            monitorW = sw;
+                            monitorH = sh;
+                            monitorBmp = new Bitmap(sw, sh, PixelFormat.Format32bppArgb);
+                            monitorG = Graphics.FromImage(monitorBmp);
+                        }
+
+                        monitorG!.CopyFromScreen(rect.left, rect.top, 0, 0, new System.Drawing.Size(sw, sh), CopyPixelOperation.SourceCopy);
+                        ScreenShareEnumerator.DrawCursorOnGraphics(monitorG, rect.left, rect.top);
+
+                        var data = monitorBmp.LockBits(new Rectangle(0, 0, sw, sh), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                        try
+                        {
+                            byte[] dst = ringBuffers[ringIdx];
+                            ringIdx = (ringIdx + 1) % ringBuffers.Length;
+                            ScreenShareEnumerator.ScaleLetterboxBgra(data.Scan0, sw, sh, data.Stride, dst, TargetWidth, TargetHeight);
+                            lastValidFrame = dst;
+                            lastEmitTicks = start;
+                            FrameCaptured?.Invoke(new RawVideoFrame
+                            {
+                                Width = TargetWidth,
+                                Height = TargetHeight,
+                                BgraData = dst,
+                                TimestampMs = start
+                            });
+                        }
+                        finally
+                        {
+                            monitorBmp.UnlockBits(data);
+                        }
+                    }
+                    else
+                    {
+                        if (!ScreenShareEnumerator.IsWindowAlive(target.Handle))
+                        {
+                            _log("SCREEN", $"Shared window closed: '{target.DisplayName}'");
+                            ShareTargetClosed?.Invoke();
+                            break;
+                        }
+
+                        if (ScreenShareEnumerator.IsWindowMinimized(target.Handle))
+                        {
+                            if (lastValidFrame is not null && start - lastEmitTicks >= 600)
+                            {
+                                lastEmitTicks = start;
+                                FrameCaptured?.Invoke(new RawVideoFrame
+                                {
+                                    Width = TargetWidth,
+                                    Height = TargetHeight,
+                                    BgraData = lastValidFrame,
+                                    TimestampMs = start
+                                });
+                            }
+                        }
+                        else if (ScreenShareEnumerator.CaptureWindowGdi(target.Handle, out var winBmp, out int ox, out int oy) && winBmp is not null)
+                        {
+                            try
+                            {
+                                using (var gWin = Graphics.FromImage(winBmp))
+                                    ScreenShareEnumerator.DrawCursorOnGraphics(gWin, ox, oy);
+
+                                int sw = winBmp.Width;
+                                int sh = winBmp.Height;
+                                var data = winBmp.LockBits(new Rectangle(0, 0, sw, sh), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                                try
+                                {
+                                    byte[] dst = ringBuffers[ringIdx];
+                                    ringIdx = (ringIdx + 1) % ringBuffers.Length;
+                                    ScreenShareEnumerator.ScaleLetterboxBgra(data.Scan0, sw, sh, data.Stride, dst, TargetWidth, TargetHeight);
+                                    lastValidFrame = dst;
+                                    lastEmitTicks = start;
+                                    FrameCaptured?.Invoke(new RawVideoFrame
+                                    {
+                                        Width = TargetWidth,
+                                        Height = TargetHeight,
+                                        BgraData = dst,
+                                        TimestampMs = start
+                                    });
+                                }
+                                finally
+                                {
+                                    winBmp.UnlockBits(data);
+                                }
+                            }
+                            finally
+                            {
+                                winBmp.Dispose();
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _log("SCREEN", $"Screen frame error: {ex.Message}");
+                }
+
+                int elapsed = (int)(Environment.TickCount64 - start);
+                int sleep = intervalMs - elapsed;
+                if (sleep > 1)
+                {
+                    try { Task.Delay(sleep, ct).Wait(ct); } catch { break; }
+                }
             }
+        }
+        finally
+        {
+            monitorG?.Dispose();
+            monitorBmp?.Dispose();
         }
     }
 

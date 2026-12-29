@@ -51,6 +51,26 @@ public enum VideoSourceMode
     Screen
 }
 
+public enum ScreenShareTargetKind
+{
+    Monitor,
+    Window
+}
+
+public sealed record ScreenShareTarget(
+    ScreenShareTargetKind Kind,
+    nint Handle,
+    string Id,
+    string DisplayName,
+    string SubLabel,
+    int Width,
+    int Height,
+    bool IsPrimary = false,
+    bool IsMinimized = false,
+    bool IsCurrentApp = false,
+    int Left = 0,
+    int Top = 0);
+
 public sealed record MediaDeviceInfo(
     string Id,
     string Name,

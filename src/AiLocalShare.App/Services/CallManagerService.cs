@@ -6,8 +6,10 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using AiLocalShare.App.Localization;
 using AiLocalShare.App.Media;
 using AiLocalShare.App.ViewModels;
+using AiLocalShare.App.Views;
 using AiLocalShare.Core;
 using AiLocalShare.Core.Models;
 using AiLocalShare.Core.Network;
@@ -116,6 +118,25 @@ public sealed class CallManagerService : ObservableObject, IDisposable
         get => _isScreenSharing;
         private set => SetProperty(ref _isScreenSharing, value);
     }
+
+    private ScreenShareTarget? _activeShareTarget;
+    public ScreenShareTarget? ActiveShareTarget
+    {
+        get => _activeShareTarget;
+        private set => SetProperty(ref _activeShareTarget, value);
+    }
+
+    private string _activeShareDisplayName = string.Empty;
+    public string ActiveShareDisplayName
+    {
+        get => _activeShareDisplayName;
+        private set => SetProperty(ref _activeShareDisplayName, value);
+    }
+
+    private bool _wasCameraEnabledBeforeShare;
+    private long _captureSwitchVersion;
+    private ScreenShareControlBarWindow? _shareControlBar;
+    private ScreenSharePickerWindow? _sharePickerWindow;
 
     private bool _remoteCameraEnabled = true;
     public bool RemoteCameraEnabled
@@ -261,6 +282,7 @@ public sealed class CallManagerService : ObservableObject, IDisposable
 
         _capture.FrameCaptured += OnLocalFrameCaptured;
         _capture.CaptureError += err => _engine.LogMediaDiagnostic("CAM", err);
+        _capture.ShareTargetClosed += OnShareTargetClosed;
         _audio.AudioPacketEncoded += OnLocalAudioEncoded;
         _audio.LocalPcmCaptured += pcm => { if (_recorder.IsRecording) _recorder.WriteAudioPcm(pcm); };
         _audio.RemotePcmPlayed += pcm => { if (_recorder.IsRecording) _recorder.WriteAudioPcm(pcm); };
@@ -319,6 +341,9 @@ public sealed class CallManagerService : ObservableObject, IDisposable
         IsMicMuted = false;
         IsSpeakerMuted = false;
         IsScreenSharing = false;
+        ActiveShareTarget = null;
+        ActiveShareDisplayName = string.Empty;
+        _wasCameraEnabledBeforeShare = false;
         IsSystemAudioEnabled = s.ShareSystemAudioDefault;
         RemoteCameraEnabled = true;
         RemoteMicMuted = false;
@@ -375,6 +400,9 @@ public sealed class CallManagerService : ObservableObject, IDisposable
         IsMicMuted = false;
         IsSpeakerMuted = false;
         IsScreenSharing = false;
+        ActiveShareTarget = null;
+        ActiveShareDisplayName = string.Empty;
+        _wasCameraEnabledBeforeShare = false;
         IsSystemAudioEnabled = _engine.Settings.ShareSystemAudioDefault;
         RemoteCameraEnabled = invite.VideoEnabled;
         RemoteSystemAudioEnabled = false;
@@ -492,39 +520,224 @@ public sealed class CallManagerService : ObservableObject, IDisposable
     public void ToggleCamera()
     {
         if (State is not (CallState.Active or CallState.OutgoingRinging)) return;
+
+        if (IsScreenSharing)
+        {
+            StopScreenShare(restoreCamera: false);
+            return;
+        }
+
         IsCameraEnabled = !IsCameraEnabled;
         if (IsCameraEnabled)
         {
-            _capture.Start(
-                IsScreenSharing ? VideoSourceMode.Screen : VideoSourceMode.Camera,
-                _engine.Settings.PreferredCameraId,
-                _videoWidth,
-                _videoHeight,
-                _videoFps);
-            _videoEncoder.RequestKeyframe();
+            long ver = Interlocked.Increment(ref _captureSwitchVersion);
+            string camId = _engine.Settings.PreferredCameraId;
+            int w = _videoWidth, h = _videoHeight, fps = _videoFps;
+            _capture.MirrorHorizontal = _engine.Settings.MirrorLocalPreview;
+            _ = Task.Run(() =>
+            {
+                if (ver != Volatile.Read(ref _captureSwitchVersion) || State is not (CallState.Active or CallState.OutgoingRinging)) return;
+                _capture.Start(VideoSourceMode.Camera, camId, w, h, fps);
+                _videoEncoder.RequestKeyframe();
+            });
         }
         else
         {
-            _capture.Stop();
+            Interlocked.Increment(ref _captureSwitchVersion);
+            _ = Task.Run(() => _capture.Stop());
             LocalVideoBitmap = null;
         }
+        BroadcastMediaState();
+    }
+
+    public void OpenScreenSharePicker(Window? owner = null)
+    {
+        if (State != CallState.Active) return;
+
+        _dispatcher.BeginInvoke(() =>
+        {
+            if (State != CallState.Active) return;
+
+            if (_sharePickerWindow is not null)
+            {
+                try
+                {
+                    if (_sharePickerWindow.WindowState == WindowState.Minimized)
+                        _sharePickerWindow.WindowState = WindowState.Normal;
+                    _sharePickerWindow.Activate();
+                    _sharePickerWindow.RefreshSources();
+                    return;
+                }
+                catch
+                {
+                    _sharePickerWindow = null;
+                }
+            }
+
+            var excluded = new HashSet<nint>();
+            if (_shareControlBar is not null)
+            {
+                var h = new System.Windows.Interop.WindowInteropHelper(_shareControlBar).Handle;
+                if (h != 0) excluded.Add(h);
+            }
+
+            var picker = new ScreenSharePickerWindow(this, excluded);
+            if (owner is not null && owner.IsVisible)
+                picker.Owner = owner;
+            picker.Closed += (_, _) => _sharePickerWindow = null;
+            _sharePickerWindow = picker;
+            picker.Show();
+            picker.Activate();
+        });
+    }
+
+    public void StartScreenShare(ScreenShareTarget target)
+    {
+        if (State != CallState.Active) return;
+
+        if (!IsScreenSharing)
+            _wasCameraEnabledBeforeShare = IsCameraEnabled;
+
+        ActiveShareTarget = target;
+        ActiveShareDisplayName = target.DisplayName;
+        IsScreenSharing = true;
+        IsCameraEnabled = true;
+        _capture.MirrorHorizontal = false;
+
+        long ver = Interlocked.Increment(ref _captureSwitchVersion);
+        int w = _videoWidth, h = _videoHeight, fps = _videoFps;
+        string camId = _engine.Settings.PreferredCameraId;
+        _engine.LogMediaDiagnostic("SCREEN", $"Switching share target: {target.Kind} '{target.DisplayName}' (handle=0x{target.Handle:X})");
+
+        _ = Task.Run(() =>
+        {
+            if (ver != Volatile.Read(ref _captureSwitchVersion) || State != CallState.Active || !IsScreenSharing)
+                return;
+            _capture.Start(VideoSourceMode.Screen, camId, w, h, fps, target);
+            _videoEncoder.RequestKeyframe();
+        });
+
+        BroadcastMediaState();
+        EnsureShareControlBarVisible();
+    }
+
+    public void StopScreenShare(bool restoreCamera = true)
+    {
+        if (!IsScreenSharing && ActiveShareTarget is null) return;
+
+        bool shouldResumeCamera = restoreCamera && _wasCameraEnabledBeforeShare;
+        _wasCameraEnabledBeforeShare = false;
+        ActiveShareTarget = null;
+        ActiveShareDisplayName = string.Empty;
+        IsScreenSharing = false;
+        IsCameraEnabled = shouldResumeCamera;
+
+        CloseShareControlBar();
+        _engine.LogMediaDiagnostic("SCREEN", $"Screen share stopped (resumeCamera={shouldResumeCamera}).");
+
+        long ver = Interlocked.Increment(ref _captureSwitchVersion);
+        int w = _videoWidth, h = _videoHeight, fps = _videoFps;
+        string camId = _engine.Settings.PreferredCameraId;
+        bool mirror = _engine.Settings.MirrorLocalPreview;
+
+        if (shouldResumeCamera && State == CallState.Active)
+        {
+            _capture.MirrorHorizontal = mirror;
+            _ = Task.Run(() =>
+            {
+                if (ver != Volatile.Read(ref _captureSwitchVersion) || State != CallState.Active || IsScreenSharing)
+                    return;
+                _capture.Start(VideoSourceMode.Camera, camId, w, h, fps);
+                _videoEncoder.RequestKeyframe();
+            });
+        }
+        else
+        {
+            _ = Task.Run(() => _capture.Stop());
+            LocalVideoBitmap = null;
+        }
+
         BroadcastMediaState();
     }
 
     public void ToggleScreenShare()
     {
         if (State != CallState.Active) return;
-        IsScreenSharing = !IsScreenSharing;
-        IsCameraEnabled = true;
-        _capture.MirrorHorizontal = !IsScreenSharing && _engine.Settings.MirrorLocalPreview;
-        _capture.Start(
-            IsScreenSharing ? VideoSourceMode.Screen : VideoSourceMode.Camera,
-            _engine.Settings.PreferredCameraId,
-            _videoWidth,
-            _videoHeight,
-            _videoFps);
-        _videoEncoder.RequestKeyframe();
-        BroadcastMediaState();
+        if (IsScreenSharing)
+        {
+            StopScreenShare();
+            return;
+        }
+
+        var primary = ScreenShareEnumerator.EnumerateMonitors().FirstOrDefault();
+        if (primary is not null)
+        {
+            StartScreenShare(primary);
+        }
+        else
+        {
+            StartScreenShare(new ScreenShareTarget(
+                ScreenShareTargetKind.Monitor, 0, "mon:primary", "主螢幕", string.Empty, 1920, 1080, IsPrimary: true));
+        }
+    }
+
+    private void OnShareTargetClosed()
+    {
+        _dispatcher.BeginInvoke(() =>
+        {
+            if (!IsScreenSharing) return;
+            StopScreenShare();
+            CallToastNotice?.Invoke(LocalizationService.Instance["Call.ShareTargetClosedNotice"]);
+        });
+    }
+
+    private void EnsureShareControlBarVisible()
+    {
+        _dispatcher.BeginInvoke(() =>
+        {
+            if (!IsScreenSharing || State != CallState.Active)
+            {
+                CloseShareControlBar();
+                return;
+            }
+
+            if (_shareControlBar is null)
+            {
+                _shareControlBar = new ScreenShareControlBarWindow(this);
+                _shareControlBar.Closed += (_, _) => _shareControlBar = null;
+                _shareControlBar.Show();
+            }
+            else if (!_shareControlBar.IsVisible)
+            {
+                _shareControlBar.Show();
+            }
+        });
+    }
+
+    private void CloseShareControlBar()
+    {
+        _dispatcher.BeginInvoke(() =>
+        {
+            try
+            {
+                _shareControlBar?.Close();
+            }
+            catch { }
+            _shareControlBar = null;
+        });
+    }
+
+    private void CloseSharePicker()
+    {
+        _dispatcher.BeginInvoke(() =>
+        {
+            try
+            {
+                _sharePickerWindow?.Close();
+            }
+            catch { }
+            _sharePickerWindow = null;
+        });
     }
 
     public void ToggleLocalMirror()
@@ -620,7 +833,13 @@ public sealed class CallManagerService : ObservableObject, IDisposable
                 }
             });
             if (IsCameraEnabled)
-                _capture.Start(IsScreenSharing ? VideoSourceMode.Screen : VideoSourceMode.Camera, _engine.Settings.PreferredCameraId, _videoWidth, _videoHeight, _videoFps);
+                _capture.Start(
+                    IsScreenSharing ? VideoSourceMode.Screen : VideoSourceMode.Camera,
+                    _engine.Settings.PreferredCameraId,
+                    _videoWidth,
+                    _videoHeight,
+                    _videoFps,
+                    IsScreenSharing ? ActiveShareTarget : null);
         }
         else
         {
@@ -805,7 +1024,13 @@ public sealed class CallManagerService : ObservableObject, IDisposable
                                            _capture.TargetHeight == _videoHeight &&
                                            _capture.TargetFps == _videoFps;
             if (!alreadyStreamingSameCam)
-                _capture.Start(IsScreenSharing ? VideoSourceMode.Screen : VideoSourceMode.Camera, _engine.Settings.PreferredCameraId, _videoWidth, _videoHeight, _videoFps);
+                _capture.Start(
+                    IsScreenSharing ? VideoSourceMode.Screen : VideoSourceMode.Camera,
+                    _engine.Settings.PreferredCameraId,
+                    _videoWidth,
+                    _videoHeight,
+                    _videoFps,
+                    IsScreenSharing ? ActiveShareTarget : null);
             else
                 _videoEncoder.RequestKeyframe();
         }
@@ -854,9 +1079,16 @@ public sealed class CallManagerService : ObservableObject, IDisposable
 
     private void ResetCallState(string statusText)
     {
+        Interlocked.Increment(ref _captureSwitchVersion);
         _activeCallId = null;
         _pendingInvite = null;
         _latestRemoteBgra = null;
+        IsScreenSharing = false;
+        ActiveShareTarget = null;
+        ActiveShareDisplayName = string.Empty;
+        _wasCameraEnabledBeforeShare = false;
+        CloseShareControlBar();
+        CloseSharePicker();
         Volatile.Write(ref _localUiSlot.Pending, null);
         Volatile.Write(ref _remoteUiSlot.Pending, null);
         LocalVideoBitmap = null;
@@ -1384,6 +1616,8 @@ public sealed class CallManagerService : ObservableObject, IDisposable
         _disposed = true;
         _statsTimer.Stop();
         _ringTimer.Stop();
+        CloseShareControlBar();
+        CloseSharePicker();
         StopActiveMediaPipelines();
         _capture.Dispose();
         _audio.Dispose();
