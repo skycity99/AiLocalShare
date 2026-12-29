@@ -714,30 +714,36 @@ public sealed class CallManagerService : ObservableObject, IDisposable
         });
     }
 
+    public bool LastDisposeTimedOut { get; private set; }
+
     private void CloseShareControlBar()
     {
-        _dispatcher.BeginInvoke(() =>
+        if (_dispatcher.HasShutdownStarted || _dispatcher.HasShutdownFinished)
+            return;
+
+        void CloseNow()
         {
-            try
-            {
-                _shareControlBar?.Close();
-            }
-            catch { }
+            try { _shareControlBar?.Close(); } catch { }
             _shareControlBar = null;
-        });
+        }
+
+        if (_dispatcher.CheckAccess()) CloseNow();
+        else _dispatcher.BeginInvoke(CloseNow);
     }
 
     private void CloseSharePicker()
     {
-        _dispatcher.BeginInvoke(() =>
+        if (_dispatcher.HasShutdownStarted || _dispatcher.HasShutdownFinished)
+            return;
+
+        void CloseNow()
         {
-            try
-            {
-                _sharePickerWindow?.Close();
-            }
-            catch { }
+            try { _sharePickerWindow?.Close(); } catch { }
             _sharePickerWindow = null;
-        });
+        }
+
+        if (_dispatcher.CheckAccess()) CloseNow();
+        else _dispatcher.BeginInvoke(CloseNow);
     }
 
     public void ToggleLocalMirror()
@@ -1064,6 +1070,11 @@ public sealed class CallManagerService : ObservableObject, IDisposable
     private void StopActiveMediaPipelines()
     {
         _statsTimer.Stop();
+        // Unregister media transport FIRST so incoming RX frames stop hitting _decodeLock during teardown
+        string? callId = _activeCallId;
+        if (callId is not null)
+            _engine.MediaTransport.UnregisterCall(callId);
+
         if (_recorder.IsRecording)
         {
             _recorder.Stop();
@@ -1071,10 +1082,16 @@ public sealed class CallManagerService : ObservableObject, IDisposable
         }
         _capture.Stop();
         _audio.Stop();
-        lock (_encodeLock) _videoEncoder.Dispose();
-        lock (_decodeLock) _videoDecoder.Dispose();
-        if (_activeCallId is not null)
-            _engine.MediaTransport.UnregisterCall(_activeCallId);
+        if (Monitor.TryEnter(_encodeLock, 400))
+        {
+            try { _videoEncoder.Dispose(); }
+            finally { Monitor.Exit(_encodeLock); }
+        }
+        if (Monitor.TryEnter(_decodeLock, 400))
+        {
+            try { _videoDecoder.Dispose(); }
+            finally { Monitor.Exit(_decodeLock); }
+        }
     }
 
     private void ResetCallState(string statusText)
@@ -1614,13 +1631,67 @@ public sealed class CallManagerService : ObservableObject, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        Interlocked.Increment(ref _captureSwitchVersion);
+
+        string? peerId = _activePeerId;
+        string? callId = _activeCallId;
+        bool wasInCall = State is CallState.OutgoingRinging or CallState.IncomingRinging or CallState.Connecting or CallState.Active;
+        State = CallState.Ended;
+
         _statsTimer.Stop();
         _ringTimer.Stop();
+
+        // Unsubscribe immediately so no background threads keep dispatching into UI or codecs
+        _capture.FrameCaptured -= OnLocalFrameCaptured;
+        _capture.ShareTargetClosed -= OnShareTargetClosed;
+        _audio.AudioPacketEncoded -= OnLocalAudioEncoded;
+        _engine.MediaTransport.FrameReceived -= OnMediaFrameReceived;
+        _engine.MediaTransport.KeyframeRequested -= OnTransportKeyframeRequested;
+        _engine.CallInviteReceived -= OnEngineCallInvite;
+        _engine.CallAccepted -= OnEngineCallAccepted;
+        _engine.CallRejected -= OnEngineCallRejected;
+        _engine.CallEnded -= OnEngineCallEnded;
+        _engine.CallMediaStateReceived -= OnEngineMediaState;
+        _engine.CallConfigUpdated -= OnEngineConfigUpdated;
+        _engine.CallKeyframeRequested -= OnEngineKeyframeReq;
+
+        // Notify peer best-effort and stop RX traffic immediately before tearing down native media pipelines
+        if (wasInCall && peerId is not null && callId is not null)
+            _ = _engine.SendCallHangupAsync(peerId, new CallHangupPayload { CallId = callId, Reason = "App closed" });
+        if (callId is not null)
+            _engine.MediaTransport.UnregisterCall(callId);
+
         CloseShareControlBar();
         CloseSharePicker();
-        StopActiveMediaPipelines();
-        _capture.Dispose();
-        _audio.Dispose();
-        _recorder.Dispose();
+
+        // Run potentially blocking native driver/MFT teardown on a background thread with a strict timeout
+        // so exiting during an active call can never freeze the UI thread.
+        var teardown = Task.Run(() =>
+        {
+            try { _capture.Dispose(); } catch { }
+            try { _audio.Dispose(); } catch { }
+            try { _recorder.Dispose(); } catch { }
+            if (Monitor.TryEnter(_encodeLock, 300))
+            {
+                try { _videoEncoder.Dispose(); }
+                catch { }
+                finally { Monitor.Exit(_encodeLock); }
+            }
+            if (Monitor.TryEnter(_decodeLock, 300))
+            {
+                try { _videoDecoder.Dispose(); }
+                catch { }
+                finally { Monitor.Exit(_decodeLock); }
+            }
+        });
+
+        try
+        {
+            LastDisposeTimedOut = !teardown.Wait(1400);
+        }
+        catch
+        {
+            LastDisposeTimedOut = true;
+        }
     }
 }

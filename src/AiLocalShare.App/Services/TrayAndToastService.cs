@@ -38,7 +38,10 @@ public sealed class TrayAndToastService : IDisposable
 
     private void OnLanguageChanged()
     {
-        System.Windows.Application.Current?.Dispatcher.BeginInvoke(RebuildTrayMenu);
+        if (_disposed) return;
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.HasShutdownStarted) return;
+        dispatcher.BeginInvoke(RebuildTrayMenu);
     }
 
     private void RebuildTrayMenu()
@@ -65,8 +68,12 @@ public sealed class TrayAndToastService : IDisposable
             try { SystemSounds.Asterisk.Play(); } catch { }
         }
 
-        System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
+        if (_disposed) return;
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.HasShutdownStarted) return;
+        dispatcher.BeginInvoke(() =>
         {
+            if (_disposed) return;
             try
             {
                 _activeToast?.Close();
@@ -75,7 +82,7 @@ public sealed class TrayAndToastService : IDisposable
             }
             catch
             {
-                _notifyIcon.ShowBalloonTip(3000, title, body, Forms.ToolTipIcon.Info);
+                try { _notifyIcon.ShowBalloonTip(3000, title, body, Forms.ToolTipIcon.Info); } catch { }
             }
         });
     }

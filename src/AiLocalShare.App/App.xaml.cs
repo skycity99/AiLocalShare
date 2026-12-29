@@ -149,21 +149,65 @@ public partial class App : WpfApp
         _mainWindow.Focus();
     }
 
+    private int _isExiting;
+
     public void ExitApplication()
     {
-        _pipeCts?.Cancel();
-        _pipeCts?.Dispose();
-        _mainVm?.CloseAllPoppedWindows();
-        _mainWindow?.ForceClose();
-        _mainVm?.Dispose();
-        _engine?.Dispose();
-        _tray?.Dispose();
+        if (Interlocked.Exchange(ref _isExiting, 1) != 0)
+            return;
+
+        // Immediately stop pipe listener and remove tray icon + windows for instant visual response
+        try { _pipeCts?.Cancel(); } catch { }
+        try { _pipeCts?.Dispose(); } catch { }
+        _pipeCts = null;
+
+        try { _tray?.Dispose(); } catch { }
+        _tray = null;
+
+        try { _mainVm?.CloseAllPoppedWindows(); } catch { }
+        try { _mainWindow?.ForceClose(); } catch { }
+
+        bool timedOut = false;
+        try
+        {
+            _mainVm?.Dispose();
+            if (_mainVm?.CallManager.LastDisposeTimedOut == true)
+                timedOut = true;
+        }
+        catch { }
+
+        if (_engine is not null)
+        {
+            var eng = _engine;
+            _engine = null;
+            var engDispose = Task.Run(() =>
+            {
+                try { eng.Dispose(); } catch { }
+            });
+            try
+            {
+                if (!engDispose.Wait(1800))
+                    timedOut = true;
+            }
+            catch
+            {
+                timedOut = true;
+            }
+        }
 
         try { _singleInstanceMutex?.ReleaseMutex(); } catch { }
-        _singleInstanceMutex?.Dispose();
+        try { _singleInstanceMutex?.Dispose(); } catch { }
         _singleInstanceMutex = null;
 
-        Shutdown();
+        if (timedOut)
+        {
+            // A native media/camera/audio driver thread did not finish within shutdown timeout;
+            // force process termination so the app never hangs or lingers holding device locks.
+            Environment.Exit(0);
+            return;
+        }
+
+        Shutdown(0);
     }
 
     private static void AttachGlobalExceptionHandlers(LanMessengerEngine engine)

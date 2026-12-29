@@ -253,16 +253,19 @@ public static class ScreenShareEnumerator
                 bool ok = false;
                 using (var g = Graphics.FromImage(raw))
                 {
-                    IntPtr hdc = g.GetHdc();
-                    try
+                    if (!target.IsCurrentApp)
                     {
-                        ok = PrintWindow(target.Handle, hdc, PwRenderFullContent);
-                        if (!ok)
-                            ok = PrintWindow(target.Handle, hdc, 0);
-                    }
-                    finally
-                    {
-                        g.ReleaseHdc(hdc);
+                        IntPtr hdc = g.GetHdc();
+                        try
+                        {
+                            ok = PrintWindow(target.Handle, hdc, PwRenderFullContent);
+                            if (!ok)
+                                ok = PrintWindow(target.Handle, hdc, 0);
+                        }
+                        finally
+                        {
+                            g.ReleaseHdc(hdc);
+                        }
                     }
 
                     if (!ok)
@@ -525,16 +528,20 @@ public static class ScreenShareEnumerator
         try
         {
             using var g = Graphics.FromImage(bmp);
-            bool ok;
-            IntPtr hdc = g.GetHdc();
-            try
+            bool ok = false;
+            GetWindowThreadProcessId(hwnd, out uint pid);
+            if (pid != (uint)Environment.ProcessId)
             {
-                ok = PrintWindow(hwnd, hdc, PwRenderFullContent);
-                if (!ok) ok = PrintWindow(hwnd, hdc, 0);
-            }
-            finally
-            {
-                g.ReleaseHdc(hdc);
+                IntPtr hdc = g.GetHdc();
+                try
+                {
+                    ok = PrintWindow(hwnd, hdc, PwRenderFullContent);
+                    if (!ok) ok = PrintWindow(hwnd, hdc, 0);
+                }
+                finally
+                {
+                    g.ReleaseHdc(hdc);
+                }
             }
 
             if (!ok)
