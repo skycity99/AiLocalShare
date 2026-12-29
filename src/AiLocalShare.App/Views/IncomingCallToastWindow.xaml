@@ -44,17 +44,20 @@
                 </StackPanel>
             </Grid>
 
-            <UniformGrid Columns="3" Margin="0,14,0,0">
-                <Button Content="{Binding [Call.AcceptVideo], Source={x:Static loc:LocalizationService.Instance}}"
+            <UniformGrid x:Name="ActionGrid" Columns="3" Margin="0,14,0,0">
+                <Button x:Name="AcceptVideoBtn"
+                        Content="{Binding [Call.AcceptVideo], Source={x:Static loc:LocalizationService.Instance}}"
                         Style="{StaticResource PrimaryButtonStyle}"
                         Background="#22C55E"
                         Padding="8,7" Margin="0,0,6,0"
                         Click="OnAcceptVideoClicked"/>
-                <Button Content="{Binding [Call.AcceptAudio], Source={x:Static loc:LocalizationService.Instance}}"
+                <Button x:Name="AcceptAudioBtn"
+                        Content="{Binding [Call.AcceptAudio], Source={x:Static loc:LocalizationService.Instance}}"
                         Style="{StaticResource SecondaryButtonStyle}"
                         Padding="8,7" Margin="3,0"
                         Click="OnAcceptAudioClicked"/>
-                <Button Content="{Binding [Call.Decline], Source={x:Static loc:LocalizationService.Instance}}"
+                <Button x:Name="DeclineBtn"
+                        Content="{Binding [Call.Decline], Source={x:Static loc:LocalizationService.Instance}}"
                         Style="{StaticResource SecondaryButtonStyle}"
                         Foreground="#EF4444"
                         Padding="8,7" Margin="6,0,0,0"

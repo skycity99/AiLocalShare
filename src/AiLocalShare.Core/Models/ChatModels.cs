@@ -89,5 +89,5 @@ public sealed class DiagnosticEvent
     public DateTime TimestampUtc { get; init; } = DateTime.UtcNow;
     public string Category { get; init; } = "NET";
     public string Message { get; init; } = string.Empty;
-    public string FormattedLine => $"{TimestampUtc:HH:mm:ss} [{Category}] {Message}";
+    public string FormattedLine => $"{TimestampUtc.ToLocalTime():HH:mm:ss} [{Category}] {Message}";
 }

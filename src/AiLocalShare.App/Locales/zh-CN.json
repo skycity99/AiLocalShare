@@ -67,6 +67,7 @@
   "Diagnostics.TcpBlocked": "被拦截 ({0})",
   "Diagnostics.TcpBindFailed": "无法绑定",
   "Diagnostics.RudpBound": "已绑定 (Port {0})",
+  "Diagnostics.ClearLogs": "清除",
   "Diagnostics.CopyLogs": "复制全部",
   "Diagnostics.LogsCopied": "已复制诊断日志到剪贴板",
 

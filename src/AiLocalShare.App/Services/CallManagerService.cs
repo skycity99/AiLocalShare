@@ -76,6 +76,7 @@ public sealed class CallManagerService : ObservableObject, IDisposable
     public CallState State { get; private set; } = CallState.Idle;
     public string? ActivePeerId => _activePeerId;
     public string? ActiveCallId => _activeCallId;
+    public bool IsIncomingVideoCall => State == CallState.IncomingRinging && _pendingInvite?.VideoEnabled == true;
 
     private string _remoteDisplayName = string.Empty;
     public string RemoteDisplayName
@@ -352,10 +353,17 @@ public sealed class CallManagerService : ObservableObject, IDisposable
         ActiveShareDisplayName = string.Empty;
         _wasCameraEnabledBeforeShare = false;
         IsSystemAudioEnabled = s.ShareSystemAudioDefault;
-        RemoteCameraEnabled = true;
+        RemoteCameraEnabled = videoEnabled;
         RemoteMicMuted = false;
         RemoteScreenSharing = false;
         RemoteSystemAudioEnabled = false;
+
+        if (!videoEnabled)
+        {
+            Volatile.Write(ref _localUiSlot.Pending, null);
+            LocalVideoBitmap = null;
+            _capture.Stop();
+        }
 
         SetState(CallState.OutgoingRinging, "正在撥號中...");
         _ringTimer.Start();
@@ -403,7 +411,8 @@ public sealed class CallManagerService : ObservableObject, IDisposable
         var invite = _pendingInvite;
         _pendingInvite = null;
         _isInitiator = false;
-        IsCameraEnabled = withVideo;
+        bool enableVideo = withVideo && invite.VideoEnabled;
+        IsCameraEnabled = enableVideo;
         IsMicMuted = false;
         IsSpeakerMuted = false;
         IsScreenSharing = false;
@@ -413,6 +422,13 @@ public sealed class CallManagerService : ObservableObject, IDisposable
         IsSystemAudioEnabled = _engine.Settings.ShareSystemAudioDefault;
         RemoteCameraEnabled = invite.VideoEnabled;
         RemoteSystemAudioEnabled = false;
+
+        if (!enableVideo)
+        {
+            Volatile.Write(ref _localUiSlot.Pending, null);
+            LocalVideoBitmap = null;
+            _capture.Stop();
+        }
 
         Enum.TryParse<MediaTransportProtocol>(invite.Transport, true, out _activeTransport);
         Enum.TryParse<VideoCodecType>(invite.VideoCodec, true, out _activeVideoCodec);
@@ -428,14 +444,14 @@ public sealed class CallManagerService : ObservableObject, IDisposable
 
         try
         {
-            _engine.LogMediaDiagnostic("CALL", $"Accepting call {invite.CallId} from {_activePeerId}: withVideo={withVideo}, transport={_activeTransport}, vCodec={_activeVideoCodec}, aCodec={_activeAudioCodec}, {_videoWidth}x{_videoHeight}@{_videoFps}, peerMediaUdp={invite.MediaUdpPort}, peerMediaTcp={invite.MediaTcpPort}");
+            _engine.LogMediaDiagnostic("CALL", $"Accepting call {invite.CallId} from {_activePeerId}: withVideo={enableVideo} (req={withVideo}, inviteVideo={invite.VideoEnabled}), transport={_activeTransport}, vCodec={_activeVideoCodec}, aCodec={_activeAudioCodec}, {_videoWidth}x{_videoHeight}@{_videoFps}, peerMediaUdp={invite.MediaUdpPort}, peerMediaTcp={invite.MediaTcpPort}");
 
             await Task.Run(() => StartMediaPipelines(_activePeerId, invite.CallId, invite.MediaUdpPort, invite.MediaTcpPort, connectTcpOutbound: false));
 
             var accept = new CallAcceptPayload
             {
                 CallId = invite.CallId,
-                VideoEnabled = withVideo,
+                VideoEnabled = enableVideo,
                 AudioEnabled = true,
                 Transport = _activeTransport.ToString(),
                 VideoCodec = _activeVideoCodec.ToString(),
@@ -551,6 +567,7 @@ public sealed class CallManagerService : ObservableObject, IDisposable
         else
         {
             Interlocked.Increment(ref _captureSwitchVersion);
+            Volatile.Write(ref _localUiSlot.Pending, null);
             _ = Task.Run(() => _capture.Stop());
             LocalVideoBitmap = null;
         }
@@ -956,7 +973,7 @@ public sealed class CallManagerService : ObservableObject, IDisposable
     {
         if (!_isPreviewingSettings) return;
         _isPreviewingSettings = false;
-        if (State == CallState.Idle)
+        if (State is CallState.Idle or CallState.IncomingRinging)
         {
             _capture.Stop();
             _audio.Stop();
@@ -1049,6 +1066,12 @@ public sealed class CallManagerService : ObservableObject, IDisposable
                     IsScreenSharing ? ActiveShareTarget : null);
             else
                 _videoEncoder.RequestKeyframe();
+        }
+        else if (_capture.IsRunning)
+        {
+            _capture.Stop();
+            Volatile.Write(ref _localUiSlot.Pending, null);
+            LocalVideoBitmap = null;
         }
 
         _dispatcher.BeginInvoke(() => _statsTimer.Start());
@@ -1169,6 +1192,9 @@ public sealed class CallManagerService : ObservableObject, IDisposable
                 }
                 return;
             }
+
+            if (!IsCameraEnabled && !IsScreenSharing)
+                return;
 
             long capNum = Interlocked.Increment(ref _localCapturedCount);
             if (capNum <= 3 || capNum % 30 == 0)

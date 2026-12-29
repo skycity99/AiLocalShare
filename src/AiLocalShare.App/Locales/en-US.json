@@ -67,6 +67,7 @@
   "Diagnostics.TcpBlocked": "Blocked ({0})",
   "Diagnostics.TcpBindFailed": "Unable to bind",
   "Diagnostics.RudpBound": "Bound (Port {0})",
+  "Diagnostics.ClearLogs": "Clear",
   "Diagnostics.CopyLogs": "Copy All",
   "Diagnostics.LogsCopied": "Diagnostic logs copied to clipboard",
 

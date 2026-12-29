@@ -67,6 +67,7 @@
   "Diagnostics.TcpBlocked": "ブロック ({0})",
   "Diagnostics.TcpBindFailed": "バインド不可",
   "Diagnostics.RudpBound": "バインド済み (Port {0})",
+  "Diagnostics.ClearLogs": "クリア",
   "Diagnostics.CopyLogs": "すべてコピー",
   "Diagnostics.LogsCopied": "診断ログをクリップボードにコピーしました",
 

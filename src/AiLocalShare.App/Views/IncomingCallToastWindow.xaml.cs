@@ -13,6 +13,7 @@ public partial class IncomingCallToastWindow : Window
         string callerName,
         string initials,
         string subtitle,
+        bool isVideoCall,
         Action<bool> onAccept,
         Action onDecline)
     {
@@ -22,6 +23,16 @@ public partial class IncomingCallToastWindow : Window
         CallSubtitleText.Text = subtitle;
         _onAccept = onAccept;
         _onDecline = onDecline;
+
+        if (!isVideoCall)
+        {
+            AcceptVideoBtn.Visibility = Visibility.Collapsed;
+            ActionGrid.Columns = 2;
+            AcceptAudioBtn.Style = (Style)FindResource("PrimaryButtonStyle");
+            AcceptAudioBtn.Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(34, 197, 94));
+            AcceptAudioBtn.Margin = new Thickness(0, 0, 6, 0);
+            DeclineBtn.Margin = new Thickness(6, 0, 0, 0);
+        }
 
         Loaded += (_, _) =>
         {

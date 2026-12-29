@@ -156,6 +156,16 @@ public partial class VideoCallControl : System.Windows.Controls.UserControl
 
         IdleLaunchPanel.Visibility = (!inCall && !incoming) ? Visibility.Visible : Visibility.Collapsed;
         IncomingInRoomPanel.Visibility = incoming ? Visibility.Visible : Visibility.Collapsed;
+        if (incoming)
+        {
+            bool videoInvite = mgr.IsIncomingVideoCall;
+            IncomingAcceptVideoBtn.Visibility = videoInvite ? Visibility.Visible : Visibility.Collapsed;
+            IncomingAcceptAudioBtn.Style = (Style)FindResource(videoInvite ? "SecondaryButtonStyle" : "PrimaryButtonStyle");
+            if (videoInvite)
+                IncomingAcceptAudioBtn.ClearValue(BackgroundProperty);
+            else
+                IncomingAcceptAudioBtn.Background = ActiveGreenBg;
+        }
 
         if (incoming)
             CenterStatusText.Text = $"{room.Peer.EffectiveName} 邀請您進行通話...";

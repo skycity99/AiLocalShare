@@ -169,6 +169,8 @@ public partial class ChatRoomControl : WpfUserControl
             or nameof(ChatRoomViewModel.IsWhiteboardOpen) or nameof(ChatRoomViewModel.IsVideoSubTab))
         {
             UpdateCompactSubTabLabel();
+            if (_boundRoom is not null && !_boundRoom.IsChatSubTab && IsCompactSearchOpen)
+                IsCompactSearchOpen = false;
         }
     }
 
@@ -181,8 +183,6 @@ public partial class ChatRoomControl : WpfUserControl
         if (IsNarrowHeader != narrow)
         {
             IsNarrowHeader = narrow;
-            if (!narrow)
-                IsCompactSearchOpen = false;
             UpdateCompactSubTabLabel();
         }
 
@@ -250,6 +250,14 @@ public partial class ChatRoomControl : WpfUserControl
         menu.Items.Add(vidItem);
 
         menu.IsOpen = true;
+    }
+
+    private void OnSearchToggleClicked(object sender, RoutedEventArgs e)
+    {
+        if (_boundRoom is null || !_boundRoom.IsChatSubTab) return;
+        IsCompactSearchOpen = !IsCompactSearchOpen;
+        if (IsCompactSearchOpen)
+            Dispatcher.BeginInvoke(() => CompactSearchBox.Focus());
     }
 
     private void OnCloseCompactSearchClicked(object sender, RoutedEventArgs e)

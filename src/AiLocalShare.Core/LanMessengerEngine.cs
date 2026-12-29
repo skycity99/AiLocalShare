@@ -273,6 +273,11 @@ public sealed class LanMessengerEngine : IDisposable
 
     public IReadOnlyCollection<DiagnosticEvent> GetDiagnostics() => _diagnostics.ToArray();
 
+    public void ClearDiagnostics()
+    {
+        while (_diagnostics.TryDequeue(out _)) { }
+    }
+
     public List<FileTransferItem> GetRecentTransfers() => _db.LoadRecentTransfers();
 
     public List<ChatMessage> GetChatHistory(string peerDeviceId)

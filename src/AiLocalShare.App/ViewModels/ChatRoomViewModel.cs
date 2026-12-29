@@ -126,9 +126,16 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
         set
         {
             if (SetProperty(ref _isCallActiveInRoom, value))
+            {
                 OnPropertyChanged(nameof(ShowMiniPip));
+                OnPropertyChanged(nameof(IsVideoCallActiveInRoom));
+                OnPropertyChanged(nameof(IsAudioCallActiveInRoom));
+            }
         }
     }
+
+    public bool IsVideoCallActiveInRoom => IsCallActiveInRoom && Host.CallManager.IsCameraEnabled;
+    public bool IsAudioCallActiveInRoom => IsCallActiveInRoom && !Host.CallManager.IsCameraEnabled;
 
     public bool ShowMiniPip => IsCallActiveInRoom && !IsVideoSubTab;
 
@@ -218,7 +225,17 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
 
         _engine.WhiteboardOpReceived += OnEngineWhiteboardActivity;
         Host.CallManager.CallStateChanged += OnCallStateChanged;
+        Host.CallManager.PropertyChanged += OnCallManagerPropertyChanged;
         ReloadMessages();
+    }
+
+    private void OnCallManagerPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(Services.CallManagerService.IsCameraEnabled) && IsCallActiveInRoom)
+        {
+            OnPropertyChanged(nameof(IsVideoCallActiveInRoom));
+            OnPropertyChanged(nameof(IsAudioCallActiveInRoom));
+        }
     }
 
     public async Task StartCallAsync(bool videoEnabled)
@@ -527,6 +544,7 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
         _disposed = true;
         _engine.WhiteboardOpReceived -= OnEngineWhiteboardActivity;
         Host.CallManager.CallStateChanged -= OnCallStateChanged;
+        Host.CallManager.PropertyChanged -= OnCallManagerPropertyChanged;
         _typingStopTimer.Stop();
         _whiteboard?.Dispose();
     }

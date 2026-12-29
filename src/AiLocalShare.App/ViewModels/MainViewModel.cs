@@ -676,6 +676,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public ICommand RestartNetworkCommand { get; }
     public ICommand RefreshDiagnosticsCommand { get; }
     public ICommand CopyDiagnosticLogsCommand { get; }
+    public ICommand ClearDiagnosticLogsCommand { get; }
     public ICommand RemoveOfflinePeerCommand { get; }
     public ICommand ResetBroadcastTuningCommand { get; }
     public ICommand AddBroadcastFilesCommand { get; }
@@ -1051,6 +1052,17 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             }
         });
 
+        ClearDiagnosticLogsCommand = new RelayCommand(() =>
+        {
+            _engine.ClearDiagnostics();
+            lock (_diagLock)
+            {
+                _diagBuffer.Clear();
+                _diagDirty = false;
+            }
+            DiagnosticLogsText = string.Empty;
+        });
+
         RemoveOfflinePeerCommand = new RelayCommand(p =>
         {
             if (p is not PeerViewModel vm) return;
@@ -1131,6 +1143,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 CallManager.RemoteDisplayName,
                 CallManager.RemoteInitials,
                 sub,
+                isVideoCall: invite.VideoEnabled,
                 onAccept: async withVideo =>
                 {
                     try
@@ -1945,7 +1958,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             {
                 if (sb.Length > 0)
                     sb.AppendLine();
-                sb.Append(e.TimestampUtc.ToString("HH:mm:ss"))
+                sb.Append(e.TimestampUtc.ToLocalTime().ToString("HH:mm:ss"))
                   .Append(" [")
                   .Append(e.Category)
                   .Append("] ")

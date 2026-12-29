@@ -99,12 +99,11 @@ public sealed class EmojiRichTextBox : WpfRichTextBox
         {
             double fs = FontSize;
             double sz = Math.Clamp(Math.Round(fs * 1.32, 1), 15, 64);
-            double bottom = -Math.Round(sz * 0.14, 1);
             foreach (var img in EnumerateInlineImages())
             {
                 img.Width = sz;
                 img.Height = sz;
-                img.Margin = new Thickness(0.5, 0, 0.5, bottom);
+                img.Margin = new Thickness(0.5, 0, 0.5, 0);
             }
             if (ShrinkToContent)
                 InvalidateMeasure();

@@ -223,7 +223,7 @@ public static class ColorEmojiRenderer
             Width = sz,
             Height = sz,
             Stretch = Stretch.Uniform,
-            Margin = new Thickness(0.5, 0, 0.5, -Math.Round(sz * 0.14, 1)),
+            Margin = new Thickness(0.5, 0, 0.5, 0),
             VerticalAlignment = VerticalAlignment.Center,
             SnapsToDevicePixels = true
         };

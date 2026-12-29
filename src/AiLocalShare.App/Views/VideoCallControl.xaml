@@ -49,10 +49,12 @@
 
                 <!-- Incoming Ringing Actions inside tab -->
                 <StackPanel x:Name="IncomingInRoomPanel" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,20,0,0" Visibility="Collapsed">
-                    <Button Content="{Binding [Call.AcceptVideo], Source={x:Static loc:LocalizationService.Instance}}"
+                    <Button x:Name="IncomingAcceptVideoBtn"
+                            Content="{Binding [Call.AcceptVideo], Source={x:Static loc:LocalizationService.Instance}}"
                             Style="{StaticResource PrimaryButtonStyle}" Background="#22C55E"
                             Padding="16,9" Margin="0,0,8,0" Click="OnAcceptVideoClicked"/>
-                    <Button Content="{Binding [Call.AcceptAudio], Source={x:Static loc:LocalizationService.Instance}}"
+                    <Button x:Name="IncomingAcceptAudioBtn"
+                            Content="{Binding [Call.AcceptAudio], Source={x:Static loc:LocalizationService.Instance}}"
                             Style="{StaticResource SecondaryButtonStyle}"
                             Padding="16,9" Margin="0,0,8,0" Click="OnAcceptAudioClicked"/>
                     <Button Content="{Binding [Call.Decline], Source={x:Static loc:LocalizationService.Instance}}"
