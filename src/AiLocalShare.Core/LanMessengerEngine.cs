@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using AiLocalShare.Core.Crypto;
+using AiLocalShare.Core.Games;
 using AiLocalShare.Core.Models;
 using AiLocalShare.Core.Network;
 using AiLocalShare.Core.Storage;
@@ -74,6 +75,15 @@ public sealed class LanMessengerEngine : IDisposable
     public event Action<string, CallMediaStatePayload>? CallMediaStateReceived;
     public event Action<string, CallConfigUpdatePayload>? CallConfigUpdated;
     public event Action<string, CallKeyframeReqPayload>? CallKeyframeRequested;
+    public event Action<string, GameInvitePayload>? GameInviteReceived;
+    public event Action<string, GameAcceptPayload>? GameAccepted;
+    public event Action<string, GameRejectPayload>? GameRejected;
+    public event Action<string, GameStartPayload>? GameStarted;
+    public event Action<string, GameStateSyncPayload>? GameStateSyncReceived;
+    public event Action<string, GameAttackPayload>? GameAttackReceived;
+    public event Action<string, GameEventPayload>? GameEventReceived;
+    public event Action<string, GameRematchPayload>? GameRematchReceived;
+    public event Action<string, GameLeavePayload>? GameLeaveReceived;
 
     public WhiteboardDocument GetWhiteboard(string peerDeviceId) => _whiteboards.GetOrCreateBoard(peerDeviceId);
 
@@ -1354,6 +1364,69 @@ public sealed class LanMessengerEngine : IDisposable
                         CallKeyframeRequested?.Invoke(session.RemoteDeviceId, req);
                     break;
                 }
+                case FrameType.GameInvite:
+                {
+                    var invite = FrameCodec.DeserializeJson<GameInvitePayload>(payload);
+                    if (invite is not null)
+                        GameInviteReceived?.Invoke(session.RemoteDeviceId, invite);
+                    break;
+                }
+                case FrameType.GameAccept:
+                {
+                    var accept = FrameCodec.DeserializeJson<GameAcceptPayload>(payload);
+                    if (accept is not null)
+                        GameAccepted?.Invoke(session.RemoteDeviceId, accept);
+                    break;
+                }
+                case FrameType.GameReject:
+                {
+                    var reject = FrameCodec.DeserializeJson<GameRejectPayload>(payload);
+                    if (reject is not null)
+                        GameRejected?.Invoke(session.RemoteDeviceId, reject);
+                    break;
+                }
+                case FrameType.GameStart:
+                {
+                    var start = FrameCodec.DeserializeJson<GameStartPayload>(payload);
+                    if (start is not null)
+                        GameStarted?.Invoke(session.RemoteDeviceId, start);
+                    break;
+                }
+                case FrameType.GameStateSync:
+                {
+                    var sync = FrameCodec.DeserializeJson<GameStateSyncPayload>(payload);
+                    if (sync is not null)
+                        GameStateSyncReceived?.Invoke(session.RemoteDeviceId, sync);
+                    break;
+                }
+                case FrameType.GameAttack:
+                {
+                    var atk = FrameCodec.DeserializeJson<GameAttackPayload>(payload);
+                    if (atk is not null)
+                        GameAttackReceived?.Invoke(session.RemoteDeviceId, atk);
+                    break;
+                }
+                case FrameType.GameEvent:
+                {
+                    var ge = FrameCodec.DeserializeJson<GameEventPayload>(payload);
+                    if (ge is not null)
+                        GameEventReceived?.Invoke(session.RemoteDeviceId, ge);
+                    break;
+                }
+                case FrameType.GameRematch:
+                {
+                    var rematch = FrameCodec.DeserializeJson<GameRematchPayload>(payload);
+                    if (rematch is not null)
+                        GameRematchReceived?.Invoke(session.RemoteDeviceId, rematch);
+                    break;
+                }
+                case FrameType.GameLeave:
+                {
+                    var leave = FrameCodec.DeserializeJson<GameLeavePayload>(payload);
+                    if (leave is not null)
+                        GameLeaveReceived?.Invoke(session.RemoteDeviceId, leave);
+                    break;
+                }
             }
         }
         catch (Exception ex)
@@ -1727,6 +1800,99 @@ public sealed class LanMessengerEngine : IDisposable
             try { await session.SendControlAsync(FrameType.CallKeyframeReq, new CallKeyframeReqPayload { CallId = callId }).ConfigureAwait(false); } catch { }
         });
     }
+
+    public async Task SendGameInviteAsync(string peerDeviceId, GameInvitePayload invite, CancellationToken ct = default)
+    {
+        if (!_peers.TryGetValue(peerDeviceId, out var peer))
+            throw new KeyNotFoundException($"Unknown peer: {peerDeviceId}");
+        ClearManualDisconnectState(peer);
+        var session = await _connManager.EnsureConnectedAsync(peer, ct).ConfigureAwait(false);
+        await session.SendControlAsync(FrameType.GameInvite, invite, ct).ConfigureAwait(false);
+    }
+
+    public async Task SendGameAcceptAsync(string peerDeviceId, GameAcceptPayload accept, CancellationToken ct = default)
+    {
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is null || !session.IsAlive)
+        {
+            if (!_peers.TryGetValue(peerDeviceId, out var peer)) return;
+            session = await _connManager.EnsureConnectedAsync(peer, ct).ConfigureAwait(false);
+        }
+        await session.SendControlAsync(FrameType.GameAccept, accept, ct).ConfigureAwait(false);
+    }
+
+    public async Task SendGameRejectAsync(string peerDeviceId, GameRejectPayload reject)
+    {
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is null || !session.IsAlive) return;
+        try { await session.SendControlAsync(FrameType.GameReject, reject).ConfigureAwait(false); } catch { }
+    }
+
+    public async Task SendGameStartAsync(string peerDeviceId, GameStartPayload start)
+    {
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is null || !session.IsAlive) return;
+        try { await session.SendControlAsync(FrameType.GameStart, start).ConfigureAwait(false); } catch { }
+    }
+
+    public void SendGameStateSync(string peerDeviceId, GameStateSyncPayload sync)
+    {
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is null || !session.IsAlive) return;
+        _ = Task.Run(async () =>
+        {
+            try { await session.SendControlAsync(FrameType.GameStateSync, sync).ConfigureAwait(false); } catch { }
+        });
+    }
+
+    public void SendGameAttack(string peerDeviceId, GameAttackPayload attack)
+    {
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is null || !session.IsAlive) return;
+        _ = Task.Run(async () =>
+        {
+            try { await session.SendControlAsync(FrameType.GameAttack, attack).ConfigureAwait(false); } catch { }
+        });
+    }
+
+    public void SendGameEvent(string peerDeviceId, GameEventPayload gameEvent)
+    {
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is null || !session.IsAlive) return;
+        _ = Task.Run(async () =>
+        {
+            try { await session.SendControlAsync(FrameType.GameEvent, gameEvent).ConfigureAwait(false); } catch { }
+        });
+    }
+
+    public void SendGameRematch(string peerDeviceId, GameRematchPayload rematch)
+    {
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is null || !session.IsAlive) return;
+        _ = Task.Run(async () =>
+        {
+            try { await session.SendControlAsync(FrameType.GameRematch, rematch).ConfigureAwait(false); } catch { }
+        });
+    }
+
+    public void SendGameLeave(string peerDeviceId, GameLeavePayload leave)
+    {
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is null || !session.IsAlive) return;
+        _ = Task.Run(async () =>
+        {
+            try { await session.SendControlAsync(FrameType.GameLeave, leave).ConfigureAwait(false); } catch { }
+        });
+    }
+
+    public void RecordGameScore(string gameKind, int boardWidth, string mode, int score, int lines, int level, bool won, string? opponentName = null)
+        => _db.RecordGameScore(gameKind, boardWidth, mode, score, lines, level, won, opponentName);
+
+    public GameStatsSummary GetGameStats(string gameKind, int boardWidth)
+        => _db.GetGameStats(gameKind, boardWidth);
+
+    public List<GameScoreRecord> GetRecentGameScores(string gameKind, int boardWidth, int limit = 10)
+        => _db.GetRecentGameScores(gameKind, boardWidth, limit);
 
     public void LogMediaDiagnostic(string category, string message) => LogDiagnostic(category, message);
 

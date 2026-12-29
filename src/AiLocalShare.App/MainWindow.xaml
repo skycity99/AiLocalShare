@@ -118,6 +118,21 @@
                                 </Button>
                             </Grid>
 
+                            <!-- Games Nav -->
+                            <Grid Margin="0,2">
+                                <Border Width="3.5" Height="24" CornerRadius="2" HorizontalAlignment="Left"
+                                        Background="{DynamicResource AccentBrush}"
+                                        Visibility="{Binding IsGamesTab, Converter={StaticResource BoolToVis}}"/>
+                                <Button Style="{StaticResource GhostButtonStyle}" Command="{Binding SwitchTabCommand}" CommandParameter="Games"
+                                        ToolTip="{Binding [Nav.GamesToolTip], Source={x:Static loc:LocalizationService.Instance}}" Padding="4,10" Margin="4,0,0,0">
+                                    <StackPanel HorizontalAlignment="Center">
+                                        <Path Data="M6,8 L18,8 C20.2,8 22,9.8 22,12 L22,15 C22,17 20.5,18.5 18.5,18.5 C17.3,18.5 16.2,17.9 15.6,16.9 L14.7,15.5 L9.3,15.5 L8.4,16.9 C7.8,17.9 6.7,18.5 5.5,18.5 C3.5,18.5 2,17 2,15 L2,12 C2,9.8 3.8,8 6,8 Z M7,11 L7,14 M5.5,12.5 L8.5,12.5 M16.5,11.8 L16.5,11.8 M18.5,13.2 L18.5,13.2"
+                                              Stroke="{DynamicResource TextPrimaryBrush}" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="20" Height="20" Stretch="Uniform"/>
+                                        <TextBlock x:Name="NavGamesLabel" Text="{Binding [Nav.Games], Source={x:Static loc:LocalizationService.Instance}}" FontSize="10" HorizontalAlignment="Center" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" MaxWidth="58"/>
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
+
                             <!-- Diagnostics Nav -->
                             <Grid Margin="0,2">
                                 <Border Width="3.5" Height="24" CornerRadius="2" HorizontalAlignment="Left"
@@ -623,6 +638,11 @@
                         </Border>
                     </Grid>
                 </Grid>
+
+                <!-- ==================== 5. GAMES TAB ==================== -->
+                <views:GamesView Grid.Column="1"
+                                 DataContext="{Binding Games}"
+                                 Visibility="{Binding DataContext.IsGamesTab, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}"/>
 
                 <!-- ==================== 5. DIAGNOSTICS TAB ==================== -->
                 <DockPanel Grid.Column="1" Margin="24" Visibility="{Binding IsDiagnosticsTab, Converter={StaticResource BoolToVis}}">

@@ -40,6 +40,15 @@ public enum FrameType : byte
     CallMediaState = 54,
     CallConfigUpdate = 55,
     CallKeyframeReq = 56,
+    GameInvite = 60,
+    GameAccept = 61,
+    GameReject = 62,
+    GameStart = 63,
+    GameStateSync = 64,
+    GameAttack = 65,
+    GameEvent = 66,
+    GameRematch = 67,
+    GameLeave = 68,
     ErrorNotice = 99
 }
 
@@ -353,6 +362,96 @@ public sealed class CallConfigUpdatePayload
 public sealed class CallKeyframeReqPayload
 {
     public string CallId { get; set; } = string.Empty;
+}
+
+public sealed class GameInvitePayload
+{
+    public string MatchId { get; set; } = string.Empty;
+    public string GameKind { get; set; } = "Tetris";
+    public int BoardWidth { get; set; } = 10;
+    public int BoardHeight { get; set; } = 20;
+    public int StartLevel { get; set; } = 1;
+    public int Seed { get; set; }
+}
+
+public sealed class GameAcceptPayload
+{
+    public string MatchId { get; set; } = string.Empty;
+    public string GameKind { get; set; } = "Tetris";
+    public int BoardWidth { get; set; } = 10;
+    public int BoardHeight { get; set; } = 20;
+    public int StartLevel { get; set; } = 1;
+    public int Seed { get; set; }
+}
+
+public sealed class GameRejectPayload
+{
+    public string MatchId { get; set; } = string.Empty;
+    public string Reason { get; set; } = "Declined";
+}
+
+public sealed class GameStartPayload
+{
+    public string MatchId { get; set; } = string.Empty;
+    public string GameKind { get; set; } = "Tetris";
+    public int BoardWidth { get; set; } = 10;
+    public int BoardHeight { get; set; } = 20;
+    public int StartLevel { get; set; } = 1;
+    public int Seed { get; set; }
+    public long StartUnixMs { get; set; }
+}
+
+public sealed class GameStateSyncPayload
+{
+    public string MatchId { get; set; } = string.Empty;
+    public int Width { get; set; }
+    public int Height { get; set; }
+    public string CellsBase64 { get; set; } = string.Empty;
+    public int ActiveKind { get; set; }
+    public int ActiveRotation { get; set; }
+    public int ActiveX { get; set; }
+    public int ActiveY { get; set; }
+    public int GhostY { get; set; }
+    public int HoldKind { get; set; }
+    public int Score { get; set; }
+    public int Lines { get; set; }
+    public int Level { get; set; }
+    public int Combo { get; set; }
+    public int PendingGarbage { get; set; }
+    public bool IsGameOver { get; set; }
+}
+
+public sealed class GameAttackPayload
+{
+    public string MatchId { get; set; } = string.Empty;
+    public int Lines { get; set; }
+    public int AccentColorId { get; set; }
+    public int Combo { get; set; }
+}
+
+public sealed class GameEventPayload
+{
+    public string MatchId { get; set; } = string.Empty;
+    public string EventType { get; set; } = string.Empty; // "GameOver" | "LineClear" | "GarbageApplied"
+    public int Value { get; set; }
+    public int FinalScore { get; set; }
+    public int FinalLines { get; set; }
+}
+
+public sealed class GameRematchPayload
+{
+    public string MatchId { get; set; } = string.Empty;
+    public string NewMatchId { get; set; } = string.Empty;
+    public int Seed { get; set; }
+    public int BoardWidth { get; set; } = 10;
+    public int StartLevel { get; set; } = 1;
+    public bool IsAccept { get; set; }
+}
+
+public sealed class GameLeavePayload
+{
+    public string MatchId { get; set; } = string.Empty;
+    public string Reason { get; set; } = "Left";
 }
 
 public static class FileChunkCodec

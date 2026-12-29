@@ -24,6 +24,7 @@ public enum NavTab
     Chat,
     Transfers,
     Broadcast,
+    Games,
     Diagnostics,
     Settings
 }
@@ -41,6 +42,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     public LanMessengerEngine Engine => _engine;
     public CallManagerService CallManager { get; }
+    public GamesViewModel Games { get; }
     public event Action? GlobalCaptureHotkeyChanged;
 
     public ObservableCollection<PeerViewModel> Peers { get; } = [];
@@ -155,8 +157,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(IsChatTab));
                 OnPropertyChanged(nameof(IsTransfersTab));
                 OnPropertyChanged(nameof(IsBroadcastTab));
+                OnPropertyChanged(nameof(IsGamesTab));
                 OnPropertyChanged(nameof(IsDiagnosticsTab));
                 OnPropertyChanged(nameof(IsSettingsTab));
+                if (value == NavTab.Games)
+                    Games?.RefreshStats();
                 if (value == NavTab.Diagnostics)
                 {
                     RefreshDiagnostics();
@@ -181,6 +186,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public bool IsChatTab => CurrentTab == NavTab.Chat;
     public bool IsTransfersTab => CurrentTab == NavTab.Transfers;
     public bool IsBroadcastTab => CurrentTab == NavTab.Broadcast;
+    public bool IsGamesTab => CurrentTab == NavTab.Games;
     public bool IsDiagnosticsTab => CurrentTab == NavTab.Diagnostics;
     public bool IsSettingsTab => CurrentTab == NavTab.Settings;
 
@@ -693,6 +699,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _tray = tray;
         _dispatcher = WpfApp.Current.Dispatcher;
         CallManager = new CallManagerService(engine);
+        Games = new GamesViewModel(engine, this);
         LocalizationService.Instance.LanguageChanged += OnLanguageChanged;
 
         SwitchTabCommand = new RelayCommand(p =>
@@ -2011,6 +2018,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         LocalizationService.Instance.LanguageChanged -= OnLanguageChanged;
         _incomingCallToast?.DismissWithoutAction();
         CallManager.Dispose();
+        Games.Dispose();
         foreach (var room in _rooms.Values)
             room.Dispose();
         _rooms.Clear();

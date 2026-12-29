@@ -118,6 +118,7 @@ public partial class MainWindow : Window
         NavChatLabel.Visibility = labelVis;
         NavTransfersLabel.Visibility = labelVis;
         NavBroadcastLabel.Visibility = labelVis;
+        NavGamesLabel.Visibility = labelVis;
         NavDiagnosticsLabel.Visibility = labelVis;
         NavSettingsLabel.Visibility = labelVis;
 

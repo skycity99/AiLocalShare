@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using AiLocalShare.Core;
 using AiLocalShare.Core.Crypto;
+using AiLocalShare.Core.Games;
 using AiLocalShare.Core.Models;
 using AiLocalShare.Core.Network;
 using AiLocalShare.Core.Storage;
@@ -53,6 +54,8 @@ internal static class Program
         await RunTestAsync("28. [BRUDP-Settings+Call] BroadcastUdp Persistence, Auto Fallback & Call Guard", TestBroadcastUdpSettingsAndCallGuardAsync);
         await RunTestAsync("29. [SAS+TOFU] Persistent ECDSA Identity, Signature MITM Rejection, SAS Match & Key-Change Alert", TestSasAndTofuIdentityPinningAsync);
         await RunTestAsync("30. [Perf+AsyncLog] Async Logger Drain, UDP/BRUDP/Media Perf Snapshots & Noise Counters", TestAsyncLoggerAndUdpPerfSnapshotsAsync);
+        await RunTestAsync("31. [Games-Tetris] 10/16/20 Widths, 7-Bag Seed, Garbage Rise/Holes, AI & SQLite Scores", TestTetrisEngineAiAndScores);
+        await RunTestAsync("32. [Games-PvP] Encrypted Game Invite/Accept/Start/Sync/Attack/Event/Leave Roundtrip", TestGamePvpSignalingAndAttackAsync);
 
         Console.WriteLine();
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
@@ -2211,6 +2214,209 @@ internal static class Program
         finally
         {
             SqliteDatabaseStoreCleanup(root);
+        }
+    }
+
+    private static void TestTetrisEngineAiAndScores()
+    {
+        // 1. Verify 10 / 16 / 20 width presets and deterministic 7-bag seed parity
+        foreach (int w in new[] { 10, 16, 20 })
+        {
+            var e1 = new TetrisEngine(new TetrisConfig(Width: w, Height: 20, StartLevel: 1, Seed: 424242));
+            var e2 = new TetrisEngine(new TetrisConfig(Width: w, Height: 20, StartLevel: 1, Seed: 424242));
+            Assert(e1.Width == w && e1.Height == 20, $"Width preset {w} preserved");
+            Assert(e1.ActiveKind == e2.ActiveKind, $"Same seed must spawn identical first piece for width {w}");
+            Assert(e1.GetNextQueue().SequenceEqual(e2.GetNextQueue()), $"Same seed must share next queue for width {w}");
+
+            // Hold swap & SRS rotate
+            var initial = e1.ActiveKind;
+            Assert(e1.TryHold(), "First hold must succeed");
+            Assert(e1.HoldKind == initial, "Hold slot stores previous active piece");
+            Assert(!e1.TryHold(), "Second hold in same turn must be rejected");
+            e1.TryRotate(+1);
+            e1.TryRotate(-1);
+
+            // Garbage rise pushes rows upward with exact hole count (1 for 10 cols, 2 for 16/20 cols)
+            int expectedHoles = w <= 10 ? 1 : 2;
+            e1.ReceiveGarbage(2);
+            Assert(e1.PendingGarbage == 2, "Pending garbage should accumulate");
+            e1.HardDrop();
+            var snap = e1.CreateSnapshot();
+            int bottomRowStart = (snap.Height - 1) * snap.Width;
+            int holes = 0;
+            for (int x = 0; x < snap.Width; x++)
+                if (snap.VisibleCells[bottomRowStart + x] == 0) holes++;
+            Assert(holes == expectedHoles, $"Expected {expectedHoles} garbage holes on width {w}, got {holes}");
+
+            // AI evaluates valid placements and visibly soft-drops row-by-row (never instant teleporting >1 row per tick)
+            var aiEngine = new TetrisEngine(new TetrisConfig(Width: w, Height: 20, StartLevel: 1, Seed: 777));
+            var ai = new TetrisAiPlayer(aiEngine, TetrisAiDifficulty.Hard, seed: 7);
+            int maxSingleTickDrop = 0;
+            int prevY = aiEngine.ActiveY;
+            var prevKind = aiEngine.ActiveKind;
+            int lockedCount = 0;
+            aiEngine.PieceLocked += _ => lockedCount++;
+            for (int step = 0; step < 120; step++)
+            {
+                ai.Tick(25);
+                if (aiEngine.ActiveKind == prevKind && aiEngine.ActiveY > prevY)
+                    maxSingleTickDrop = Math.Max(maxSingleTickDrop, aiEngine.ActiveY - prevY);
+                prevY = aiEngine.ActiveY;
+                prevKind = aiEngine.ActiveKind;
+            }
+            Assert(lockedCount >= 1, $"AI must complete and lock pieces via soft drop on width {w}");
+            Assert(maxSingleTickDrop <= 2, $"AI must visibly soft-drop row-by-row instead of teleporting (max jump={maxSingleTickDrop}) on width {w}");
+        }
+
+        // 1b. Verify distinct human-like mistake rates between Easy and Master AI
+        var easyEng = new TetrisEngine(new TetrisConfig(Width: 10, Height: 20, StartLevel: 1, Seed: 12345));
+        var masterEng = new TetrisEngine(new TetrisConfig(Width: 10, Height: 20, StartLevel: 1, Seed: 12345));
+        var easyAi = new TetrisAiPlayer(easyEng, TetrisAiDifficulty.Easy, seed: 99);
+        var masterAi = new TetrisAiPlayer(masterEng, TetrisAiDifficulty.Master, seed: 99);
+        for (int i = 0; i < 600; i++)
+        {
+            easyAi.Tick(40);
+            masterAi.Tick(40);
+        }
+        Assert(easyAi.MistakesMade > masterAi.MistakesMade,
+            $"Easy AI should make more human-like mistakes ({easyAi.MistakesMade}) than Master AI ({masterAi.MistakesMade})");
+
+        // 2. Verify SQLite game_scores table persistence & per-width stats
+        string dir = Path.Combine(Path.GetTempPath(), "ails_test_game_db_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var store = new SqliteDatabaseStore(dir);
+            store.RecordGameScore("Tetris", 10, "Solo", 3200, 14, 2, false, null);
+            store.RecordGameScore("Tetris", 10, "Solo", 5800, 22, 3, false, null);
+            store.RecordGameScore("Tetris", 10, "AiMedium", 4100, 18, 2, true, "AI-Medium");
+            store.RecordGameScore("Tetris", 10, "Pvp", 6400, 25, 3, true, "Bob");
+            store.RecordGameScore("Tetris", 20, "Solo", 9100, 31, 4, false, null);
+
+            var stats10 = store.GetGameStats("Tetris", 10);
+            Assert(stats10.BestSoloScore == 5800 && stats10.BestSoloLines == 22, "Best solo stats for width 10");
+            Assert(stats10.AiWins == 1 && stats10.AiLosses == 0, "AI record for width 10");
+            Assert(stats10.PvpWins == 1 && stats10.PvpLosses == 0, "PvP record for width 10");
+
+            var stats20 = store.GetGameStats("Tetris", 20);
+            Assert(stats20.BestSoloScore == 9100 && stats20.PvpWins == 0, "Width-isolated stats for width 20");
+        }
+        finally
+        {
+            SqliteDatabaseStoreCleanup(dir);
+        }
+    }
+
+    private static async Task TestGamePvpSignalingAndAttackAsync()
+    {
+        string dirA = Path.Combine(Path.GetTempPath(), "ails_test_gameA_" + Guid.NewGuid().ToString("N"));
+        string dirB = Path.Combine(Path.GetTempPath(), "ails_test_gameB_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var svcA = new SettingsService(dirA);
+            var sA = svcA.Load();
+            sA.DisplayName = "PlayerA";
+            sA.DiscoveryPort = 0;
+            sA.TcpListenPort = 0;
+            sA.UdpTransportPort = 0;
+            sA.MediaUdpPort = 0;
+            sA.MediaTcpPort = 0;
+            sA.EnableEncryption = true;
+            sA.EnableDebugLog = false;
+            svcA.Save(sA);
+
+            var svcB = new SettingsService(dirB);
+            var sB = svcB.Load();
+            sB.DisplayName = "PlayerB";
+            sB.DiscoveryPort = 0;
+            sB.TcpListenPort = 0;
+            sB.UdpTransportPort = 0;
+            sB.MediaUdpPort = 0;
+            sB.MediaTcpPort = 0;
+            sB.EnableEncryption = true;
+            sB.EnableDebugLog = false;
+            svcB.Save(sB);
+
+            using var engineA = new LanMessengerEngine(svcA);
+            using var engineB = new LanMessengerEngine(svcB);
+            engineA.Start();
+            engineB.Start();
+
+            var inviteTcs = new TaskCompletionSource<GameInvitePayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var acceptTcs = new TaskCompletionSource<GameAcceptPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var startTcs = new TaskCompletionSource<GameStartPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var syncTcs = new TaskCompletionSource<GameStateSyncPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var attackTcs = new TaskCompletionSource<GameAttackPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var eventTcs = new TaskCompletionSource<GameEventPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var leaveTcs = new TaskCompletionSource<GameLeavePayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            engineB.GameInviteReceived += (_, p) => inviteTcs.TrySetResult(p);
+            engineA.GameAccepted += (_, p) => acceptTcs.TrySetResult(p);
+            engineB.GameStarted += (_, p) => startTcs.TrySetResult(p);
+            engineB.GameStateSyncReceived += (_, p) => syncTcs.TrySetResult(p);
+            engineB.GameAttackReceived += (_, p) => attackTcs.TrySetResult(p);
+            engineA.GameEventReceived += (_, p) => eventTcs.TrySetResult(p);
+            engineA.GameLeaveReceived += (_, p) => leaveTcs.TrySetResult(p);
+
+            var manualB = engineA.AddManualPeer("127.0.0.1", engineB.BoundTcpPort, engineB.BoundUdpTransportPort);
+            var connectedB = await engineA.ConnectPeerAsync(manualB.DeviceId);
+            Assert(connectedB.IsEncrypted, "Game PvP session must be encrypted");
+
+            string matchId = Guid.NewGuid().ToString("N");
+            await engineA.SendGameInviteAsync(connectedB.DeviceId, new GameInvitePayload
+            {
+                MatchId = matchId, GameKind = "Tetris", BoardWidth = 20, BoardHeight = 20, StartLevel = 2, Seed = 999
+            });
+            var rxInvite = await inviteTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(rxInvite.MatchId == matchId && rxInvite.BoardWidth == 20 && rxInvite.Seed == 999, "Invite payload mismatch");
+
+            await engineB.SendGameAcceptAsync(engineA.Settings.DeviceId, new GameAcceptPayload
+            {
+                MatchId = matchId, GameKind = "Tetris", BoardWidth = 20, BoardHeight = 20, StartLevel = 2, Seed = 999
+            });
+            var rxAccept = await acceptTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(rxAccept.MatchId == matchId, "Accept payload mismatch");
+
+            await engineA.SendGameStartAsync(connectedB.DeviceId, new GameStartPayload
+            {
+                MatchId = matchId, GameKind = "Tetris", BoardWidth = 20, BoardHeight = 20, StartLevel = 2, Seed = 999,
+                StartUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 2500
+            });
+            var rxStart = await startTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(rxStart.Seed == 999, "Start seed mismatch");
+
+            var sampleBoard = new byte[20 * 20];
+            sampleBoard[399] = (byte)TetrominoKind.T;
+            engineA.SendGameStateSync(connectedB.DeviceId, new GameStateSyncPayload
+            {
+                MatchId = matchId, Width = 20, Height = 20, CellsBase64 = Convert.ToBase64String(sampleBoard),
+                Score = 1200, Lines = 4, Level = 2
+            });
+            var rxSync = await syncTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(rxSync.Width == 20 && rxSync.Score == 1200 && Convert.FromBase64String(rxSync.CellsBase64)[399] == (byte)TetrominoKind.T,
+                "StateSync payload mismatch");
+
+            engineA.SendGameAttack(connectedB.DeviceId, new GameAttackPayload
+            {
+                MatchId = matchId, Lines = 4, AccentColorId = (int)TetrominoKind.I, Combo = 2
+            });
+            var rxAttack = await attackTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(rxAttack.Lines == 4 && rxAttack.Combo == 2, "Attack payload mismatch");
+
+            engineB.SendGameEvent(engineA.Settings.DeviceId, new GameEventPayload
+            {
+                MatchId = matchId, EventType = "GameOver", FinalScore = 800, FinalLines = 3
+            });
+            var rxEvent = await eventTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(rxEvent.EventType == "GameOver" && rxEvent.FinalScore == 800, "GameEvent payload mismatch");
+
+            engineB.SendGameLeave(engineA.Settings.DeviceId, new GameLeavePayload { MatchId = matchId, Reason = "Done" });
+            var rxLeave = await leaveTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(rxLeave.Reason == "Done", "GameLeave payload mismatch");
+        }
+        finally
+        {
+            SqliteDatabaseStoreCleanup(dirA);
+            SqliteDatabaseStoreCleanup(dirB);
         }
     }
 }

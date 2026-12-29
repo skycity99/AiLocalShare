@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using AiLocalShare.Core.Games;
 using AiLocalShare.Core.Models;
 using Microsoft.Data.Sqlite;
 
@@ -149,6 +150,22 @@ public sealed class SqliteDatabaseStore : IDisposable
                     first_seen_utc INTEGER NOT NULL,
                     last_verified_utc INTEGER NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS game_scores (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    game_kind TEXT NOT NULL,
+                    board_width INTEGER NOT NULL,
+                    mode TEXT NOT NULL,
+                    score INTEGER NOT NULL,
+                    lines INTEGER NOT NULL,
+                    level INTEGER NOT NULL,
+                    won INTEGER NOT NULL DEFAULT 0,
+                    opponent_name TEXT,
+                    played_utc INTEGER NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_game_scores_lookup
+                    ON game_scores(game_kind, board_width, played_utc DESC);
                 """;
             cmd.ExecuteNonQuery();
             EnsureMessageRecallColumns(conn);
@@ -952,6 +969,98 @@ public sealed class SqliteDatabaseStore : IDisposable
             cmd.Parameters.AddWithValue("$id", deviceId);
             cmd.ExecuteNonQuery();
         }
+    }
+
+    public void RecordGameScore(string gameKind, int boardWidth, string mode, int score, int lines, int level, bool won, string? opponentName)
+    {
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO game_scores (game_kind, board_width, mode, score, lines, level, won, opponent_name, played_utc)
+                VALUES ($kind, $w, $mode, $score, $lines, $level, $won, $opp, $now);
+                """;
+            cmd.Parameters.AddWithValue("$kind", gameKind);
+            cmd.Parameters.AddWithValue("$w", boardWidth);
+            cmd.Parameters.AddWithValue("$mode", mode);
+            cmd.Parameters.AddWithValue("$score", score);
+            cmd.Parameters.AddWithValue("$lines", lines);
+            cmd.Parameters.AddWithValue("$level", level);
+            cmd.Parameters.AddWithValue("$won", won ? 1 : 0);
+            cmd.Parameters.AddWithValue("$opp", (object?)opponentName ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$now", nowMs);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public GameStatsSummary GetGameStats(string gameKind, int boardWidth)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT
+                    COALESCE(MAX(CASE WHEN mode = 'Solo' THEN score ELSE 0 END), 0),
+                    COALESCE(MAX(CASE WHEN mode = 'Solo' THEN lines ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN mode = 'Pvp' AND won = 1 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN mode = 'Pvp' AND won = 0 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN mode LIKE 'Ai%' AND won = 1 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN mode LIKE 'Ai%' AND won = 0 THEN 1 ELSE 0 END), 0)
+                FROM game_scores
+                WHERE game_kind = $kind AND board_width = $w;
+                """;
+            cmd.Parameters.AddWithValue("$kind", gameKind);
+            cmd.Parameters.AddWithValue("$w", boardWidth);
+            using var r = cmd.ExecuteReader();
+            if (!r.Read())
+                return new GameStatsSummary(0, 0, 0, 0, 0, 0);
+            return new GameStatsSummary(
+                r.GetInt32(0),
+                r.GetInt32(1),
+                r.GetInt32(2),
+                r.GetInt32(3),
+                r.GetInt32(4),
+                r.GetInt32(5));
+        }
+    }
+
+    public List<GameScoreRecord> GetRecentGameScores(string gameKind, int boardWidth, int limit = 10)
+    {
+        var list = new List<GameScoreRecord>();
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT id, game_kind, board_width, mode, score, lines, level, won, opponent_name, played_utc
+                FROM game_scores
+                WHERE game_kind = $kind AND board_width = $w
+                ORDER BY played_utc DESC
+                LIMIT $lim;
+                """;
+            cmd.Parameters.AddWithValue("$kind", gameKind);
+            cmd.Parameters.AddWithValue("$w", boardWidth);
+            cmd.Parameters.AddWithValue("$lim", Math.Clamp(limit, 1, 100));
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                list.Add(new GameScoreRecord(
+                    r.GetInt64(0),
+                    r.GetString(1),
+                    r.GetInt32(2),
+                    r.GetString(3),
+                    r.GetInt32(4),
+                    r.GetInt32(5),
+                    r.GetInt32(6),
+                    r.GetInt32(7) != 0,
+                    r.IsDBNull(8) ? null : r.GetString(8),
+                    DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(9)).UtcDateTime));
+            }
+        }
+        return list;
     }
 
     public void Dispose()
