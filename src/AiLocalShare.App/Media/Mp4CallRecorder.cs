@@ -12,6 +12,11 @@ public sealed class Mp4CallRecorder : IDisposable
 {
     private readonly Action<string, string> _log;
     private readonly object _lock = new();
+    private readonly object _pcmLock = new();
+    private readonly List<byte> _localPcmFifo = new(96000);
+    private readonly List<byte> _remotePcmFifo = new(96000);
+    private CancellationTokenSource? _audioCts;
+    private Task? _audioTask;
     private IMFSinkWriter? _writer;
     private uint _videoStreamIdx;
     private uint _audioStreamIdx;
@@ -19,8 +24,14 @@ public sealed class Mp4CallRecorder : IDisposable
     private int _height;
     private int _fps;
     private long _startTicks;
+    private long _lastVideoPts = -1;
     private long _audioPts100Ns;
     private bool _disposed;
+
+    private const int BytesPerSampleFrame = AudioEnginePipeline.Channels * (AudioEnginePipeline.BitsPerSample / 8); // 4
+    private const int MixFrameBytes = AudioEnginePipeline.PcmFrameBytes; // 3840 (20ms @ 48kHz stereo 16-bit)
+    private const long MixFrameDuration100Ns = 200_000L; // 20ms
+    private const int MaxFifoBytes = AudioEnginePipeline.SampleRate * BytesPerSampleFrame / 2; // 500ms cap
 
     public bool IsRecording { get; private set; }
     public string? OutputFilePath { get; private set; }
@@ -30,9 +41,9 @@ public sealed class Mp4CallRecorder : IDisposable
     public bool Start(string outputFilePath, int width, int height, int fps, bool preferHardware = true)
         => MfNative.RunInMta(() =>
     {
+        Stop();
         lock (_lock)
         {
-            Stop();
             try
             {
                 MfNative.EnsureMfStarted();
@@ -148,16 +159,32 @@ public sealed class Mp4CallRecorder : IDisposable
 
                 _writer = writer;
                 _startTicks = Environment.TickCount64;
+                _lastVideoPts = -1;
                 _audioPts100Ns = 0;
+                lock (_pcmLock)
+                {
+                    _localPcmFifo.Clear();
+                    _remotePcmFifo.Clear();
+                }
                 OutputFilePath = outputFilePath;
                 IsRecording = true;
+
+                _audioCts = new CancellationTokenSource();
+                var act = _audioCts.Token;
+                _audioTask = Task.Run(() => AudioMixLoop(act), act);
+
                 _log("REC", $"Recording started: {outputFilePath}");
                 return true;
             }
             catch (Exception ex)
             {
                 _log("REC", $"Start recording failed: {ex.Message}");
-                Stop();
+                IsRecording = false;
+                if (_writer is not null)
+                {
+                    try { Marshal.ReleaseComObject(_writer); } catch { }
+                    _writer = null;
+                }
                 return false;
             }
         }
@@ -183,8 +210,14 @@ public sealed class Mp4CallRecorder : IDisposable
                         {
                             try
                             {
-                                Marshal.Copy(bgraData, 0, ptr, bgraData.Length);
-                                buf.SetCurrentLength((uint)bgraData.Length);
+                                // Media Foundation MFVideoFormat_RGB32 expects bottom-up row order by default
+                                int rowBytes = width * 4;
+                                for (int y = 0; y < height; y++)
+                                {
+                                    int srcOffset = (height - 1 - y) * rowBytes;
+                                    Marshal.Copy(bgraData, srcOffset, ptr + y * rowBytes, rowBytes);
+                                }
+                                buf.SetCurrentLength((uint)(rowBytes * height));
                             }
                             finally { buf.Unlock(); }
                         }
@@ -193,6 +226,9 @@ public sealed class Mp4CallRecorder : IDisposable
                     finally { Marshal.ReleaseComObject(buf); }
 
                     long pts = (Environment.TickCount64 - _startTicks) * 10_000L;
+                    if (_lastVideoPts >= 0 && pts <= _lastVideoPts)
+                        pts = _lastVideoPts + 10_000L;
+                    _lastVideoPts = pts;
                     long dur = 10_000_000L / Math.Max(1, _fps);
                     sample.SetSampleTime(pts);
                     sample.SetSampleDuration(dur);
@@ -204,12 +240,93 @@ public sealed class Mp4CallRecorder : IDisposable
         }
     });
 
-    public void WriteAudioPcm(byte[] pcmData)
-        => MfNative.RunInMta(() =>
+    /// <summary>
+    /// Enqueues local microphone/system-audio PCM (48kHz stereo 16-bit LE) for real-time mixing.
+    /// Non-blocking so WASAPI capture threads never stall on Media Foundation encoding.
+    /// </summary>
+    public void PushLocalAudioPcm(byte[] pcmData) => EnqueuePcm(_localPcmFifo, pcmData);
+
+    /// <summary>
+    /// Enqueues remote playback PCM (48kHz stereo 16-bit LE) for real-time mixing.
+    /// Non-blocking so WASAPI render threads never stall on Media Foundation encoding.
+    /// </summary>
+    public void PushRemoteAudioPcm(byte[] pcmData) => EnqueuePcm(_remotePcmFifo, pcmData);
+
+    private void EnqueuePcm(List<byte> fifo, byte[] pcmData)
+    {
+        if (!IsRecording || pcmData.Length < BytesPerSampleFrame) return;
+        int alignedLen = pcmData.Length & ~(BytesPerSampleFrame - 1);
+        if (alignedLen <= 0) return;
+
+        lock (_pcmLock)
+        {
+            if (fifo.Count + alignedLen > MaxFifoBytes)
+            {
+                int excess = (fifo.Count + alignedLen - MaxFifoBytes + BytesPerSampleFrame - 1) & ~(BytesPerSampleFrame - 1);
+                int drop = Math.Min(excess, fifo.Count);
+                if (drop > 0) fifo.RemoveRange(0, drop);
+            }
+            for (int i = 0; i < alignedLen; i++)
+                fifo.Add(pcmData[i]);
+        }
+    }
+
+    private void AudioMixLoop(CancellationToken ct)
+    {
+        var localBuf = new byte[MixFrameBytes];
+        var remoteBuf = new byte[MixFrameBytes];
+        var mixBuf = new byte[MixFrameBytes];
+
+        while (!ct.IsCancellationRequested)
+        {
+            long elapsed100Ns = (Environment.TickCount64 - _startTicks) * 10_000L;
+
+            // Emit 20ms mixed frames on a steady clock synchronized with video PTS
+            while (!ct.IsCancellationRequested && _audioPts100Ns + MixFrameDuration100Ns <= elapsed100Ns)
+            {
+                Array.Clear(localBuf, 0, MixFrameBytes);
+                Array.Clear(remoteBuf, 0, MixFrameBytes);
+
+                lock (_pcmLock)
+                {
+                    DrainAligned(_localPcmFifo, localBuf);
+                    DrainAligned(_remotePcmFifo, remoteBuf);
+                }
+
+                // Sample-by-sample 16-bit signed LE mix with saturation clamping (no wraparound crackle)
+                int sampleCount = MixFrameBytes / 2;
+                for (int i = 0; i < sampleCount; i++)
+                {
+                    int off = i * 2;
+                    int sL = (short)(localBuf[off] | (localBuf[off + 1] << 8));
+                    int sR = (short)(remoteBuf[off] | (remoteBuf[off + 1] << 8));
+                    int mixed = Math.Clamp(sL + sR, short.MinValue, short.MaxValue);
+                    mixBuf[off] = (byte)(mixed & 0xFF);
+                    mixBuf[off + 1] = (byte)((mixed >> 8) & 0xFF);
+                }
+
+                WriteMixedAudioFrame(mixBuf, _audioPts100Ns, MixFrameDuration100Ns);
+                _audioPts100Ns += MixFrameDuration100Ns;
+            }
+
+            try { Task.Delay(8, ct).Wait(ct); } catch { break; }
+        }
+    }
+
+    private static void DrainAligned(List<byte> fifo, byte[] dst)
+    {
+        if (fifo.Count == 0) return;
+        int take = Math.Min(dst.Length, fifo.Count) & ~(BytesPerSampleFrame - 1);
+        if (take <= 0) return;
+        fifo.CopyTo(0, dst, 0, take);
+        fifo.RemoveRange(0, take);
+    }
+
+    private void WriteMixedAudioFrame(byte[] pcmData, long pts100Ns, long duration100Ns)
     {
         lock (_lock)
         {
-            if (!IsRecording || _writer is null || pcmData.Length == 0) return;
+            if (!IsRecording || _writer is null) return;
             try
             {
                 if (MfNative.MFCreateSample(out var sample) < 0 || sample is null) return;
@@ -231,36 +348,57 @@ public sealed class Mp4CallRecorder : IDisposable
                     }
                     finally { Marshal.ReleaseComObject(buf); }
 
-                    int bytesPerSec = AudioEnginePipeline.SampleRate * AudioEnginePipeline.Channels * (AudioEnginePipeline.BitsPerSample / 8);
-                    long dur = (long)pcmData.Length * 10_000_000L / bytesPerSec;
-                    sample.SetSampleTime(_audioPts100Ns);
-                    sample.SetSampleDuration(dur);
-                    _audioPts100Ns += dur;
+                    sample.SetSampleTime(pts100Ns);
+                    sample.SetSampleDuration(duration100Ns);
                     _writer.WriteSample(_audioStreamIdx, sample);
                 }
                 finally { Marshal.ReleaseComObject(sample); }
             }
             catch { }
         }
-    });
+    }
+
+    public void WriteAudioPcm(byte[] pcmData)
+        => PushLocalAudioPcm(pcmData);
 
     public string? Stop()
-        => MfNative.RunInMta(() =>
     {
+        Task? audioWait = null;
+        CancellationTokenSource? ctsToDispose = null;
         lock (_lock)
         {
-            string? path = OutputFilePath;
-            if (_writer is not null)
-            {
-                try { _writer.Finalize(); } catch { }
-                try { Marshal.ReleaseComObject(_writer); } catch { }
-                _writer = null;
-                _log("REC", $"Recording saved: {path}");
-            }
             IsRecording = false;
-            return path;
+            ctsToDispose = _audioCts;
+            audioWait = _audioTask;
+            _audioCts = null;
+            _audioTask = null;
         }
-    });
+
+        try { ctsToDispose?.Cancel(); } catch { }
+        try { audioWait?.Wait(600); } catch { }
+        try { ctsToDispose?.Dispose(); } catch { }
+
+        return MfNative.RunInMta(() =>
+        {
+            lock (_lock)
+            {
+                string? path = OutputFilePath;
+                if (_writer is not null)
+                {
+                    try { _writer.Finalize(); } catch { }
+                    try { Marshal.ReleaseComObject(_writer); } catch { }
+                    _writer = null;
+                    _log("REC", $"Recording saved: {path}");
+                }
+                lock (_pcmLock)
+                {
+                    _localPcmFifo.Clear();
+                    _remotePcmFifo.Clear();
+                }
+                return path;
+            }
+        });
+    }
 
     public void Dispose()
     {

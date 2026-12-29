@@ -267,6 +267,13 @@ public sealed class CallManagerService : ObservableObject, IDisposable
     public event Action<string, CallInvitePayload>? IncomingCallArrived;
     public event Action<string, CallState>? CallStateChanged;
     public event Action<string>? CallToastNotice;
+    public event Action<string, string?>? CallFeedbackRaised;
+
+    private void RaiseFeedback(string message, string? folderPath = null)
+    {
+        CallToastNotice?.Invoke(message);
+        CallFeedbackRaised?.Invoke(message, folderPath);
+    }
 
     public CallManagerService(LanMessengerEngine engine)
     {
@@ -284,8 +291,8 @@ public sealed class CallManagerService : ObservableObject, IDisposable
         _capture.CaptureError += err => _engine.LogMediaDiagnostic("CAM", err);
         _capture.ShareTargetClosed += OnShareTargetClosed;
         _audio.AudioPacketEncoded += OnLocalAudioEncoded;
-        _audio.LocalPcmCaptured += pcm => { if (_recorder.IsRecording) _recorder.WriteAudioPcm(pcm); };
-        _audio.RemotePcmPlayed += pcm => { if (_recorder.IsRecording) _recorder.WriteAudioPcm(pcm); };
+        _audio.LocalPcmCaptured += pcm => { if (_recorder.IsRecording) _recorder.PushLocalAudioPcm(pcm); };
+        _audio.RemotePcmPlayed += pcm => { if (_recorder.IsRecording) _recorder.PushRemoteAudioPcm(pcm); };
 
         _engine.MediaTransport.FrameReceived += OnMediaFrameReceived;
         _engine.MediaTransport.KeyframeRequested += OnTransportKeyframeRequested;
@@ -687,7 +694,7 @@ public sealed class CallManagerService : ObservableObject, IDisposable
         {
             if (!IsScreenSharing) return;
             StopScreenShare();
-            CallToastNotice?.Invoke(LocalizationService.Instance["Call.ShareTargetClosedNotice"]);
+            RaiseFeedback(LocalizationService.Instance["Call.ShareTargetClosedNotice"]);
         });
     }
 
@@ -878,7 +885,10 @@ public sealed class CallManagerService : ObservableObject, IDisposable
     public string? CaptureRemoteSnapshot()
     {
         if (_latestRemoteBgra is null || _latestRemoteW <= 0 || _latestRemoteH <= 0)
+        {
+            RaiseFeedback(LocalizationService.Instance["Call.SnapNoFrame"]);
             return null;
+        }
 
         try
         {
@@ -893,12 +903,12 @@ public sealed class CallManagerService : ObservableObject, IDisposable
             encoder.Frames.Add(BitmapFrame.Create(bmp));
             using var fs = File.Create(file);
             encoder.Save(fs);
-            CallToastNotice?.Invoke($"已儲存視訊截圖：{Path.GetFileName(file)}");
+            RaiseFeedback(string.Format(LocalizationService.Instance["Call.SnapSavedFormat"], Path.GetFileName(file)), dir);
             return file;
         }
         catch (Exception ex)
         {
-            CallToastNotice?.Invoke($"截圖失敗：{ex.Message}");
+            RaiseFeedback(string.Format(LocalizationService.Instance["Call.SnapFailedFormat"], ex.Message));
             return null;
         }
     }
@@ -911,7 +921,7 @@ public sealed class CallManagerService : ObservableObject, IDisposable
             string? path = _recorder.Stop();
             IsRecording = false;
             if (!string.IsNullOrWhiteSpace(path))
-                CallToastNotice?.Invoke($"已儲存通話錄影：{Path.GetFileName(path)}");
+                RaiseFeedback(string.Format(LocalizationService.Instance["Call.RecSavedFormat"], Path.GetFileName(path)), Path.GetDirectoryName(path));
         }
         else
         {
@@ -922,11 +932,11 @@ public sealed class CallManagerService : ObservableObject, IDisposable
             if (_recorder.Start(file, w, h, _videoFps, _engine.Settings.EnableHardwareAccel))
             {
                 IsRecording = true;
-                CallToastNotice?.Invoke("開始錄製 MP4 通話...");
+                RaiseFeedback(LocalizationService.Instance["Call.RecStarted"], dir);
             }
             else
             {
-                CallToastNotice?.Invoke("無法啟動 MP4 錄影（請確認影像尺寸一致）");
+                RaiseFeedback(LocalizationService.Instance["Call.RecFailed"]);
             }
         }
     }

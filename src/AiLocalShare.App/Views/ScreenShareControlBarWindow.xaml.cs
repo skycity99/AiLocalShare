@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Media;
 using AiLocalShare.App.Localization;
 using AiLocalShare.App.Services;
 using WpfBrush = System.Windows.Media.SolidColorBrush;
@@ -10,6 +11,9 @@ namespace AiLocalShare.App.Views;
 
 public partial class ScreenShareControlBarWindow : Window
 {
+    private static readonly Geometry MicOnGeo = Geometry.Parse("M12,14 A3,3 0 0,0 15,11 V5 A3,3 0 0,0 9,5 V11 A3,3 0 0,0 12,14 Z M17,11 C17,13.76 14.76,16 12,16 C9.24,16 7,13.76 7,11 H5 C5,14.53 7.61,17.43 11,17.92 V21 H13 V17.92 C16.39,17.43 19,14.53 19,11 H17 Z");
+    private static readonly Geometry MicOffGeo = Geometry.Parse("M19,11 H17.3 C17.3,11.74 17.14,12.43 16.87,13.05 L18.1,14.28 C18.66,13.3 19,12.19 19,11 Z M14.98,11.17 C14.98,11.11 15,11.06 15,11 V5 C15,3.34 13.66,2 12,2 C10.34,2 9,3.34 9,5 V5.18 L14.98,11.17 Z M4.27,3 L3,4.27 L9.01,10.28 V11 C9.01,12.66 10.34,14 12,14 C12.22,14 12.44,13.97 12.65,13.92 L14.31,15.58 C13.6,15.91 12.81,16.1 12,16.1 C9.24,16.1 6.7,14 6.7,11 H5 C5,14.41 7.72,17.23 11,17.72 V21 H13 V17.72 C13.91,17.59 14.77,17.27 15.54,16.82 L19.73,21 L21,19.73 L4.27,3 Z");
+
     private readonly CallManagerService _callManager;
 
     public ScreenShareControlBarWindow(CallManagerService callManager)
@@ -56,14 +60,13 @@ public partial class ScreenShareControlBarWindow : Window
         ShareLabelText.ToolTip = _callManager.ActiveShareDisplayName;
 
         SoundBtn.Background = new WpfBrush(_callManager.IsSystemAudioEnabled
-            ? WpfColor.FromRgb(34, 197, 94)
+            ? WpfColor.FromRgb(22, 163, 74)
             : WpfColor.FromArgb(40, 255, 255, 255));
-        SoundBtn.Content = _callManager.IsSystemAudioEnabled ? "🎵" : "💻";
 
         MicBtn.Background = new WpfBrush(_callManager.IsMicMuted
             ? WpfColor.FromRgb(220, 38, 38)
             : WpfColor.FromArgb(40, 255, 255, 255));
-        MicBtn.Content = _callManager.IsMicMuted ? "🔇" : "🎤";
+        BarMicIconPath.Data = _callManager.IsMicMuted ? MicOffGeo : MicOnGeo;
     }
 
     private void OnBarDrag(object sender, MouseButtonEventArgs e)

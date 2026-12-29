@@ -19,7 +19,21 @@ namespace AiLocalShare.App.Views;
 
 public partial class VideoCallControl : System.Windows.Controls.UserControl
 {
+    private static readonly Geometry MicOnGeo = Geometry.Parse("M12,14 A3,3 0 0,0 15,11 V5 A3,3 0 0,0 9,5 V11 A3,3 0 0,0 12,14 Z M17,11 C17,13.76 14.76,16 12,16 C9.24,16 7,13.76 7,11 H5 C5,14.53 7.61,17.43 11,17.92 V21 H13 V17.92 C16.39,17.43 19,14.53 19,11 H17 Z");
+    private static readonly Geometry MicOffGeo = Geometry.Parse("M19,11 H17.3 C17.3,11.74 17.14,12.43 16.87,13.05 L18.1,14.28 C18.66,13.3 19,12.19 19,11 Z M14.98,11.17 C14.98,11.11 15,11.06 15,11 V5 C15,3.34 13.66,2 12,2 C10.34,2 9,3.34 9,5 V5.18 L14.98,11.17 Z M4.27,3 L3,4.27 L9.01,10.28 V11 C9.01,12.66 10.34,14 12,14 C12.22,14 12.44,13.97 12.65,13.92 L14.31,15.58 C13.6,15.91 12.81,16.1 12,16.1 C9.24,16.1 6.7,14 6.7,11 H5 C5,14.41 7.72,17.23 11,17.72 V21 H13 V17.72 C13.91,17.59 14.77,17.27 15.54,16.82 L19.73,21 L21,19.73 L4.27,3 Z");
+    private static readonly Geometry CamOnGeo = Geometry.Parse("M17,10.5 V7 A2,2 0 0,0 15,5 H4 A2,2 0 0,0 2,7 V17 A2,2 0 0,0 4,19 H15 A2,2 0 0,0 17,17 V13.5 L22,17 V7 L17,10.5 Z");
+    private static readonly Geometry CamOffGeo = Geometry.Parse("M21,6.5 L17,10.5 V7 C17,6.45 16.55,6 16,6 H9.82 L21,17.18 V6.5 Z M3.27,2 L2,3.27 L4.73,6 H4 C3.45,6 3,6.45 3,7 V17 C3,17.55 3.45,18 4,18 H16 C16.21,18 16.39,17.92 16.54,17.82 L19.73,21 L21,19.73 L3.27,2 Z");
+    private static readonly Geometry SpeakerOnGeo = Geometry.Parse("M3,9 V15 H7 L12,20 V4 L7,9 H3 Z M16.5,12 C16.5,10.23 15.48,8.71 14,7.97 V16.02 C15.48,15.29 16.5,13.77 16.5,12 Z M14,3.23 V5.29 C16.89,6.15 19,8.83 19,12 C19,15.17 16.89,17.85 14,18.71 V20.77 C18.01,19.86 21,16.28 21,12 C21,7.72 18.01,4.14 14,3.23 Z");
+    private static readonly Geometry SpeakerOffGeo = Geometry.Parse("M16.5,12 C16.5,10.23 15.48,8.71 14,7.97 V10.18 L16.45,12.63 C16.48,12.43 16.5,12.22 16.5,12 Z M19,12 C19,12.94 18.8,13.82 18.46,14.64 L19.97,16.15 C20.63,14.91 21,13.5 21,12 C21,7.72 18.01,4.14 14,3.23 V5.29 C16.89,6.15 19,8.83 19,12 Z M4.27,3 L3,4.27 L7.73,9 H3 V15 H7 L12,20 V13.27 L16.25,17.52 C15.58,18.04 14.83,18.45 14,18.7 V20.76 C15.38,20.45 16.63,19.81 17.69,18.95 L19.73,21 L21,19.73 L12,10.73 L4.27,3 Z M12,4 L9.91,6.09 L12,8.18 V4 Z");
+
+    private static readonly WpfBrush NeutralTileBg = new(WpfColor.FromArgb(30, 255, 255, 255));
+    private static readonly WpfBrush DangerTileBg = new(WpfColor.FromRgb(220, 38, 38));
+    private static readonly WpfBrush ActiveGreenBg = new(WpfColor.FromRgb(22, 163, 74));
+
     private readonly DispatcherTimer _hudRefreshTimer;
+    private readonly DispatcherTimer _toastHideTimer;
+    private CallManagerService? _subscribedCallMgr;
+    private string? _lastToastFolder;
     private bool _showHud = true;
     private bool _lastRemoteScreenSharing;
     private bool _isDraggingSelfView;
@@ -48,8 +62,75 @@ public partial class VideoCallControl : System.Windows.Controls.UserControl
 
         _hudRefreshTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
         _hudRefreshTimer.Tick += (_, _) => SyncVisualStates();
-        Loaded += (_, _) => _hudRefreshTimer.Start();
-        Unloaded += (_, _) => _hudRefreshTimer.Stop();
+        _toastHideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4.0) };
+        _toastHideTimer.Tick += (_, _) =>
+        {
+            _toastHideTimer.Stop();
+            StageToastBanner.Visibility = Visibility.Collapsed;
+        };
+
+        DataContextChanged += (_, _) => RebindCallFeedback();
+        Loaded += (_, _) =>
+        {
+            RebindCallFeedback();
+            _hudRefreshTimer.Start();
+        };
+        Unloaded += (_, _) =>
+        {
+            _hudRefreshTimer.Stop();
+            _toastHideTimer.Stop();
+            UnsubscribeCallFeedback();
+        };
+    }
+
+    private void RebindCallFeedback()
+    {
+        var mgr = CallMgr;
+        if (ReferenceEquals(_subscribedCallMgr, mgr)) return;
+        UnsubscribeCallFeedback();
+        _subscribedCallMgr = mgr;
+        if (_subscribedCallMgr is not null)
+            _subscribedCallMgr.CallFeedbackRaised += OnCallFeedbackRaised;
+    }
+
+    private void UnsubscribeCallFeedback()
+    {
+        if (_subscribedCallMgr is not null)
+        {
+            _subscribedCallMgr.CallFeedbackRaised -= OnCallFeedbackRaised;
+            _subscribedCallMgr = null;
+        }
+    }
+
+    private void OnCallFeedbackRaised(string message, string? folderPath)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            StageToastText.Text = message;
+            _lastToastFolder = folderPath;
+            StageToastOpenBtn.Visibility = !string.IsNullOrWhiteSpace(folderPath)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            StageToastBanner.Visibility = Visibility.Visible;
+            _toastHideTimer.Stop();
+            _toastHideTimer.Start();
+        });
+    }
+
+    private void OnOpenToastFolderClicked(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_lastToastFolder)) return;
+        try
+        {
+            System.IO.Directory.CreateDirectory(_lastToastFolder);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "explorer.exe",
+                Arguments = $"\"{_lastToastFolder}\"",
+                UseShellExecute = true
+            });
+        }
+        catch { }
     }
 
     private void SyncVisualStates()
@@ -89,21 +170,28 @@ public partial class VideoCallControl : System.Windows.Controls.UserControl
         double level = isThisPeer ? mgr.RemoteAudioLevel : 0;
         SpeakingRing.Opacity = 0.15 + Math.Min(0.85, level * 1.4);
 
-        // Button state colors
-        MicBtn.Background = new WpfBrush(mgr.IsMicMuted ? WpfColor.FromRgb(220, 38, 38) : WpfColor.FromArgb(40, 255, 255, 255));
-        MicBtn.Content = mgr.IsMicMuted ? "🔇" : "🎤";
+        // Button state colors, crisp vector icons, and concise labels
+        var loc = LocalizationService.Instance;
+        MicCapsule.Background = mgr.IsMicMuted ? DangerTileBg : NeutralTileBg;
+        MicIconPath.Data = mgr.IsMicMuted ? MicOffGeo : MicOnGeo;
+        MicLabelText.Text = mgr.IsMicMuted ? loc["Call.DockMuted"] : loc["Call.DockMic"];
 
-        SystemAudioBtn.Background = new WpfBrush(mgr.IsSystemAudioEnabled ? WpfColor.FromRgb(34, 197, 94) : WpfColor.FromArgb(40, 255, 255, 255));
-        SystemAudioBtn.Content = mgr.IsSystemAudioEnabled ? "🎵" : "💻";
+        CamCapsule.Background = !mgr.IsCameraEnabled ? DangerTileBg : NeutralTileBg;
+        CamIconPath.Data = mgr.IsCameraEnabled ? CamOnGeo : CamOffGeo;
+        CamLabelText.Text = mgr.IsCameraEnabled ? loc["Call.DockCam"] : loc["Call.DockCamOff"];
 
-        CamBtn.Background = new WpfBrush(!mgr.IsCameraEnabled ? WpfColor.FromRgb(220, 38, 38) : WpfColor.FromArgb(40, 255, 255, 255));
-        CamBtn.Content = mgr.IsCameraEnabled ? "📷" : "🚫";
+        ScreenShareCapsule.Background = mgr.IsScreenSharing ? ActiveGreenBg : NeutralTileBg;
+        ShareLabelText.Text = mgr.IsScreenSharing ? loc["Call.DockSharing"] : loc["Call.DockShare"];
 
-        SpeakerBtn.Background = new WpfBrush(mgr.IsSpeakerMuted ? WpfColor.FromRgb(220, 38, 38) : WpfColor.FromArgb(40, 255, 255, 255));
-        SpeakerBtn.Content = mgr.IsSpeakerMuted ? "🔇" : "🔊";
+        SystemAudioBtn.Background = mgr.IsSystemAudioEnabled ? ActiveGreenBg : NeutralTileBg;
 
-        ScreenShareBtn.Background = new WpfBrush(mgr.IsScreenSharing ? WpfColor.FromRgb(34, 197, 94) : WpfColor.FromArgb(40, 255, 255, 255));
-        RecordBtn.Background = new WpfBrush(mgr.IsRecording ? WpfColor.FromRgb(220, 38, 38) : WpfColor.FromArgb(40, 255, 255, 255));
+        SpeakerBtn.Background = mgr.IsSpeakerMuted ? DangerTileBg : System.Windows.Media.Brushes.Transparent;
+        SpeakerIconPath.Data = mgr.IsSpeakerMuted ? SpeakerOffGeo : SpeakerOnGeo;
+        SpeakerLabelText.Text = mgr.IsSpeakerMuted ? loc["Call.DockMuted"] : loc["Call.DockSpeaker"];
+
+        RecordBtn.Background = mgr.IsRecording ? DangerTileBg : NeutralTileBg;
+        RecordDotPath.Fill = mgr.IsRecording ? System.Windows.Media.Brushes.White : new WpfBrush(WpfColor.FromRgb(239, 68, 68));
+        RecordLabelText.Text = mgr.IsRecording ? loc["Call.DockRecActive"] : loc["Call.DockRec"];
 
         // Remote screen share indicator & auto-fit so shared text is never cropped
         bool remoteSharing = isThisPeer && mgr.State == CallState.Active && mgr.RemoteScreenSharing;
@@ -393,9 +481,12 @@ public partial class VideoCallControl : System.Windows.Controls.UserControl
         double h = e.NewSize.Height;
         if (w <= 0 || h <= 0) return;
 
-        bool narrowDock = w < 640;
+        bool narrowDock = w < 780;
         DockSecondaryControls.Visibility = narrowDock ? Visibility.Collapsed : Visibility.Visible;
         DockMoreBtn.Visibility = narrowDock ? Visibility.Visible : Visibility.Collapsed;
+
+        bool veryNarrowDock = w < 460;
+        ScreenShareCapsule.Visibility = veryNarrowDock ? Visibility.Collapsed : Visibility.Visible;
 
         bool narrowTools = w < 560;
         TopStageToolsInline.Visibility = narrowTools ? Visibility.Collapsed : Visibility.Visible;
