@@ -52,6 +52,8 @@ public sealed class LanMessengerEngine : IDisposable
     public event Action<PeerInfo>? PeerUpdated;
     public event Action<string, string>? PeerMerged; // oldManualId, realDeviceId
     public event Action<ChatMessage>? MessageReceived;
+    public event Action<ChatMessage>? MessageQueued;
+    public event Action<string, string>? MessageStateChanged; // peerId, messageId
     public event Action<string, string>? MessageDelivered; // peerId, messageId
     public event Action<string, string>? MessageRecalled; // peerId, messageId
     public event Action<string, string>? MessageDeletedLocally; // peerId, messageId
@@ -475,6 +477,7 @@ public sealed class LanMessengerEngine : IDisposable
         };
 
         AppendMessageToHistory(peer.DeviceId, msg);
+        MessageQueued?.Invoke(msg);
 
         try
         {
@@ -493,14 +496,17 @@ public sealed class LanMessengerEngine : IDisposable
                 TimestampUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
             }, ct).ConfigureAwait(false);
 
-            msg.DeliveryState = MessageDeliveryState.Sent;
+            if (msg.DeliveryState == MessageDeliveryState.Sending)
+                msg.DeliveryState = MessageDeliveryState.Sent;
             PersistMessageIfEnabled(msg);
+            MessageStateChanged?.Invoke(msg.PeerDeviceId, msg.Id);
         }
         catch (Exception ex)
         {
             msg.DeliveryState = MessageDeliveryState.Failed;
             msg.TransferError = ex.Message;
             PersistMessageIfEnabled(msg);
+            MessageStateChanged?.Invoke(msg.PeerDeviceId, msg.Id);
             throw;
         }
 
@@ -517,7 +523,8 @@ public sealed class LanMessengerEngine : IDisposable
         lock (history)
             msg = history.FirstOrDefault(m => m.Id == messageId);
 
-        if (msg is null || !msg.IsOutgoing || msg.Kind != ChatMessageKind.Text || msg.IsRecalled)
+        if (msg is null || !msg.IsOutgoing || msg.Kind != ChatMessageKind.Text || msg.IsRecalled ||
+            msg.DeliveryState == MessageDeliveryState.Sending)
             return null;
 
         ClearManualDisconnectState(peer);
@@ -526,7 +533,7 @@ public sealed class LanMessengerEngine : IDisposable
         msg.DeliveryState = MessageDeliveryState.Sending;
         msg.TransferError = null;
         PersistMessageIfEnabled(msg);
-        MessageDelivered?.Invoke(peerDeviceId, msg.Id);
+        MessageStateChanged?.Invoke(msg.PeerDeviceId, msg.Id);
 
         try
         {
@@ -535,6 +542,8 @@ public sealed class LanMessengerEngine : IDisposable
                 session = await _connManager.EnsureConnectedAsync(peer, ct).ConfigureAwait(false);
             var actualPeer = ResolveAndMergePeer(peer, session);
             _autoReconnectPeers[actualPeer.DeviceId] = 1;
+            if (!string.Equals(msg.PeerDeviceId, actualPeer.DeviceId, StringComparison.OrdinalIgnoreCase))
+                msg.PeerDeviceId = actualPeer.DeviceId;
 
             await session.SendControlAsync(FrameType.TextMessage, new TextMessagePayload
             {
@@ -543,9 +552,10 @@ public sealed class LanMessengerEngine : IDisposable
                 TimestampUnixMs = new DateTimeOffset(msg.TimestampUtc).ToUnixTimeMilliseconds()
             }, ct).ConfigureAwait(false);
 
-            msg.DeliveryState = MessageDeliveryState.Sent;
+            if (msg.DeliveryState == MessageDeliveryState.Sending)
+                msg.DeliveryState = MessageDeliveryState.Sent;
             PersistMessageIfEnabled(msg);
-            MessageDelivered?.Invoke(actualPeer.DeviceId, msg.Id);
+            MessageStateChanged?.Invoke(msg.PeerDeviceId, msg.Id);
             return msg;
         }
         catch (Exception ex)
@@ -553,7 +563,7 @@ public sealed class LanMessengerEngine : IDisposable
             msg.DeliveryState = MessageDeliveryState.Failed;
             msg.TransferError = ex.Message;
             PersistMessageIfEnabled(msg);
-            MessageDelivered?.Invoke(peerDeviceId, msg.Id);
+            MessageStateChanged?.Invoke(msg.PeerDeviceId, msg.Id);
             throw;
         }
     }

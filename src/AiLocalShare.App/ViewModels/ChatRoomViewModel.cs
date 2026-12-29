@@ -304,6 +304,12 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
 
     public void RefreshMessageDelivery(string msgId)
     {
+        if (!_dispatcher.CheckAccess())
+        {
+            _dispatcher.BeginInvoke(() => RefreshMessageDelivery(msgId));
+            return;
+        }
+
         var vm = Messages.FirstOrDefault(m => m.Id == msgId);
         vm?.RefreshFromModel();
     }
@@ -409,14 +415,12 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
 
         try
         {
-            var sent = await _engine.SendTextAsync(PeerDeviceId, text);
-            AppendIncomingOrSentMessage(sent);
+            await _engine.SendTextAsync(PeerDeviceId, text);
             StatusBanner = string.Empty;
         }
         catch (Exception ex)
         {
             StatusBanner = LocalizationService.Instance.Format("Status.SendMessageFailed", LocalizationService.Instance.TranslateCoreMessage(ex.Message));
-            ReloadMessages();
         }
     }
 

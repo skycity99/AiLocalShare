@@ -570,13 +570,6 @@ public sealed class PeerConnectionManager : IDisposable
                 session.Dispose();
                 return;
             }
-
-            if (_settings.TransportPreference is TransportPreference.TcpOnly or TransportPreference.BroadcastUdp)
-            {
-                _log("RUDP", $"Rejected inbound RUDP from {hello.DisplayName} ({_settings.TransportPreference} mode active).");
-                session.Dispose();
-                return;
-            }
             if (_blockedPeerIds.ContainsKey(hello.DeviceId))
             {
                 _log("TCP", $"Rejected inbound connect from {hello.DisplayName} (manually disconnected).");

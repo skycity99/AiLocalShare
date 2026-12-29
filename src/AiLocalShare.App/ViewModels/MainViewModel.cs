@@ -831,24 +831,19 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
             if (msg.IsText)
             {
+                bool retryExisting = msg.IsTextFailed;
                 try
                 {
-                    if (msg.IsTextFailed)
-                    {
+                    if (retryExisting)
                         await _engine.ResendFailedTextMessageAsync(msg.Model.PeerDeviceId, msg.Id);
-                    }
                     else
-                    {
-                        var sent = await _engine.SendTextAsync(msg.Model.PeerDeviceId, msg.Text);
-                        if (_rooms.TryGetValue(msg.Model.PeerDeviceId, out var r))
-                            r.AppendIncomingOrSentMessage(sent);
-                    }
+                        await _engine.SendTextAsync(msg.Model.PeerDeviceId, msg.Text);
                     StatusBanner = string.Empty;
                 }
                 catch (Exception ex)
                 {
                     StatusBanner = LocalizationService.Instance.Format("Status.SendMessageFailed", LocalizationService.Instance.TranslateCoreMessage(ex.Message));
-                    if (_rooms.TryGetValue(msg.Model.PeerDeviceId, out var r))
+                    if (retryExisting && _rooms.TryGetValue(msg.Model.PeerDeviceId, out var r))
                         r.RefreshMessageDelivery(msg.Id);
                 }
             }
@@ -1186,6 +1181,16 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _engine.PeerUpdated += peer => _dispatcher.BeginInvoke(() => UpsertPeer(peer));
         _engine.PeerMerged += (oldId, newId) => _dispatcher.BeginInvoke(() => OnPeerMerged(oldId, newId));
         _engine.MessageReceived += msg => _dispatcher.BeginInvoke(() => OnEngineMessageReceived(msg));
+        _engine.MessageQueued += msg =>
+        {
+            if (_dispatcher.CheckAccess()) OnEngineMessageQueued(msg);
+            else _dispatcher.BeginInvoke(() => OnEngineMessageQueued(msg));
+        };
+        _engine.MessageStateChanged += (peerId, msgId) =>
+        {
+            if (_dispatcher.CheckAccess()) OnEngineMessageDelivered(peerId, msgId);
+            else _dispatcher.BeginInvoke(() => OnEngineMessageDelivered(peerId, msgId));
+        };
         _engine.MessageDelivered += (peerId, msgId) => _dispatcher.BeginInvoke(() => OnEngineMessageDelivered(peerId, msgId));
         _engine.MessageRecalled += (peerId, msgId) => _dispatcher.BeginInvoke(() => OnEngineMessageRecalled(peerId, msgId));
         _engine.MessageDeletedLocally += (peerId, msgId) => _dispatcher.BeginInvoke(() => OnEngineMessageDeletedLocally(peerId, msgId));
@@ -1849,6 +1854,15 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             string preview = msg.Kind == ChatMessageKind.Text ? msg.Text : LocalizationService.Instance.Format("Notification.FileSentPreview", msg.FileName);
             _tray.ShowNotification(senderName, preview, initials, msg.PeerDeviceId, PlayNotificationSound);
         }
+    }
+
+    private void OnEngineMessageQueued(ChatMessage msg)
+    {
+        var peerVm = Peers.FirstOrDefault(p => p.DeviceId == msg.PeerDeviceId);
+        peerVm?.UpdateLastMessage(msg);
+
+        if (_rooms.TryGetValue(msg.PeerDeviceId, out var room))
+            room.AppendIncomingOrSentMessage(msg);
     }
 
     private void OnEngineMessageDelivered(string peerId, string msgId)
