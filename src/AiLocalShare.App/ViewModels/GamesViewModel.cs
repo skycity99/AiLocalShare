@@ -52,7 +52,7 @@ public sealed record GameRngModeOption(PieceRngMode Mode, string LabelKey)
     public override string ToString() => Label;
 }
 
-public sealed class GamesViewModel : ObservableObject, IDisposable
+public sealed partial class GamesViewModel : ObservableObject, IDisposable
 {
     private readonly LanMessengerEngine _engine;
     private readonly MainViewModel _host;
@@ -521,7 +521,7 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
         private set => SetProperty(ref _isNextBlinded, value);
     }
 
-    public bool ShowSkillsToolbar => IsInMatch && _activeSkillsEnabled;
+    public bool ShowSkillsToolbar => IsInMatch && _activeGameKind == GameKind.Tetris && _activeSkillsEnabled;
 
     private void ApplyVfxPreset(GameVfxPreset preset)
     {
@@ -657,9 +657,9 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
     private int _attackSent;
     public int AttackSent { get => _attackSent; private set => SetProperty(ref _attackSent, value); }
 
-    public bool ShowOpponentBoard => IsInMatch && (_isPvp || _isAiEnabledInMatch);
-    public bool ShowPureSoloCard => IsInMatch && !_isPvp && !_isAiEnabledInMatch;
-    public bool CanPause => SessionState == GameSessionState.Playing && !_isPvp;
+    public bool ShowOpponentBoard => IsInMatch && _activeGameKind != GameKind.Gomoku && (_isPvp || _isAiEnabledInMatch);
+    public bool ShowPureSoloCard => IsInMatch && _activeGameKind == GameKind.Tetris && !_isPvp && !_isAiEnabledInMatch;
+    public bool CanPause => SessionState == GameSessionState.Playing && !_isPvp && _activeGameKind != GameKind.Gomoku;
     public bool IsPvpMatch => _isPvp;
     public string LocalTitle => EnableLocalAiPlay
         ? $"{_engine.Settings.DisplayName}  [AUTO · {GetAiLabel(LocalAiPlayDifficulty)}]"
@@ -736,6 +736,7 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
         });
         ToggleAiHintCommand = new RelayCommand(_ => ShowAiHint = !ShowAiHint);
         RefreshStatsCommand = new RelayCommand(_ => RefreshStats());
+        InitMultiGameCommands();
 
         _engine.GameInviteReceived += OnGameInviteReceived;
         _engine.GameAccepted += OnGameAccepted;
@@ -759,7 +760,13 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(LayoutOptions));
         OnPropertyChanged(nameof(VfxPresetOptions));
         OnPropertyChanged(nameof(RngModeOptions));
+        OnPropertyChanged(nameof(ColumnsBoardPresets));
+        OnPropertyChanged(nameof(ColumnsShapeModes));
+        OnPropertyChanged(nameof(GomokuSideOptions));
         OnPropertyChanged(nameof(OpponentTitle));
+        OnPropertyChanged(nameof(SelectedGameDesc));
+        OnPropertyChanged(nameof(ActiveControlsHint));
+        OnPropertyChanged(nameof(ActiveControlsMini));
         UpdateRematchButtonLabel();
     }
 
@@ -770,8 +777,10 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
     {
         try
         {
-            StatsSummary = _engine.GetGameStats(nameof(GameKind.Tetris), SelectedWidth);
-            var recent = _engine.GetRecentGameScores(nameof(GameKind.Tetris), SelectedWidth, 8);
+            string gk = SelectedGameKind.ToProtocolName();
+            int bw = GetActiveStatsWidth();
+            StatsSummary = _engine.GetGameStats(gk, bw);
+            var recent = _engine.GetRecentGameScores(gk, bw, 8);
             RecentScores.Clear();
             foreach (var r in recent) RecentScores.Add(r);
         }
@@ -800,6 +809,13 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
         _activeMaxShiftCharges = SelectedShiftCharges;
         IsBrudpWarning = false;
 
+        if (SelectedGameKind != GameKind.Tetris)
+        {
+            _activeBoardWidth = GetActiveStatsWidth();
+            BeginNewGameMatch(SelectedGameKind, _activeBoardWidth, SelectedStartLevel, _activeSeed, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 2400, BuildCurrentExtraJson(forRecipient: false));
+            return;
+        }
+
         BeginMatch(_activeBoardWidth, 20, _activeStartLevel, _activeSeed, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 2600);
     }
 
@@ -821,7 +837,8 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
         _activeMatchId = matchId;
         _activeOpponentId = peer.DeviceId;
         _activeOpponentName = peer.EffectiveName;
-        _activeBoardWidth = SelectedWidth;
+        _activeGameKind = SelectedGameKind;
+        _activeBoardWidth = GetActiveStatsWidth();
         _activeStartLevel = SelectedStartLevel;
         _activeSeed = seed;
         _activeRngMode = SelectedRngMode;
@@ -842,9 +859,9 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
             await _engine.SendGameInviteAsync(peer.DeviceId, new GameInvitePayload
             {
                 MatchId = matchId,
-                GameKind = nameof(GameKind.Tetris),
+                GameKind = SelectedGameKind.ToProtocolName(),
                 BoardWidth = _activeBoardWidth,
-                BoardHeight = 20,
+                BoardHeight = GetActiveBoardHeight(),
                 StartLevel = _activeStartLevel,
                 Seed = seed,
                 RngMode = (int)_activeRngMode,
@@ -852,7 +869,8 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
                 EnableSpecialBlocks = _activeSpecialsEnabled,
                 EnableCascadeGravity = _activeCascadeEnabled,
                 EnablePartialClear = _activePartialClearEnabled,
-                MaxShiftCharges = _activeMaxShiftCharges
+                MaxShiftCharges = _activeMaxShiftCharges,
+                ExtraJson = BuildCurrentExtraJson(forRecipient: true)
             });
         }
         catch (Exception ex)
@@ -876,9 +894,14 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
 
     private void BeginMatch(int width, int height, int startLevel, int seed, long startUnixMs)
     {
+        _activeGameKind = GameKind.Tetris;
         lock (_stateLock)
         {
             DetachEngineEvents();
+            DetachMultiGameEvents();
+            _gomokuEngine = null;
+            _puyoEngine = null; _puyoAiEngine = null; _puyoAiPlayer = null;
+            _columnsEngine = null; _columnsAiEngine = null; _columnsAiPlayer = null;
 
             var cfg = new TetrisConfig(
                 width, height, startLevel, seed,
@@ -956,6 +979,7 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsPvpMatch));
 
         SessionState = GameSessionState.Countdown;
+        NotifyActiveStageVisibility();
         SyncHudFromSnapshot(_cachedLocalSnap);
         StageConfigChanged?.Invoke();
 
@@ -987,6 +1011,12 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
 
         if (SessionState != GameSessionState.Playing || IsPaused)
             return;
+
+        if (_activeGameKind != GameKind.Tetris)
+        {
+            TickActiveMultiGame(deltaMs);
+            return;
+        }
 
         if (_hitStopRemainingMs > 0)
         {
@@ -1092,7 +1122,13 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
             return true;
         }
 
-        if (SessionState != GameSessionState.Playing || IsPaused || _localEngine is null)
+        if (SessionState != GameSessionState.Playing || IsPaused)
+            return false;
+
+        if (_activeGameKind != GameKind.Tetris)
+            return HandleMultiGameKeyDown(key, isRepeat);
+
+        if (_localEngine is null)
             return false;
 
         switch (key)
@@ -1209,10 +1245,14 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
 
     public void TogglePause()
     {
-        if (!CanPause || _localEngine is null) return;
+        if (!CanPause) return;
         IsPaused = !IsPaused;
-        _localEngine.IsPaused = IsPaused;
+        if (_localEngine is not null) _localEngine.IsPaused = IsPaused;
         if (_aiEngine is not null) _aiEngine.IsPaused = IsPaused;
+        if (_puyoEngine is not null) _puyoEngine.IsPaused = IsPaused;
+        if (_puyoAiEngine is not null) _puyoAiEngine.IsPaused = IsPaused;
+        if (_columnsEngine is not null) _columnsEngine.IsPaused = IsPaused;
+        if (_columnsAiEngine is not null) _columnsAiEngine.IsPaused = IsPaused;
         LeftStatusOverlay = IsPaused ? LocalizationService.Instance["Games.Paused"] : string.Empty;
         if (!IsPaused) FocusStageRequested?.Invoke();
     }
@@ -1382,6 +1422,10 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
 
     private void TriggerPreviewVfx(int lines)
     {
+        if (_activeGameKind == GameKind.Gomoku) { GomokuPreviewVfxVisual?.Invoke(lines); return; }
+        if (_activeGameKind == GameKind.Puyo) { PuyoPreviewVfxVisual?.Invoke(lines); return; }
+        if (_activeGameKind == GameKind.Columns) { ColumnsPreviewVfxVisual?.Invoke(lines); return; }
+
         int w = _activeBoardWidth > 0 ? _activeBoardWidth : SelectedWidth;
         var rows = new int[lines];
         var colors = new byte[lines][];
@@ -1543,12 +1587,14 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
         if (_rematchReceived)
         {
             long startUnix = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 2600;
+            string extra = BuildCurrentExtraJson(forRecipient: true);
+            int bh = _activeGameKind switch { GameKind.Gomoku => _activeBoardWidth, GameKind.Puyo => 12, GameKind.Columns => _activeColumnsHeight, _ => 20 };
             _engine.SendGameStartAsync(_activeOpponentId, new GameStartPayload
             {
                 MatchId = _activeMatchId,
-                GameKind = nameof(GameKind.Tetris),
+                GameKind = _activeGameKind.ToProtocolName(),
                 BoardWidth = _activeBoardWidth,
-                BoardHeight = 20,
+                BoardHeight = bh,
                 StartLevel = _activeStartLevel,
                 Seed = _activeSeed,
                 StartUnixMs = startUnix,
@@ -1557,9 +1603,13 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
                 EnableSpecialBlocks = _activeSpecialsEnabled,
                 EnableCascadeGravity = _activeCascadeEnabled,
                 EnablePartialClear = _activePartialClearEnabled,
-                MaxShiftCharges = _activeMaxShiftCharges
+                MaxShiftCharges = _activeMaxShiftCharges,
+                ExtraJson = extra
             }).ConfigureAwait(false);
-            BeginMatch(_activeBoardWidth, 20, _activeStartLevel, _activeSeed, startUnix);
+            if (_activeGameKind == GameKind.Tetris)
+                BeginMatch(_activeBoardWidth, 20, _activeStartLevel, _activeSeed, startUnix);
+            else
+                BeginNewGameMatch(_activeGameKind, _activeBoardWidth, _activeStartLevel, _activeSeed, startUnix, BuildCurrentExtraJson(forRecipient: false));
             return;
         }
 
@@ -1605,15 +1655,28 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
         lock (_stateLock)
         {
             DetachEngineEvents();
+            DetachMultiGameEvents();
             _localEngine?.Stop();
             _aiEngine?.Stop();
+            _puyoEngine?.Stop();
+            _puyoAiEngine?.Stop();
+            _columnsEngine?.Stop();
+            _columnsAiEngine?.Stop();
             _localEngine = null;
             _aiEngine = null;
             _aiPlayer = null;
+            _gomokuEngine = null;
+            _puyoEngine = null; _puyoAiEngine = null; _puyoAiPlayer = null;
+            _columnsEngine = null; _columnsAiEngine = null; _columnsAiPlayer = null;
             _remoteSnapshot = null;
             _cachedLocalSnap = null;
             _cachedRightSnap = null;
+            _cachedGomokuSnap = null;
+            _cachedPuyoLeft = null; _cachedPuyoRight = null; _remotePuyoSnap = null;
+            _cachedColumnsLeft = null; _cachedColumnsRight = null; _remoteColumnsSnap = null;
         }
+        _gomokuThinkToken++;
+        _gomokuAiThinking = false;
 
         _activeMatchId = null;
         _activeOpponentId = null;
@@ -1628,6 +1691,7 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
         ClearAiHint();
         ResetInputState();
         SessionState = GameSessionState.Lobby;
+        NotifyActiveStageVisibility();
         RefreshStats();
     }
 
@@ -1746,10 +1810,12 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
                     _inviteToast = null;
                     if (accept)
                     {
+                        var gk = GameKindHelper.Parse(invite.GameKind);
+                        _activeGameKind = gk;
                         _activeMatchId = invite.MatchId;
                         _activeOpponentId = peerId;
                         _activeOpponentName = peerName;
-                        _activeBoardWidth = TetrisConfig.NormalizeWidth(invite.BoardWidth);
+                        _activeBoardWidth = gk == GameKind.Tetris ? TetrisConfig.NormalizeWidth(invite.BoardWidth) : invite.BoardWidth;
                         _activeStartLevel = Math.Clamp(invite.StartLevel, 1, 10);
                         _activeSeed = invite.Seed;
                         _isPvp = true;
@@ -1771,7 +1837,8 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
                     {
                         _ = _engine.SendGameRejectAsync(peerId, new GameRejectPayload { MatchId = invite.MatchId, Reason = "Declined" });
                     }
-                });
+                },
+                invite.GameKind);
             _inviteToast.Show();
         });
     }
@@ -1786,12 +1853,13 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
                 return;
 
             long startUnix = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 2800;
+            int bh = _activeGameKind switch { GameKind.Gomoku => _activeBoardWidth, GameKind.Puyo => 12, GameKind.Columns => _activeColumnsHeight, _ => 20 };
             _ = _engine.SendGameStartAsync(peerId, new GameStartPayload
             {
                 MatchId = accept.MatchId,
                 GameKind = accept.GameKind,
                 BoardWidth = _activeBoardWidth,
-                BoardHeight = 20,
+                BoardHeight = bh,
                 StartLevel = _activeStartLevel,
                 Seed = _activeSeed,
                 StartUnixMs = startUnix,
@@ -1800,10 +1868,14 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
                 EnableSpecialBlocks = _activeSpecialsEnabled,
                 EnableCascadeGravity = _activeCascadeEnabled,
                 EnablePartialClear = _activePartialClearEnabled,
-                MaxShiftCharges = _activeMaxShiftCharges
+                MaxShiftCharges = _activeMaxShiftCharges,
+                ExtraJson = BuildCurrentExtraJson(forRecipient: true)
             });
 
-            BeginMatch(_activeBoardWidth, 20, _activeStartLevel, _activeSeed, startUnix);
+            if (_activeGameKind == GameKind.Tetris)
+                BeginMatch(_activeBoardWidth, 20, _activeStartLevel, _activeSeed, startUnix);
+            else
+                BeginNewGameMatch(_activeGameKind, _activeBoardWidth, _activeStartLevel, _activeSeed, startUnix, BuildCurrentExtraJson(forRecipient: false));
         });
     }
 
@@ -1830,8 +1902,10 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
             if (_disposed || !string.Equals(_activeOpponentId, peerId, StringComparison.OrdinalIgnoreCase))
                 return;
 
+            var gk = GameKindHelper.Parse(start.GameKind);
+            _activeGameKind = gk;
             _activeMatchId = start.MatchId;
-            _activeBoardWidth = TetrisConfig.NormalizeWidth(start.BoardWidth);
+            _activeBoardWidth = gk == GameKind.Tetris ? TetrisConfig.NormalizeWidth(start.BoardWidth) : start.BoardWidth;
             _activeStartLevel = Math.Clamp(start.StartLevel, 1, 10);
             _activeSeed = start.Seed;
             _activeRngMode = (PieceRngMode)start.RngMode;
@@ -1843,7 +1917,10 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
             _isPvp = true;
             _isAiEnabledInMatch = false;
             _host.CurrentTab = NavTab.Games;
-            BeginMatch(_activeBoardWidth, start.BoardHeight, _activeStartLevel, _activeSeed, start.StartUnixMs);
+            if (gk == GameKind.Tetris)
+                BeginMatch(_activeBoardWidth, start.BoardHeight, _activeStartLevel, _activeSeed, start.StartUnixMs);
+            else
+                BeginNewGameMatch(gk, _activeBoardWidth, _activeStartLevel, _activeSeed, start.StartUnixMs, start.ExtraJson);
         });
     }
 
@@ -1852,6 +1929,9 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
         if (_disposed || !_isPvp || !string.Equals(_activeOpponentId, peerId, StringComparison.OrdinalIgnoreCase))
             return;
         if (!string.Equals(_activeMatchId, sync.MatchId, StringComparison.Ordinal))
+            return;
+
+        if (HandleMultiGameStateSync(sync))
             return;
 
         try
@@ -1905,6 +1985,19 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
             if (SessionState != GameSessionState.Playing || attack.Lines <= 0)
                 return;
 
+            if (_activeGameKind == GameKind.Puyo)
+            {
+                PuyoAttackBeamVisual?.Invoke(false, attack.Lines, PuyoAccentColor((byte)attack.AccentColorId));
+                _puyoEngine?.ReceiveGarbage(attack.Lines);
+                return;
+            }
+            if (_activeGameKind == GameKind.Columns)
+            {
+                ColumnsAttackBeamVisual?.Invoke(false, attack.Lines, ColumnsAccentColor((byte)attack.AccentColorId));
+                _columnsEngine?.ReceiveGarbageRows(attack.Lines);
+                return;
+            }
+
             AttackBeamVisual?.Invoke(false, attack.Lines, (byte)Math.Clamp(attack.AccentColorId, 1, 7));
             _localEngine?.ReceiveGarbage(attack.Lines);
         });
@@ -1919,10 +2012,22 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
             if (!string.Equals(_activeMatchId, ge.MatchId, StringComparison.Ordinal))
                 return;
 
+            if (HandleMultiGameEvent(ge))
+                return;
+
             if (ge.EventType == "GameOver" && SessionState == GameSessionState.Playing)
             {
-                _localEngine?.Stop();
-                FinishMatch(localWon: true);
+                if (_activeGameKind == GameKind.Tetris)
+                {
+                    _localEngine?.Stop();
+                    FinishMatch(localWon: true);
+                }
+                else
+                {
+                    _puyoEngine?.Stop();
+                    _columnsEngine?.Stop();
+                    FinishMultiGameMatch(localWon: true);
+                }
             }
             else if (ge.EventType == "Shift" && !string.IsNullOrEmpty(ge.JsonData))
             {

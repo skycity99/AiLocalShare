@@ -27,43 +27,131 @@
                             Padding="12,6" FontSize="12"/>
                 </Grid>
 
-                <!-- Game Selection Card (Extensible for future games) -->
-                <Border Background="{DynamicResource BgSecondaryBrush}"
-                        BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1.5"
-                        CornerRadius="12" Padding="18" Margin="0,0,0,16">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <Border Width="64" Height="64" CornerRadius="12" Background="#0B0F22" BorderBrush="#E838FF" BorderThickness="1.5" Margin="0,0,16,0">
-                            <Grid Margin="10">
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="*"/>
-                                    <RowDefinition Height="*"/>
-                                </Grid.RowDefinitions>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="*"/>
-                                </Grid.ColumnDefinitions>
-                                <Border Grid.Row="0" Grid.Column="1" Background="#E838FF" CornerRadius="2" Margin="1"/>
-                                <Border Grid.Row="1" Grid.Column="0" Background="#00E0FF" CornerRadius="2" Margin="1"/>
-                                <Border Grid.Row="1" Grid.Column="1" Background="#3AFF4E" CornerRadius="2" Margin="1"/>
-                                <Border Grid.Row="1" Grid.Column="2" Background="#FFD60A" CornerRadius="2" Margin="1"/>
-                            </Grid>
-                        </Border>
-                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="NEON TETRIS" FontSize="18" FontWeight="Bold" VerticalAlignment="Center"/>
-                                <Border Background="#26E838FF" CornerRadius="6" Padding="7,2" Margin="10,0,0,0" VerticalAlignment="Center">
-                                    <TextBlock Text="1P / VS AI / 2P LAN" FontSize="10.5" FontWeight="SemiBold" Foreground="#E879F9"/>
-                                </Border>
+                <!-- 4-Game Selection Cards (Neon Tetris / Gomoku / Puyo / Columns) -->
+                <UniformGrid Columns="4" Margin="0,0,0,12">
+                    <UniformGrid.Resources>
+                        <Style x:Key="GameCardButtonStyle" TargetType="Button">
+                            <Setter Property="Padding" Value="0"/>
+                            <Setter Property="Cursor" Value="Hand"/>
+                            <Setter Property="Background" Value="Transparent"/>
+                            <Setter Property="BorderThickness" Value="0"/>
+                            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="Button">
+                                        <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                          VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter Property="Opacity" Value="0.92"/>
+                                            </Trigger>
+                                            <Trigger Property="IsPressed" Value="True">
+                                                <Setter Property="Opacity" Value="0.82"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </UniformGrid.Resources>
+
+                    <Button Style="{StaticResource GameCardButtonStyle}" Command="{Binding SelectGameCommand}" CommandParameter="Tetris" Margin="0,0,6,0">
+                        <Border Background="{DynamicResource BgSecondaryBrush}" CornerRadius="11" Padding="12">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+                                    <Setter Property="BorderThickness" Value="1"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsTetrisSelected}" Value="True">
+                                            <Setter Property="BorderBrush" Value="#E838FF"/>
+                                            <Setter Property="BorderThickness" Value="2"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <StackPanel>
+                                <TextBlock Text="NEON TETRIS" FontSize="13.5" FontWeight="Bold" Foreground="#F0ABFC"/>
+                                <TextBlock Text="10 / 16 / 20 · Skills" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,3,0,0"/>
                             </StackPanel>
-                            <TextBlock Text="{Binding [Games.TetrisDesc], Source={x:Static loc:LocalizationService.Instance}}"
-                                       FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
-                        </StackPanel>
-                    </Grid>
+                        </Border>
+                    </Button>
+
+                    <Button Style="{StaticResource GameCardButtonStyle}" Command="{Binding SelectGameCommand}" CommandParameter="Gomoku" Margin="3,0">
+                        <Border Background="{DynamicResource BgSecondaryBrush}" CornerRadius="11" Padding="12">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+                                    <Setter Property="BorderThickness" Value="1"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsGomokuSelected}" Value="True">
+                                            <Setter Property="BorderBrush" Value="#00E0FF"/>
+                                            <Setter Property="BorderThickness" Value="2"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <StackPanel>
+                                <TextBlock Text="NEON GOMOKU" FontSize="13.5" FontWeight="Bold" Foreground="#67E8F9"/>
+                                <TextBlock Text="13 / 15 / 19 · Free 5" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,3,0,0"/>
+                            </StackPanel>
+                        </Border>
+                    </Button>
+
+                    <Button Style="{StaticResource GameCardButtonStyle}" Command="{Binding SelectGameCommand}" CommandParameter="Puyo" Margin="3,0">
+                        <Border Background="{DynamicResource BgSecondaryBrush}" CornerRadius="11" Padding="12">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+                                    <Setter Property="BorderThickness" Value="1"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsPuyoSelected}" Value="True">
+                                            <Setter Property="BorderBrush" Value="#3AFF4E"/>
+                                            <Setter Property="BorderThickness" Value="2"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <StackPanel>
+                                <TextBlock Text="NEON PUYO" FontSize="13.5" FontWeight="Bold" Foreground="#86EFAC"/>
+                                <TextBlock Text="Chain Combo · Offset" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,3,0,0"/>
+                            </StackPanel>
+                        </Border>
+                    </Button>
+
+                    <Button Style="{StaticResource GameCardButtonStyle}" Command="{Binding SelectGameCommand}" CommandParameter="Columns" Margin="6,0,0,0">
+                        <Border Background="{DynamicResource BgSecondaryBrush}" CornerRadius="11" Padding="12">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+                                    <Setter Property="BorderThickness" Value="1"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsColumnsSelected}" Value="True">
+                                            <Setter Property="BorderBrush" Value="#FFD60A"/>
+                                            <Setter Property="BorderThickness" Value="2"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <StackPanel>
+                                <TextBlock Text="NEON COLUMNS" FontSize="13.5" FontWeight="Bold" Foreground="#FDE047"/>
+                                <TextBlock Text="4-Axis · Magic Gem" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,3,0,0"/>
+                            </StackPanel>
+                        </Border>
+                    </Button>
+                </UniformGrid>
+
+                <!-- Selected Game Summary Card -->
+                <Border Background="{DynamicResource BgSecondaryBrush}"
+                        BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1"
+                        CornerRadius="10" Padding="14,10" Margin="0,0,0,16">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding SelectedGameTitle}" FontSize="15" FontWeight="Bold" VerticalAlignment="Center"/>
+                        <Border Background="#2638BDF8" CornerRadius="6" Padding="7,2" Margin="10,0,12,0" VerticalAlignment="Center">
+                            <TextBlock Text="1P / VS AI / 2P LAN" FontSize="10.5" FontWeight="SemiBold" Foreground="#7DD3FC"/>
+                        </Border>
+                        <TextBlock Text="{Binding SelectedGameDesc}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                    </StackPanel>
                 </Border>
 
                 <!-- Match Settings + Actions Grid -->
@@ -82,17 +170,93 @@
                             <TextBlock Text="{Binding [Games.MatchSettings], Source={x:Static loc:LocalizationService.Instance}}"
                                        FontSize="15" FontWeight="Bold" Margin="0,0,0,14"/>
 
-                            <!-- Board Width -->
-                            <TextBlock Text="{Binding [Games.BoardWidth], Source={x:Static loc:LocalizationService.Instance}}"
-                                       FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,6"/>
-                            <ComboBox ItemsSource="{Binding WidthOptions}"
-                                      SelectedValuePath="Width"
-                                      SelectedValue="{Binding SelectedWidth, Mode=TwoWay}"
-                                      DisplayMemberPath="Label"
-                                      Margin="0,0,0,12" Padding="10,6"/>
+                            <!-- Board Width (Tetris only) -->
+                            <StackPanel Visibility="{Binding IsTetrisSelected, Converter={StaticResource BoolToVis}}">
+                                <TextBlock Text="{Binding [Games.BoardWidth], Source={x:Static loc:LocalizationService.Instance}}"
+                                           FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,6"/>
+                                <ComboBox ItemsSource="{Binding WidthOptions}"
+                                          SelectedValuePath="Width"
+                                          SelectedValue="{Binding SelectedWidth, Mode=TwoWay}"
+                                          DisplayMemberPath="Label"
+                                          Margin="0,0,0,12" Padding="10,6"/>
+                            </StackPanel>
 
-                            <!-- Start Level -->
-                            <Grid Margin="0,0,0,12">
+                            <!-- Gomoku Board Size & 1P AI Options -->
+                            <StackPanel Visibility="{Binding IsGomokuSelected, Converter={StaticResource BoolToVis}}" Margin="0,0,0,12">
+                                <TextBlock Text="{Binding [Games.GomokuBoardSize], Source={x:Static loc:LocalizationService.Instance}}"
+                                           FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,6"/>
+                                <ComboBox ItemsSource="{Binding GomokuSizeOptions}"
+                                          SelectedValuePath="Size"
+                                          SelectedValue="{Binding SelectedGomokuSize, Mode=TwoWay}"
+                                          DisplayMemberPath="Label"
+                                          Margin="0,0,0,8" Padding="10,6"/>
+                                <CheckBox IsChecked="{Binding GomokuVsAiSolo, Mode=TwoWay}"
+                                          Foreground="{DynamicResource TextPrimaryBrush}"
+                                          Content="{Binding [Games.GomokuVsAiSolo], Source={x:Static loc:LocalizationService.Instance}}"
+                                          FontWeight="SemiBold" Margin="0,0,0,6"/>
+                                <StackPanel Visibility="{Binding GomokuVsAiSolo, Converter={StaticResource BoolToVis}}">
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                        <TextBlock Text="{Binding [Games.GomokuSideLabel], Source={x:Static loc:LocalizationService.Instance}}"
+                                                   FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                        <ComboBox ItemsSource="{Binding GomokuSideOptions}"
+                                                  SelectedValuePath="IsBlack"
+                                                  SelectedValue="{Binding GomokuLocalIsBlack, Mode=TwoWay}"
+                                                  DisplayMemberPath="Label"
+                                                  Width="150" Padding="8,4"/>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="{Binding [Games.AiDifficulty], Source={x:Static loc:LocalizationService.Instance}}"
+                                                   FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                        <ComboBox ItemsSource="{Binding AiDifficultyOptions}"
+                                                  SelectedValuePath="Difficulty"
+                                                  SelectedValue="{Binding SelectedAiDifficulty, Mode=TwoWay}"
+                                                  DisplayMemberPath="Label"
+                                                  Width="150" Padding="8,4"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </StackPanel>
+
+                            <!-- Puyo Color Count -->
+                            <StackPanel Visibility="{Binding IsPuyoSelected, Converter={StaticResource BoolToVis}}" Margin="0,0,0,12">
+                                <TextBlock Text="{Binding [Games.ColorCountLabel], Source={x:Static loc:LocalizationService.Instance}}"
+                                           FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,6"/>
+                                <ComboBox ItemsSource="{Binding PuyoColorOptions}"
+                                          SelectedValuePath="Count"
+                                          SelectedValue="{Binding SelectedPuyoColors, Mode=TwoWay}"
+                                          DisplayMemberPath="Label"
+                                          Padding="10,6"/>
+                            </StackPanel>
+
+                            <!-- Columns Options -->
+                            <StackPanel Visibility="{Binding IsColumnsSelected, Converter={StaticResource BoolToVis}}" Margin="0,0,0,12">
+                                <TextBlock Text="{Binding [Games.ColsBoardPresetLabel], Source={x:Static loc:LocalizationService.Instance}}"
+                                           FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,6"/>
+                                <ComboBox ItemsSource="{Binding ColumnsBoardPresets}"
+                                          SelectedValuePath="Id"
+                                          SelectedValue="{Binding SelectedColumnsPresetId, Mode=TwoWay}"
+                                          DisplayMemberPath="Label"
+                                          Margin="0,0,0,8" Padding="10,6"/>
+                                <TextBlock Text="{Binding [Games.ColsShapeModeLabel], Source={x:Static loc:LocalizationService.Instance}}"
+                                           FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,6"/>
+                                <ComboBox ItemsSource="{Binding ColumnsShapeModes}"
+                                          SelectedValuePath="Mode"
+                                          SelectedValue="{Binding SelectedColumnsShapeMode, Mode=TwoWay}"
+                                          DisplayMemberPath="Label"
+                                          Margin="0,0,0,8" Padding="10,6"/>
+                                <TextBlock Text="{Binding [Games.ColorCountLabel], Source={x:Static loc:LocalizationService.Instance}}"
+                                           FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,6"/>
+                                <ComboBox ItemsSource="{Binding ColumnsColorOptions}"
+                                          SelectedValuePath="Count"
+                                          SelectedValue="{Binding SelectedColumnsColors, Mode=TwoWay}"
+                                          DisplayMemberPath="Label"
+                                          Margin="0,0,0,8" Padding="10,6"/>
+                                <CheckBox IsChecked="{Binding EnableMagicGem, Mode=TwoWay}"
+                                          Foreground="{DynamicResource TextPrimaryBrush}"
+                                          Content="{Binding [Games.EnableMagicGem], Source={x:Static loc:LocalizationService.Instance}}"/>
+                            </StackPanel>
+
+                            <!-- Start Level (Falling games only) -->
+                            <Grid Margin="0,0,0,12" Visibility="{Binding IsFallingGameSelected, Converter={StaticResource BoolToVis}}">
                                 <TextBlock Text="{Binding [Games.StartLevel], Source={x:Static loc:LocalizationService.Instance}}"
                                            FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
@@ -103,13 +267,15 @@
                             </Grid>
 
                             <!-- Layout Ratio (Opponent Shrinking, Never Hidden!) -->
-                            <TextBlock Text="{Binding [Games.LayoutRatio], Source={x:Static loc:LocalizationService.Instance}}"
-                                       FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,6"/>
-                            <ComboBox ItemsSource="{Binding LayoutOptions}"
-                                      SelectedValuePath="Ratio"
-                                      SelectedValue="{Binding SelectedLayoutRatio, Mode=TwoWay}"
-                                      DisplayMemberPath="Label"
-                                      Margin="0,0,0,12" Padding="10,6"/>
+                            <StackPanel Visibility="{Binding IsFallingGameSelected, Converter={StaticResource BoolToVis}}">
+                                <TextBlock Text="{Binding [Games.LayoutRatio], Source={x:Static loc:LocalizationService.Instance}}"
+                                           FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,6"/>
+                                <ComboBox ItemsSource="{Binding LayoutOptions}"
+                                          SelectedValuePath="Ratio"
+                                          SelectedValue="{Binding SelectedLayoutRatio, Mode=TwoWay}"
+                                          DisplayMemberPath="Label"
+                                          Margin="0,0,0,12" Padding="10,6"/>
+                            </StackPanel>
 
                             <!-- AI Practice Toggle + Difficulty -->
                             <Border Background="{DynamicResource BgPrimaryBrush}" BorderBrush="{DynamicResource BorderBrush}"
@@ -135,7 +301,8 @@
 
                             <!-- Gameplay Enhancement Modes (#1 Skills/Zone, #2 Wide Specials/Cascade/Partial, RNG, AI Hint) -->
                             <Border Background="{DynamicResource BgPrimaryBrush}" BorderBrush="{DynamicResource BorderBrush}"
-                                    BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,0,12">
+                                    BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,0,12"
+                                    Visibility="{Binding IsTetrisSelected, Converter={StaticResource BoolToVis}}">
                                 <StackPanel>
                                     <Grid Margin="0,0,0,8">
                                         <TextBlock Text="{Binding [Games.RngModeLabel], Source={x:Static loc:LocalizationService.Instance}}"
@@ -326,7 +493,7 @@
                 <Border Background="{DynamicResource BgSecondaryBrush}"
                         BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                         CornerRadius="10" Padding="14,10">
-                    <TextBlock Text="{Binding [Games.ControlsHint], Source={x:Static loc:LocalizationService.Instance}}"
+                    <TextBlock Text="{Binding ActiveControlsHint}"
                                FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/>
                 </Border>
             </StackPanel>
@@ -337,7 +504,7 @@
             <Border Background="#F0101424" BorderBrush="#00E0FF" BorderThickness="1.5"
                     CornerRadius="14" Padding="28" HorizontalAlignment="Center" VerticalAlignment="Center" MinWidth="340">
                 <StackPanel HorizontalAlignment="Center">
-                    <TextBlock Text="NEON TETRIS" FontSize="20" FontWeight="Bold" Foreground="#00E0FF" HorizontalAlignment="Center"/>
+                    <TextBlock Text="{Binding SelectedGameTitle}" FontSize="20" FontWeight="Bold" Foreground="#00E0FF" HorizontalAlignment="Center"/>
                     <TextBlock Text="{Binding StatusMessage}" FontSize="13.5" Foreground="White" Margin="0,12,0,18" TextAlignment="Center" TextWrapping="Wrap"/>
                     <Button Style="{StaticResource SecondaryButtonStyle}"
                             Command="{Binding CancelInviteCommand}"
@@ -546,8 +713,52 @@
                             </ToggleButton.Template>
                         </ToggleButton>
 
+                        <!-- Live Opponent AI Difficulty Selector (Gomoku / Puyo / Columns / Tetris VS AI) -->
+                        <StackPanel Orientation="Horizontal" Margin="0,0,8,0" VerticalAlignment="Center"
+                                    Visibility="{Binding ShowLiveOpponentAiSelector, Converter={StaticResource BoolToVis}}">
+                            <TextBlock Text="AI:" FontSize="11.5" FontWeight="SemiBold" Foreground="#C4B5FD" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                            <ComboBox ItemsSource="{Binding AiDifficultyOptions}"
+                                      SelectedValuePath="Difficulty"
+                                      SelectedValue="{Binding LiveOpponentAiDifficulty, Mode=TwoWay}"
+                                      DisplayMemberPath="Label"
+                                      Width="82" Padding="6,2" FontSize="11.5" VerticalAlignment="Center"/>
+                        </StackPanel>
+
+                        <!-- Gomoku Critical Threat Alert Toggle (default ON) -->
+                        <ToggleButton IsChecked="{Binding ShowGomokuThreatAlerts, Mode=TwoWay}"
+                                      Visibility="{Binding ShowGomokuThreatToggle, Converter={StaticResource BoolToVis}}"
+                                      Margin="0,0,6,0" Padding="9,4" FontSize="11.5" Cursor="Hand"
+                                      Content="{Binding [Games.GomokuThreatAlertBtn], Source={x:Static loc:LocalizationService.Instance}}"
+                                      Background="#18FFFFFF" Foreground="#FDA4AF" BorderBrush="#66FB7185" BorderThickness="1">
+                            <ToggleButton.Template>
+                                <ControlTemplate TargetType="ToggleButton">
+                                    <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                            BorderBrush="{TemplateBinding BorderBrush}"
+                                            BorderThickness="{TemplateBinding BorderThickness}"
+                                            CornerRadius="6" Padding="{TemplateBinding Padding}">
+                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsChecked" Value="True">
+                                            <Setter TargetName="Bd" Property="Background" Value="#55E11D48"/>
+                                            <Setter TargetName="Bd" Property="BorderBrush" Value="#FDA4AF"/>
+                                            <Setter Property="Foreground" Value="White"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </ToggleButton.Template>
+                        </ToggleButton>
+
+                        <!-- Gomoku Undo (Solo / VS AI) -->
+                        <Button Command="{Binding GomokuUndoCommand}"
+                                Visibility="{Binding ShowGomokuUndo, Converter={StaticResource BoolToVis}}"
+                                Content="{Binding [Games.UndoMove], Source={x:Static loc:LocalizationService.Instance}}"
+                                Style="{StaticResource SecondaryButtonStyle}"
+                                Margin="0,0,6,0" Padding="10,4" FontSize="11.5"/>
+
                         <!-- One-Time SHIFT Shuffle [Q] (Dark Neon Template — zero ugly white disabled fill!) -->
                         <Button Command="{Binding TriggerShiftCommand}"
+                                Visibility="{Binding ShowShiftButton, Converter={StaticResource BoolToVis}}"
                                 Content="{Binding ShiftButtonText}"
                                 IsEnabled="{Binding IsShiftAvailable}"
                                 Margin="0,0,6,0" Padding="10,4" FontSize="11.5" FontWeight="SemiBold" Cursor="Hand">
@@ -791,8 +1002,17 @@
                     <ColumnDefinition x:Name="SoloHudColumn" Width="Auto"/>
                 </Grid.ColumnDefinitions>
 
-                <!-- 60fps Dynamic Neon Dual-Board Stage -->
-                <views:TetrisNeonCanvas x:Name="NeonStage" Grid.Column="0" Focusable="True"/>
+                <!-- 60fps Dynamic Neon Game Stages (switched by active game) -->
+                <Grid Grid.Column="0">
+                    <views:TetrisNeonCanvas x:Name="NeonStage" Focusable="True"
+                                            Visibility="{Binding ShowTetrisStage, Converter={StaticResource BoolToVis}}"/>
+                    <views:GomokuNeonCanvas x:Name="GomokuStage" Focusable="True"
+                                            Visibility="{Binding ShowGomokuStage, Converter={StaticResource BoolToVis}}"/>
+                    <views:PuyoNeonCanvas x:Name="PuyoStage" Focusable="True"
+                                          Visibility="{Binding ShowPuyoStage, Converter={StaticResource BoolToVis}}"/>
+                    <views:ColumnsNeonCanvas x:Name="ColumnsStage" Focusable="True"
+                                             Visibility="{Binding ShowColumnsStage, Converter={StaticResource BoolToVis}}"/>
+                </Grid>
 
                 <!-- Pure Solo Side Card (Only shown when NOT PvP and AI is OFF) -->
                 <Border Grid.Column="1" Width="190" Background="#EB090B1A"
@@ -858,7 +1078,7 @@
                         <TextBlock Text="{Binding [Games.BestScore], Source={x:Static loc:LocalizationService.Instance}}" FontSize="10.5" Foreground="#94A3B8"/>
                         <TextBlock Text="{Binding StatsSummary.BestSoloScore, StringFormat=N0}" FontSize="14" FontWeight="SemiBold" Foreground="#FDE047" Margin="0,0,0,12"/>
 
-                        <TextBlock Text="{Binding [Games.ControlsMini], Source={x:Static loc:LocalizationService.Instance}}"
+                        <TextBlock Text="{Binding ActiveControlsMini}"
                                    FontSize="10.5" Foreground="#94A3B8" TextWrapping="Wrap" LineHeight="17"/>
                     </StackPanel>
                 </Border>

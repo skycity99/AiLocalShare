@@ -2,7 +2,37 @@ namespace AiLocalShare.Core.Games;
 
 public enum GameKind
 {
-    Tetris = 0
+    Tetris = 0,
+    Gomoku = 1,
+    Puyo = 2,
+    Columns = 3
+}
+
+public static class GameKindHelper
+{
+    public static GameKind Parse(string? value) => value?.Trim() switch
+    {
+        "Gomoku" or "1" => GameKind.Gomoku,
+        "Puyo" or "2" => GameKind.Puyo,
+        "Columns" or "3" => GameKind.Columns,
+        _ => GameKind.Tetris
+    };
+
+    public static string ToProtocolName(this GameKind kind) => kind switch
+    {
+        GameKind.Gomoku => "Gomoku",
+        GameKind.Puyo => "Puyo",
+        GameKind.Columns => "Columns",
+        _ => "Tetris"
+    };
+
+    public static string GetDisplayName(this GameKind kind) => kind switch
+    {
+        GameKind.Gomoku => "Neon Gomoku",
+        GameKind.Puyo => "Neon Puyo",
+        GameKind.Columns => "Neon Columns",
+        _ => "Neon Tetris"
+    };
 }
 
 public enum TetrisWidthPreset

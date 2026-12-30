@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Threading;
 using AiLocalShare.App.Localization;
+using AiLocalShare.Core.Games;
 
 namespace AiLocalShare.App.Views;
 
@@ -10,13 +11,20 @@ public partial class GameInviteToastWindow : Window
     private readonly DispatcherTimer _autoDismissTimer;
     private bool _decided;
 
-    public GameInviteToastWindow(string peerName, string initials, int boardWidth, Action<bool> onDecision)
+    public GameInviteToastWindow(string peerName, string initials, int boardWidth, Action<bool> onDecision, string gameKind = "Tetris")
     {
         InitializeComponent();
         _onDecision = onDecision;
         PeerNameText.Text = peerName;
         InitialsText.Text = initials;
-        DetailsText.Text = LocalizationService.Instance.Format("Games.InviteDetails", boardWidth);
+        string displayName = Core.Games.GameKindHelper.Parse(gameKind).GetDisplayName();
+        DetailsText.Text = gameKind switch
+        {
+            "Gomoku" => LocalizationService.Instance.Format("Games.InviteDetailsGomoku", displayName, boardWidth),
+            "Puyo" => LocalizationService.Instance.Format("Games.InviteDetailsGrid", displayName, boardWidth),
+            "Columns" => LocalizationService.Instance.Format("Games.InviteDetailsGrid", displayName, boardWidth),
+            _ => LocalizationService.Instance.Format("Games.InviteDetails", boardWidth)
+        };
 
         Loaded += (_, _) => PositionBottomRight();
         Closed += (_, _) =>

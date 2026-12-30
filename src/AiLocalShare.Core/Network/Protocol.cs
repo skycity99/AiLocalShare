@@ -458,6 +458,7 @@ public sealed class GameInvitePayload
     public bool EnableCascadeGravity { get; set; }
     public bool EnablePartialClear { get; set; }
     public int MaxShiftCharges { get; set; } = 3;
+    public string? ExtraJson { get; set; }
 }
 
 public sealed class GameAcceptPayload
@@ -491,6 +492,7 @@ public sealed class GameStartPayload
     public bool EnableCascadeGravity { get; set; }
     public bool EnablePartialClear { get; set; }
     public int MaxShiftCharges { get; set; } = 3;
+    public string? ExtraJson { get; set; }
 }
 
 public sealed class GameStateSyncPayload
@@ -524,6 +526,7 @@ public sealed class GameStateSyncPayload
     public double BlindNextSec { get; set; }
     public double HoldLockedSec { get; set; }
     public bool IsGameOver { get; set; }
+    public string? ExtraJson { get; set; }
 }
 
 public sealed class GameAttackPayload
@@ -553,6 +556,7 @@ public sealed class GameRematchPayload
     public int BoardWidth { get; set; } = 10;
     public int StartLevel { get; set; } = 1;
     public bool IsAccept { get; set; }
+    public string? ExtraJson { get; set; }
 }
 
 public sealed class GameLeavePayload

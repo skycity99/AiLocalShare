@@ -44,6 +44,12 @@ public partial class GamesView : WpfUserControl
         _attached = true;
         NeonStage.LeftSnapshotProvider = vm.GetLocalSnapshot;
         NeonStage.RightSnapshotProvider = vm.GetOpponentSnapshot;
+        GomokuStage.SnapshotProvider = vm.GetGomokuSnapshot;
+        PuyoStage.LeftSnapshotProvider = vm.GetPuyoLeftSnapshot;
+        PuyoStage.RightSnapshotProvider = vm.GetPuyoRightSnapshot;
+        ColumnsStage.LeftSnapshotProvider = vm.GetColumnsLeftSnapshot;
+        ColumnsStage.RightSnapshotProvider = vm.GetColumnsRightSnapshot;
+        GomokuStage.CellClicked += vm.HandleGomokuCellClick;
         SyncStageConfig(vm);
 
         vm.LineClearVisual += OnLineClear;
@@ -53,6 +59,23 @@ public partial class GamesView : WpfUserControl
         vm.LevelShiftVisual += OnLevelShift;
         vm.ShiftVisual += OnShiftVisual;
         vm.SkillBannerVisual += OnSkillBannerVisual;
+
+        vm.GomokuStoneVisual += OnGomokuStone;
+        vm.GomokuWinVisual += OnGomokuWin;
+        vm.GomokuPreviewVfxVisual += OnGomokuPreview;
+
+        vm.PuyoLockVisual += OnPuyoLock;
+        vm.PuyoChainPopVisual += OnPuyoChainPop;
+        vm.PuyoAttackBeamVisual += OnPuyoAttackBeam;
+        vm.PuyoOffsetClashVisual += OnPuyoOffsetClash;
+        vm.PuyoPreviewVfxVisual += OnPuyoPreview;
+
+        vm.ColumnsCycleVisual += OnColumnsCycle;
+        vm.ColumnsClearVisual += OnColumnsClear;
+        vm.ColumnsStoneRiseVisual += OnColumnsStoneRise;
+        vm.ColumnsAttackBeamVisual += OnColumnsAttackBeam;
+        vm.ColumnsPreviewVfxVisual += OnColumnsPreview;
+
         vm.StageConfigChanged += OnStageConfigChanged;
         vm.FocusStageRequested += OnFocusStageRequested;
         vm.PropertyChanged += OnVmPropertyChanged;
@@ -62,6 +85,7 @@ public partial class GamesView : WpfUserControl
     {
         if (!_attached) return;
         _attached = false;
+        GomokuStage.CellClicked -= vm.HandleGomokuCellClick;
         vm.LineClearVisual -= OnLineClear;
         vm.LockVisual -= OnLock;
         vm.AttackBeamVisual -= OnAttackBeam;
@@ -69,6 +93,23 @@ public partial class GamesView : WpfUserControl
         vm.LevelShiftVisual -= OnLevelShift;
         vm.ShiftVisual -= OnShiftVisual;
         vm.SkillBannerVisual -= OnSkillBannerVisual;
+
+        vm.GomokuStoneVisual -= OnGomokuStone;
+        vm.GomokuWinVisual -= OnGomokuWin;
+        vm.GomokuPreviewVfxVisual -= OnGomokuPreview;
+
+        vm.PuyoLockVisual -= OnPuyoLock;
+        vm.PuyoChainPopVisual -= OnPuyoChainPop;
+        vm.PuyoAttackBeamVisual -= OnPuyoAttackBeam;
+        vm.PuyoOffsetClashVisual -= OnPuyoOffsetClash;
+        vm.PuyoPreviewVfxVisual -= OnPuyoPreview;
+
+        vm.ColumnsCycleVisual -= OnColumnsCycle;
+        vm.ColumnsClearVisual -= OnColumnsClear;
+        vm.ColumnsStoneRiseVisual -= OnColumnsStoneRise;
+        vm.ColumnsAttackBeamVisual -= OnColumnsAttackBeam;
+        vm.ColumnsPreviewVfxVisual -= OnColumnsPreview;
+
         vm.StageConfigChanged -= OnStageConfigChanged;
         vm.FocusStageRequested -= OnFocusStageRequested;
         vm.PropertyChanged -= OnVmPropertyChanged;
@@ -101,7 +142,59 @@ public partial class GamesView : WpfUserControl
         NeonStage.AiSuggestHoldKind = vm.AiSuggestHoldKind;
         NeonStage.AiSuggestHoldDelta = vm.AiSuggestHoldDelta;
         NeonStage.EnableSkillsUi = vm.EnableSkillsAndZone;
+
+        SyncSharedBase(GomokuStage, vm);
+        GomokuStage.ShowOpponent = false;
+        GomokuStage.LocalStone = vm.GomokuLocalStone;
+        GomokuStage.CanLocalMove = vm.GomokuCanLocalMove;
+        GomokuStage.IsAiThinking = vm.GomokuIsAiThinking;
+        GomokuStage.ShowThreatAlerts = vm.ShowGomokuThreatAlerts;
+        GomokuStage.AiHintMove = vm.GomokuHintMove;
+
+        SyncSharedBase(PuyoStage, vm);
+        PuyoStage.AiHintPlan = vm.PuyoHintPlan;
+
+        SyncSharedBase(ColumnsStage, vm);
+        ColumnsStage.AiHintPlan = vm.ColumnsHintPlan;
     }
+
+    private static void SyncSharedBase(NeonStageBase stage, GamesViewModel vm)
+    {
+        stage.ShowOpponent = vm.ShowOpponentBoard;
+        stage.LayoutRatio = vm.SelectedLayoutRatio;
+        stage.LeftTitle = vm.LocalTitle;
+        stage.RightTitle = vm.OpponentTitle;
+        stage.RightBadge = vm.OpponentBadge;
+        stage.CenterOverlayText = vm.CenterOverlayText;
+        stage.LeftStatusOverlay = vm.LeftStatusOverlay;
+        stage.RightStatusOverlay = vm.RightStatusOverlay;
+        stage.ColorCycleEnabled = vm.ColorCycleEnabled;
+        stage.ColorCycleSpeed = vm.ColorCycleSpeed;
+        stage.ReducedFlashing = vm.ReducedFlashing;
+        stage.VfxPreset = vm.SelectedVfxPreset;
+        stage.VfxIntensity = vm.VfxIntensity;
+        stage.ShakeIntensity = vm.ShakeIntensity;
+        stage.EnableSweepAndRings = vm.EnableSweepAndRings;
+        stage.EnableChromaticSplit = vm.EnableChromaticSplit;
+        stage.EnableZAxisShards = vm.EnableZAxisShards;
+        stage.ShowAiHint = vm.ShowAiHint;
+    }
+
+    private void OnGomokuStone(int x, int y, Core.Games.GomokuStone stone, int sz) => GomokuStage.TriggerStonePlaced(x, y, stone, sz);
+    private void OnGomokuWin(Core.Games.GomokuCell[] line, Core.Games.GomokuStone winner) => GomokuStage.TriggerWinLaser(line, winner);
+    private void OnGomokuPreview(int tier) => GomokuStage.TriggerPreviewVfx(tier);
+
+    private void OnPuyoLock(bool isLeft) => PuyoStage.TriggerLockBounce(isLeft);
+    private void OnPuyoChainPop(bool isLeft, Core.Games.PuyoClearEvent ev, int w, int h) => PuyoStage.TriggerChainPop(isLeft, ev, w, h);
+    private void OnPuyoAttackBeam(bool fromLeft, int power, System.Windows.Media.Color color) => PuyoStage.TriggerAttackBeam(fromLeft, power, color);
+    private void OnPuyoOffsetClash(System.Windows.Media.Color a, System.Windows.Media.Color b) => PuyoStage.TriggerOffsetClash(a, b);
+    private void OnPuyoPreview(int tier) => PuyoStage.TriggerPreviewVfx(tier);
+
+    private void OnColumnsCycle(bool isLeft) => ColumnsStage.TriggerCycleRibbon(isLeft);
+    private void OnColumnsClear(bool isLeft, Core.Games.ColumnsClearEvent ev, int w, int h) => ColumnsStage.TriggerMatchClear(isLeft, ev, w, h);
+    private void OnColumnsStoneRise(bool isLeft, int rows) => ColumnsStage.TriggerStoneRise(isLeft, rows);
+    private void OnColumnsAttackBeam(bool fromLeft, int rows, System.Windows.Media.Color color) => ColumnsStage.TriggerAttackBeam(fromLeft, rows, color);
+    private void OnColumnsPreview(int tier) => ColumnsStage.TriggerPreviewVfx(tier);
 
     private void OnVmPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {

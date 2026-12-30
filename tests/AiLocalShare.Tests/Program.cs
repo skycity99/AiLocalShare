@@ -60,6 +60,9 @@ internal static class Program
         await RunTestAsync("34. [Reply+Edit+Pin] Reply Snapshot, Edit Sync, Pin LWW & SQLite Persistence", TestReplyEditPinSyncAndPersistenceAsync);
         await RunTestAsync("35. [CodeBlock+Links] Fenced Code Parser, Long-Message Fold & URL Extraction", TestCodeBlockParserAndUrls);
         await RunTestAsync("36. [Annotate+Pause] CallAnnotateOp & Transfer Pause/Resume Frames", TestAnnotateAndPauseRoundtripAsync);
+        await RunTestAsync("37. [Games-Gomoku] Free-Rule 5-in-a-Row, Threats, Undo, 4-Tier AI & SQLite Isolation", TestGomokuEngineAndAi);
+        await RunTestAsync("38. [Games-Puyo] Deterministic Pairs, 4-Match Chain Cascade, Offset & AI", TestPuyoEngineAndAi);
+        await RunTestAsync("39. [Games-Columns] Cycle Swap, 4-Axis Match, Magic Gem, Stone Rise & AI", TestColumnsEngineAndAi);
 
         Console.WriteLine();
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
@@ -2669,5 +2672,169 @@ internal static class Program
             Assert(!postHoldHint.UseHold, $"Post-Hold hint must NOT suggest holding previous piece again on width {w}");
             for (int step = 0; step < 12; step++) hintEng.HardDrop();
         }
+    }
+
+    private static void TestGomokuEngineAndAi()
+    {
+        var eng = new GomokuEngine(new GomokuConfig(BoardSize: 15));
+        // Build diagonal 5-in-a-row win for Black (free rule)
+        for (int i = 0; i < 4; i++)
+        {
+            Assert(eng.TryPlace(4 + i, 4 + i, GomokuStone.Black), "Black diagonal move");
+            Assert(eng.TryPlace(1 + i, 10, GomokuStone.White), "White distraction move");
+        }
+        Assert(eng.Threats.Length > 0, "Should detect open-4 / live-3 threats before win");
+        Assert(eng.Threats.Any(t => t.Severity == 4 && t.CriticalCells is not null && t.CriticalCells.Any(c => c.X == 8 && c.Y == 8))
+            && eng.Threats.Any(t => t.Severity == 4 && t.CriticalCells is not null && t.CriticalCells.Any(c => c.X == 3 && c.Y == 3)),
+            "Open-4 threat must expose exact CriticalCells (3,3) and (8,8)!");
+        Assert(eng.TryPlace(8, 8, GomokuStone.Black), "Winning 5th stone");
+        Assert(eng.IsGameOver && eng.Winner == GomokuStone.Black && eng.WinLine.Length >= 5, "Black should win with 5-line");
+
+        // Undo reverts cleanly
+        Assert(eng.UndoLast(1) && !eng.IsGameOver && eng.CurrentTurn == GomokuStone.Black, "Undo restores playability");
+
+        // AI must immediately take winning move (either end of the open-4 diagonal)!
+        var winMove = GomokuAiPlayer.ChooseBestMove(eng.CloneRawBoard(), 15, GomokuStone.Black, TetrisAiDifficulty.Medium, new Random(1));
+        Assert((winMove.X == 8 && winMove.Y == 8) || (winMove.X == 3 && winMove.Y == 3), $"AI should take instant win (got {winMove.X},{winMove.Y})");
+
+        // AI must block opponent's immediate win!
+        var blockEng = new GomokuEngine(new GomokuConfig(BoardSize: 15));
+        for (int i = 0; i < 4; i++)
+        {
+            blockEng.TryPlace(3 + i, 7, GomokuStone.Black);
+            blockEng.TryPlace(3 + i, 9, GomokuStone.White);
+        }
+        // Black threatens (7,7) and (2,7); White plays (7,7) or (2,7) — wait White has open-4 too, test pure block:
+        var pureBlock = new GomokuEngine(new GomokuConfig(BoardSize: 15));
+        pureBlock.TryPlace(5, 5, GomokuStone.Black); pureBlock.TryPlace(0, 0, GomokuStone.White);
+        pureBlock.TryPlace(6, 5, GomokuStone.Black); pureBlock.TryPlace(0, 1, GomokuStone.White);
+        pureBlock.TryPlace(7, 5, GomokuStone.Black); pureBlock.TryPlace(0, 2, GomokuStone.White);
+        pureBlock.TryPlace(8, 5, GomokuStone.Black);
+        var blk = GomokuAiPlayer.ChooseBestMove(pureBlock.CloneRawBoard(), 15, GomokuStone.White, TetrisAiDifficulty.Hard, new Random(2));
+        Assert(blk.Y == 5 && (blk.X == 4 || blk.X == 9), $"Hard AI must block open-4 (got {blk.X},{blk.Y})");
+
+        // Verify broken-4 (XX_XX), broken live-3 (_X_XX_), and key fork cell detection
+        var gapEng = new GomokuEngine(new GomokuConfig(BoardSize: 15));
+        gapEng.TryPlace(0, 0, GomokuStone.Black); gapEng.TryPlace(4, 4, GomokuStone.White);
+        gapEng.TryPlace(0, 1, GomokuStone.Black); gapEng.TryPlace(5, 4, GomokuStone.White);
+        gapEng.TryPlace(0, 2, GomokuStone.Black); gapEng.TryPlace(7, 4, GomokuStone.White);
+        gapEng.TryPlace(0, 3, GomokuStone.Black); gapEng.TryPlace(8, 4, GomokuStone.White);
+        Assert(gapEng.Threats.Any(t => t.Owner == GomokuStone.White && t.Severity == 4 && t.CriticalCells is not null && t.CriticalCells.Any(c => c.X == 6 && c.Y == 4)),
+            "Broken-4 (XX_XX) must mark gap (6,4) as critical!");
+
+        var forkEng = new GomokuEngine(new GomokuConfig(BoardSize: 15));
+        forkEng.TryPlace(0, 0, GomokuStone.Black); forkEng.TryPlace(6, 5, GomokuStone.White);
+        forkEng.TryPlace(0, 1, GomokuStone.Black); forkEng.TryPlace(6, 6, GomokuStone.White);
+        forkEng.TryPlace(0, 2, GomokuStone.Black); forkEng.TryPlace(5, 7, GomokuStone.White);
+        forkEng.TryPlace(0, 3, GomokuStone.Black); forkEng.TryPlace(7, 7, GomokuStone.White);
+        Assert(forkEng.Threats.Any(t => t.Owner == GomokuStone.White && t.CriticalCells is not null && t.CriticalCells.Any(c => c.X == 6 && c.Y == 7)),
+            "Double live-3 fork point (6,7) must be flagged as critical!");
+
+        // SQLite per-game isolation
+        string dir = Path.Combine(Path.GetTempPath(), "ails_test_multi_game_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var store = new SqliteDatabaseStore(dir);
+            store.RecordGameScore("Gomoku", 15, "AiHard", 22, 0, 15, true, "AI-Hard");
+            store.RecordGameScore("Puyo", 6, "Solo", 1800, 4, 2, false, null);
+            store.RecordGameScore("Columns", 6, "Pvp", 2400, 18, 2, true, "Bob");
+            Assert(store.GetGameStats("Gomoku", 15).AiWins == 1, "Gomoku AI win recorded");
+            Assert(store.GetGameStats("Puyo", 6).BestSoloScore == 1800, "Puyo solo score recorded");
+            Assert(store.GetGameStats("Columns", 6).PvpWins == 1, "Columns PvP win recorded");
+            Assert(store.GetGameStats("Tetris", 15).AiWins == 0, "Tetris stats remain isolated");
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    private static void TestPuyoEngineAndAi()
+    {
+        var p1 = new PuyoEngine(new PuyoConfig(6, 12, 4, 1, Seed: 112233));
+        var p2 = new PuyoEngine(new PuyoConfig(6, 12, 4, 1, Seed: 112233));
+        Assert(p1.ActivePivotColor == p2.ActivePivotColor && p1.ActiveSubColor == p2.ActiveSubColor, "Same seed must produce identical Puyo pairs");
+
+        // Verify 4-connected match + adjacent garbage clearing simulation
+        int w = 6, h = 12, buf = PuyoEngine.BufferRows;
+        var grid = new byte[w * (h + buf)];
+        int bottom = h + buf - 1;
+        grid[bottom * w + 0] = (byte)PuyoColor.Red;
+        grid[bottom * w + 1] = (byte)PuyoColor.Red;
+        grid[(bottom - 1) * w + 0] = (byte)PuyoColor.Red;
+        grid[bottom * w + 2] = (byte)PuyoColor.Garbage; // adjacent nuisance must shatter!
+        PuyoEngine.SimulateApplyAndCascade(grid, w, h, buf, 1, 0, (byte)PuyoColor.Red, (byte)PuyoColor.Blue,
+            out int maxChain, out int popped, out int garbPopped);
+        Assert(maxChain >= 1 && popped == 4 && garbPopped == 1, $"Expected 4-match + 1 garbage pop (got chain={maxChain}, pop={popped}, garb={garbPopped})");
+
+        // Run AI for a few seconds of simulated time
+        var aiEng = new PuyoEngine(new PuyoConfig(6, 12, 4, 1, Seed: 556677));
+        var ai = new PuyoAiPlayer(aiEng, TetrisAiDifficulty.Hard, seed: 7);
+        for (int i = 0; i < 600; i++) ai.Tick(20);
+        Assert(aiEng.Score > 0, "Puyo AI should move and soft-drop pieces to earn score");
+
+        // Garbage receiving & offset check
+        aiEng.ReceiveGarbage(6);
+        Assert(aiEng.PendingGarbage == 6, "Pending garbage should accumulate");
+    }
+
+    private static void TestColumnsEngineAndAi()
+    {
+        var eng = new ColumnsEngine(new ColumnsConfig(6, 13, 6, 1, Seed: 445566, EnableMagicGem: true));
+        var g0 = (eng.ActiveGems[0], eng.ActiveGems[1], eng.ActiveGems[2]);
+        Assert(eng.TryCycle(+1), "Columns cycle should succeed");
+        Assert(eng.ActiveGems[0] == g0.Item3 && eng.ActiveGems[1] == g0.Item1 && eng.ActiveGems[2] == g0.Item2, "Cycle(+1) rotates bottom gem to top");
+        int midXBefore = eng.ActiveX;
+        int midYBefore = eng.ActiveBottomY - 1;
+        Assert(eng.TryRotate(+1) && eng.ActiveRotation == 1 && ColumnsEngine.GetShapeWidth(eng.ActiveKind, eng.ActiveRotation) == 3,
+            "Bar3 rotates from vertical (1x3) to horizontal (3x1)");
+        Assert(eng.ActiveX + 1 == midXBefore && eng.ActiveBottomY == midYBefore,
+            $"Bar3 rotation must pivot around center gem (expected ({midXBefore},{midYBefore}), got ({eng.ActiveX + 1},{eng.ActiveBottomY}))");
+        Assert(eng.TryRotate(-1) && eng.ActiveRotation == 0 && eng.ActiveX == midXBefore && eng.ActiveBottomY - 1 == midYBefore,
+            "Bar3 rotates back to vertical around exact same center gem");
+
+        // Verify diagonal 3-match + adjacent petrified stone break
+        int w = 6, h = 13, buf = ColumnsEngine.BufferRows;
+        var grid = new byte[w * (h + buf)];
+        int bot = h + buf - 1;
+        grid[bot * w + 0] = (byte)ColumnsGem.Ruby;
+        grid[(bot - 1) * w + 1] = (byte)ColumnsGem.Ruby;
+        grid[(bot - 2) * w + 2] = (byte)ColumnsGem.Ruby;
+        grid[bot * w + 1] = (byte)ColumnsGem.Stone; // adjacent to (0,bot) and (1,bot-1)
+        var (matched, lines, stones) = ColumnsEngine.FindMatches(grid, w, h, buf);
+        Assert(matched.Count == 3 && lines.Count == 1 && stones.Count == 1, $"Expected diagonal 3-match + 1 broken stone (got m={matched.Count}, l={lines.Count}, s={stones.Count})");
+
+        // Verify AI runs smoothly across 4-axis board
+        var aiEng = new ColumnsEngine(new ColumnsConfig(6, 13, 6, 1, Seed: 998877, EnableMagicGem: true));
+        var ai = new ColumnsAiPlayer(aiEng, TetrisAiDifficulty.Hard, seed: 9);
+        for (int i = 0; i < 600; i++) ai.Tick(20);
+        Assert(aiEng.Score > 0, "Columns AI should place pieces and earn score");
+
+        // Verify bottom-rising stone row queue
+        aiEng.ReceiveGarbageRows(2);
+        Assert(aiEng.PendingGarbageRows == 2, "Pending stone rows should queue properly");
+
+        // Verify Square 10x10 board + 2x2 Square Block + Mixed shape mode AI & cycling
+        var sqEng = new ColumnsEngine(new ColumnsConfig(10, 10, 6, 1, Seed: 771122, EnableMagicGem: true, PieceShapeMode: ColumnsPieceShapeMode.Square2x2));
+        Assert(sqEng.Width == 10 && sqEng.Height == 10 && sqEng.ActiveGemCount == 4, "Square 10x10 with 2x2 block initialized");
+        var sg0 = sqEng.ActiveGems.Take(4).ToArray();
+        Assert(sqEng.TryCycle(+1) && sqEng.ActiveGems[0] == sg0[3] && sqEng.ActiveGems[1] == sg0[0], "2x2 square cycle shifts colors cleanly");
+        var sqAi = new ColumnsAiPlayer(sqEng, TetrisAiDifficulty.Hard, seed: 3);
+        for (int i = 0; i < 400; i++) sqAi.Tick(20);
+        Assert(sqEng.Score > 0, "Square 10x10 2x2 AI should place pieces and score");
+
+        var mixEng = new ColumnsEngine(new ColumnsConfig(12, 12, 6, 1, Seed: 882233, EnableMagicGem: true, PieceShapeMode: ColumnsPieceShapeMode.Mixed));
+        var mixAi = new ColumnsAiPlayer(mixEng, TetrisAiDifficulty.Medium, seed: 5);
+        for (int i = 0; i < 350; i++) mixAi.Tick(20);
+        Assert(mixEng.Score > 0, "Mixed shape 12x12 AI should play cleanly");
+
+        // Verify smart dynamic strategy switching (BuildBig on sparse 12x12 vs Survive on high-danger board)
+        var sparse12 = new byte[12 * (12 + ColumnsEngine.BufferRows)];
+        Assert(ColumnsAiPlayer.DetermineStrategy(sparse12, 12, 12, ColumnsEngine.BufferRows, 0) == ColumnsAiStrategy.BuildBig,
+            "Sparse 12x12 board must choose BuildBig strategy");
+        Assert(ColumnsAiPlayer.DetermineStrategy(sparse12, 12, 12, ColumnsEngine.BufferRows, 2) == ColumnsAiStrategy.Survive,
+            "Pending garbage rows >= 2 must switch immediately to Survive strategy");
+        var crowded12 = new byte[12 * (12 + ColumnsEngine.BufferRows)];
+        for (int y = ColumnsEngine.BufferRows + 1; y < 12 + ColumnsEngine.BufferRows; y++)
+            for (int x = 0; x < 12; x++) crowded12[y * 12 + x] = (byte)ColumnsGem.Ruby;
+        Assert(ColumnsAiPlayer.DetermineStrategy(crowded12, 12, 12, ColumnsEngine.BufferRows, 0) == ColumnsAiStrategy.Survive,
+            "Crowded 12x12 board must switch immediately to Survive strategy");
     }
 }

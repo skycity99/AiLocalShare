@@ -1,0 +1,1147 @@
+using System.Text.Json;
+using System.Windows.Input;
+using AiLocalShare.App.Localization;
+using AiLocalShare.Core.Games;
+using AiLocalShare.Core.Models;
+using AiLocalShare.Core.Network;
+using WpfColor = System.Windows.Media.Color;
+
+namespace AiLocalShare.App.ViewModels;
+
+public sealed record GameSizeOption(int Size, string Label);
+public sealed record GameColorCountOption(int Count, string Label);
+
+public sealed record GomokuStateDto(
+    int Size,
+    string CellsBase64,
+    int CurrentTurn,
+    int Winner,
+    bool IsDraw,
+    int LastX,
+    int LastY,
+    int[][]? WinLine);
+
+public sealed record GomokuMoveDto(int X, int Y, int Stone);
+
+public sealed record PuyoStateDto(
+    int Width, int Height, string CellsBase64,
+    int ActivePivot, int ActiveSub, int PivotX, int PivotY, int Rotation, int GhostPivotY, int GhostSubY,
+    int Phase, string? FlashBase64, int Score, int ChainsCleared, int MaxChain, int CurrentChain, int Level,
+    int PendingGarbage, bool IsGameOver);
+
+public sealed record ColumnsPieceCellDto(int Dx, int Dy, int Gem);
+
+public sealed record ColumnsStateDto(
+    int Width, int Height, string CellsBase64,
+    int PieceKind, ColumnsPieceCellDto[]? ActiveCells, int ActiveX, int BottomY, int GhostBottomY,
+    int Phase, string? FlashBase64, int Score, int GemsCleared, int MaxChain, int CurrentChain, int Level,
+    int PendingGarbageRows, bool IsGameOver);
+
+public sealed record GameInviteExtraDto(
+    int ColorCount = 4,
+    bool EnableMagicGem = true,
+    bool HostIsBlack = true,
+    int BoardHeight = 13,
+    int PieceShapeMode = 0);
+
+public sealed record ColumnsPresetOption(string Id, int Width, int Height, string LabelKey)
+{
+    public string Label => LocalizationService.Instance[LabelKey];
+    public override string ToString() => Label;
+}
+
+public sealed record ColumnsShapeModeOption(ColumnsPieceShapeMode Mode, string LabelKey)
+{
+    public string Label => LocalizationService.Instance[LabelKey];
+    public override string ToString() => Label;
+}
+
+public sealed record GomokuSideOption(bool IsBlack, string LabelKey)
+{
+    public string Label => LocalizationService.Instance[LabelKey];
+    public override string ToString() => Label;
+}
+
+public sealed partial class GamesViewModel
+{
+    private GomokuEngine? _gomokuEngine;
+    private GomokuSnapshot? _cachedGomokuSnap;
+    private GomokuStone _gomokuLocalStone = GomokuStone.Black;
+    private bool _gomokuAiThinking;
+    private int _gomokuThinkToken;
+    private GomokuMovePlan? _gomokuHintMove;
+    private double _gomokuAiCooldownMs;
+
+    private PuyoEngine? _puyoEngine;
+    private PuyoEngine? _puyoAiEngine;
+    private PuyoAiPlayer? _puyoAiPlayer;
+    private PuyoAiPlayer? _puyoAutoPlay;
+    private PuyoSnapshot? _cachedPuyoLeft;
+    private PuyoSnapshot? _cachedPuyoRight;
+    private PuyoSnapshot? _remotePuyoSnap;
+    private PuyoMovePlan? _puyoHintPlan;
+    private int _puyoHintPivotX = -99;
+    private PuyoColor _puyoHintColor = PuyoColor.Empty;
+
+    private ColumnsEngine? _columnsEngine;
+    private ColumnsEngine? _columnsAiEngine;
+    private ColumnsAiPlayer? _columnsAiPlayer;
+    private ColumnsAiPlayer? _columnsAutoPlay;
+    private ColumnsSnapshot? _cachedColumnsLeft;
+    private ColumnsSnapshot? _cachedColumnsRight;
+    private ColumnsSnapshot? _remoteColumnsSnap;
+    private ColumnsMovePlan? _columnsHintPlan;
+    private ColumnsGem _columnsHintTop = ColumnsGem.Empty;
+    private int _columnsHintHash;
+
+    private GameKind _activeGameKind = GameKind.Tetris;
+    private int _activeGomokuSize = 15;
+    private int _activePuyoColors = 4;
+    private int _activeColumnsWidth = 6;
+    private int _activeColumnsHeight = 13;
+    private int _activeColumnsColors = 6;
+    private bool _activeMagicGem = true;
+    private ColumnsPieceShapeMode _activeColumnsShapeMode = ColumnsPieceShapeMode.ClassicBar3;
+
+    // Key hold repeat state for Puyo / Columns
+    private double _mgHorizMs;
+    private bool _mgHorizDas;
+    private double _mgSoftDropMs;
+
+    public GameSizeOption[] GomokuSizeOptions { get; } =
+    [
+        new(13, "13 × 13"),
+        new(15, "15 × 15"),
+        new(19, "19 × 19")
+    ];
+
+    public GameColorCountOption[] PuyoColorOptions { get; } =
+    [
+        new(4, "4"),
+        new(5, "5")
+    ];
+
+    public GameColorCountOption[] ColumnsColorOptions { get; } =
+    [
+        new(5, "5"),
+        new(6, "6")
+    ];
+
+    public ColumnsPresetOption[] ColumnsBoardPresets { get; } =
+    [
+        new("6x13", 6, 13, "Games.ColsPresetClassic"),
+        new("8x12", 8, 12, "Games.ColsPresetMedium"),
+        new("10x10", 10, 10, "Games.ColsPresetSquareS"),
+        new("12x12", 12, 12, "Games.ColsPresetSquareL"),
+        new("12x10", 12, 10, "Games.ColsPresetWide")
+    ];
+
+    public ColumnsShapeModeOption[] ColumnsShapeModes { get; } =
+    [
+        new(ColumnsPieceShapeMode.ClassicBar3, "Games.ColsShapeBar3"),
+        new(ColumnsPieceShapeMode.Square2x2, "Games.ColsShapeSquare2x2"),
+        new(ColumnsPieceShapeMode.Mixed, "Games.ColsShapeMixed")
+    ];
+
+    public GomokuSideOption[] GomokuSideOptions { get; } =
+    [
+        new(true, "Games.GomokuBlackFirst"),
+        new(false, "Games.GomokuWhiteSecond")
+    ];
+
+    private GameKind _selectedGameKind = GameKind.Tetris;
+    public GameKind SelectedGameKind
+    {
+        get => _selectedGameKind;
+        set
+        {
+            if (SetProperty(ref _selectedGameKind, value))
+            {
+                OnPropertyChanged(nameof(IsTetrisSelected));
+                OnPropertyChanged(nameof(IsGomokuSelected));
+                OnPropertyChanged(nameof(IsPuyoSelected));
+                OnPropertyChanged(nameof(IsColumnsSelected));
+                OnPropertyChanged(nameof(IsFallingGameSelected));
+                OnPropertyChanged(nameof(ShowTetrisStage));
+                OnPropertyChanged(nameof(ShowGomokuStage));
+                OnPropertyChanged(nameof(ShowPuyoStage));
+                OnPropertyChanged(nameof(ShowColumnsStage));
+                OnPropertyChanged(nameof(SelectedGameTitle));
+                OnPropertyChanged(nameof(SelectedGameDesc));
+                OnPropertyChanged(nameof(ActiveControlsHint));
+                OnPropertyChanged(nameof(ActiveControlsMini));
+                OnPropertyChanged(nameof(ShowSkillsToolbar));
+                OnPropertyChanged(nameof(ShowShiftButton));
+                RefreshStats();
+            }
+        }
+    }
+
+    public bool IsTetrisSelected => SelectedGameKind == GameKind.Tetris;
+    public bool IsGomokuSelected => SelectedGameKind == GameKind.Gomoku;
+    public bool IsPuyoSelected => SelectedGameKind == GameKind.Puyo;
+    public bool IsColumnsSelected => SelectedGameKind == GameKind.Columns;
+    public bool IsFallingGameSelected => SelectedGameKind != GameKind.Gomoku;
+
+    public bool ShowTetrisStage => IsInMatch && _activeGameKind == GameKind.Tetris;
+    public bool ShowGomokuStage => IsInMatch && _activeGameKind == GameKind.Gomoku;
+    public bool ShowPuyoStage => IsInMatch && _activeGameKind == GameKind.Puyo;
+    public bool ShowColumnsStage => IsInMatch && _activeGameKind == GameKind.Columns;
+    private bool _showGomokuThreatAlerts = true;
+    public bool ShowGomokuThreatAlerts
+    {
+        get => _showGomokuThreatAlerts;
+        set
+        {
+            if (SetProperty(ref _showGomokuThreatAlerts, value))
+                StageConfigChanged?.Invoke();
+        }
+    }
+
+    public bool ShowGomokuUndo => IsInMatch && _activeGameKind == GameKind.Gomoku && !_isPvp;
+    public bool ShowGomokuThreatToggle => IsInMatch && _activeGameKind == GameKind.Gomoku;
+    public bool ShowLiveOpponentAiSelector => IsInMatch && !_isPvp && _isAiEnabledInMatch;
+    public bool ShowShiftButton => IsInMatch && _activeGameKind == GameKind.Tetris;
+
+    public TetrisAiDifficulty LiveOpponentAiDifficulty
+    {
+        get => _activeAiDiff;
+        set
+        {
+            if (_activeAiDiff != value)
+            {
+                _activeAiDiff = value;
+                if (_aiPlayer is not null) _aiPlayer.Difficulty = value;
+                if (_puyoAiPlayer is not null) _puyoAiPlayer.Difficulty = value;
+                if (_columnsAiPlayer is not null) _columnsAiPlayer.Difficulty = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(OpponentTitle));
+                StageConfigChanged?.Invoke();
+            }
+        }
+    }
+
+    public string SelectedGameTitle => SelectedGameKind.GetDisplayName().ToUpperInvariant();
+
+    public string SelectedGameDesc => SelectedGameKind switch
+    {
+        GameKind.Gomoku => LocalizationService.Instance["Games.GomokuDesc"],
+        GameKind.Puyo => LocalizationService.Instance["Games.PuyoDesc"],
+        GameKind.Columns => LocalizationService.Instance["Games.ColumnsDesc"],
+        _ => LocalizationService.Instance["Games.TetrisDesc"]
+    };
+
+    public string ActiveControlsHint => SelectedGameKind switch
+    {
+        GameKind.Gomoku => LocalizationService.Instance["Games.GomokuControlsHint"],
+        GameKind.Puyo => LocalizationService.Instance["Games.PuyoControlsHint"],
+        GameKind.Columns => LocalizationService.Instance["Games.ColumnsControlsHint"],
+        _ => LocalizationService.Instance["Games.ControlsHint"]
+    };
+
+    public string ActiveControlsMini => _activeGameKind switch
+    {
+        GameKind.Gomoku => LocalizationService.Instance["Games.GomokuControlsMini"],
+        GameKind.Puyo => LocalizationService.Instance["Games.PuyoControlsMini"],
+        GameKind.Columns => LocalizationService.Instance["Games.ColumnsControlsMini"],
+        _ => LocalizationService.Instance["Games.ControlsMini"]
+    };
+
+    private int _selectedGomokuSize = 15;
+    public int SelectedGomokuSize
+    {
+        get => _selectedGomokuSize;
+        set { if (SetProperty(ref _selectedGomokuSize, GomokuConfig.NormalizeSize(value))) RefreshStats(); }
+    }
+
+    private int _selectedPuyoColors = 4;
+    public int SelectedPuyoColors
+    {
+        get => _selectedPuyoColors;
+        set => SetProperty(ref _selectedPuyoColors, Math.Clamp(value, 4, 5));
+    }
+
+    private int _selectedColumnsColors = 6;
+    public int SelectedColumnsColors
+    {
+        get => _selectedColumnsColors;
+        set => SetProperty(ref _selectedColumnsColors, Math.Clamp(value, 5, 6));
+    }
+
+    private bool _gomokuVsAiSolo = true;
+    public bool GomokuVsAiSolo
+    {
+        get => _gomokuVsAiSolo;
+        set => SetProperty(ref _gomokuVsAiSolo, value);
+    }
+
+    private bool _gomokuLocalIsBlack = true;
+    public bool GomokuLocalIsBlack
+    {
+        get => _gomokuLocalIsBlack;
+        set => SetProperty(ref _gomokuLocalIsBlack, value);
+    }
+
+    private string _selectedColumnsPresetId = "6x13";
+    public string SelectedColumnsPresetId
+    {
+        get => _selectedColumnsPresetId;
+        set
+        {
+            if (SetProperty(ref _selectedColumnsPresetId, value))
+                RefreshStats();
+        }
+    }
+
+    private ColumnsPieceShapeMode _selectedColumnsShapeMode = ColumnsPieceShapeMode.ClassicBar3;
+    public ColumnsPieceShapeMode SelectedColumnsShapeMode
+    {
+        get => _selectedColumnsShapeMode;
+        set => SetProperty(ref _selectedColumnsShapeMode, value);
+    }
+
+    private ColumnsBoardPreset GetSelectedColumnsPreset()
+        => ColumnsConfig.Presets.FirstOrDefault(p => p.Id == SelectedColumnsPresetId) ?? ColumnsConfig.Presets[0];
+
+    private bool _enableMagicGem = true;
+    public bool EnableMagicGem
+    {
+        get => _enableMagicGem;
+        set => SetProperty(ref _enableMagicGem, value);
+    }
+
+    public GomokuStone GomokuLocalStone => _gomokuLocalStone;
+    public bool GomokuCanLocalMove => _activeGameKind == GameKind.Gomoku && SessionState == GameSessionState.Playing && !IsPaused
+        && _gomokuEngine is not null && !_gomokuEngine.IsGameOver
+        && !EnableLocalAiPlay
+        && (!_isPvp && (!_isAiEnabledInMatch || _gomokuEngine.CurrentTurn == _gomokuLocalStone)
+            || (_isPvp && _gomokuEngine.CurrentTurn == _gomokuLocalStone));
+    public bool GomokuIsAiThinking => _gomokuAiThinking;
+    public GomokuMovePlan? GomokuHintMove => _gomokuHintMove;
+    public PuyoMovePlan? PuyoHintPlan => _puyoHintPlan;
+    public ColumnsMovePlan? ColumnsHintPlan => _columnsHintPlan;
+
+    // Multi-game visual events
+    public event Action<int, int, GomokuStone, int>? GomokuStoneVisual;
+    public event Action<GomokuCell[], GomokuStone>? GomokuWinVisual;
+    public event Action<int>? GomokuPreviewVfxVisual;
+
+    public event Action<bool>? PuyoLockVisual;
+    public event Action<bool, PuyoClearEvent, int, int>? PuyoChainPopVisual;
+    public event Action<bool, int, WpfColor>? PuyoAttackBeamVisual;
+    public event Action<WpfColor, WpfColor>? PuyoOffsetClashVisual;
+    public event Action<int>? PuyoPreviewVfxVisual;
+
+    public event Action<bool>? ColumnsCycleVisual;
+    public event Action<bool, ColumnsClearEvent, int, int>? ColumnsClearVisual;
+    public event Action<bool, int>? ColumnsStoneRiseVisual;
+    public event Action<bool, int, WpfColor>? ColumnsAttackBeamVisual;
+    public event Action<int>? ColumnsPreviewVfxVisual;
+
+    public ICommand SelectGameCommand { get; private set; } = null!;
+    public ICommand GomokuUndoCommand { get; private set; } = null!;
+
+    private void InitMultiGameCommands()
+    {
+        SelectGameCommand = new RelayCommand(p =>
+        {
+            if (p is GameKind gk) SelectedGameKind = gk;
+            else if (p is string s && Enum.TryParse<GameKind>(s, true, out var parsed)) SelectedGameKind = parsed;
+        });
+        GomokuUndoCommand = new RelayCommand(_ => ExecuteGomokuUndo());
+    }
+
+    public GomokuSnapshot? GetGomokuSnapshot() => _cachedGomokuSnap;
+    public PuyoSnapshot? GetPuyoLeftSnapshot() => _cachedPuyoLeft;
+    public PuyoSnapshot? GetPuyoRightSnapshot() => _cachedPuyoRight;
+    public ColumnsSnapshot? GetColumnsLeftSnapshot() => _cachedColumnsLeft;
+    public ColumnsSnapshot? GetColumnsRightSnapshot() => _cachedColumnsRight;
+
+    private int GetActiveStatsWidth() => SelectedGameKind switch
+    {
+        GameKind.Gomoku => SelectedGomokuSize,
+        GameKind.Puyo => 6,
+        GameKind.Columns => GetSelectedColumnsPreset().Width,
+        _ => SelectedWidth
+    };
+
+    private int GetActiveBoardHeight() => SelectedGameKind switch
+    {
+        GameKind.Gomoku => SelectedGomokuSize,
+        GameKind.Puyo => 12,
+        GameKind.Columns => GetSelectedColumnsPreset().Height,
+        _ => 20
+    };
+
+    private void NotifyActiveStageVisibility()
+    {
+        OnPropertyChanged(nameof(ShowTetrisStage));
+        OnPropertyChanged(nameof(ShowGomokuStage));
+        OnPropertyChanged(nameof(ShowPuyoStage));
+        OnPropertyChanged(nameof(ShowColumnsStage));
+        OnPropertyChanged(nameof(ShowGomokuUndo));
+        OnPropertyChanged(nameof(ShowGomokuThreatToggle));
+        OnPropertyChanged(nameof(ShowLiveOpponentAiSelector));
+        OnPropertyChanged(nameof(LiveOpponentAiDifficulty));
+        OnPropertyChanged(nameof(ShowShiftButton));
+        OnPropertyChanged(nameof(ShowSkillsToolbar));
+        OnPropertyChanged(nameof(ActiveControlsMini));
+        OnPropertyChanged(nameof(ShowOpponentBoard));
+        OnPropertyChanged(nameof(ShowPureSoloCard));
+    }
+
+    private void BeginNewGameMatch(GameKind kind, int boardWidth, int startLevel, int seed, long startUnixMs, string? extraJson = null)
+    {
+        _activeGameKind = kind;
+        var extra = ParseExtra(extraJson);
+
+        lock (_stateLock)
+        {
+            DetachMultiGameEvents();
+            _localEngine = null;
+            _aiEngine = null;
+            _aiPlayer = null;
+            _gomokuEngine = null;
+            _puyoEngine = null;
+            _puyoAiEngine = null;
+            _puyoAiPlayer = null;
+            _puyoAutoPlay = null;
+            _columnsEngine = null;
+            _columnsAiEngine = null;
+            _columnsAiPlayer = null;
+            _columnsAutoPlay = null;
+
+            _gomokuHintMove = null;
+            _puyoHintPlan = null;
+            _columnsHintPlan = null;
+            _gomokuAiThinking = false;
+            _gomokuThinkToken++;
+
+            if (kind == GameKind.Gomoku)
+            {
+                _activeGomokuSize = GomokuConfig.NormalizeSize(boardWidth);
+                // In 1P mode default to VS AI unless user explicitly selected local 2P hot-seat!
+                if (!_isPvp) _isAiEnabledInMatch = GomokuVsAiSolo;
+                _gomokuLocalStone = _isPvp
+                    ? (extra.HostIsBlack ? GomokuStone.Black : GomokuStone.White)
+                    : (GomokuLocalIsBlack ? GomokuStone.Black : GomokuStone.White);
+                _gomokuEngine = new GomokuEngine(new GomokuConfig(_activeGomokuSize, seed, _gomokuLocalStone == GomokuStone.Black));
+                _gomokuEngine.MovePlaced += OnGomokuMovePlaced;
+                _gomokuEngine.GameEnded += OnGomokuGameEnded;
+                _cachedGomokuSnap = _gomokuEngine.CreateSnapshot();
+                _gomokuAiCooldownMs = _gomokuLocalStone == GomokuStone.White ? 550 : 380;
+            }
+            else if (kind == GameKind.Puyo)
+            {
+                _activePuyoColors = Math.Clamp(extra.ColorCount, 4, 5);
+                var cfg = new PuyoConfig(6, 12, _activePuyoColors, startLevel, seed);
+                _puyoEngine = new PuyoEngine(cfg);
+                _puyoAutoPlay = new PuyoAiPlayer(_puyoEngine, LocalAiPlayDifficulty, seed ^ 0x99);
+                _puyoEngine.PairLocked += _ => PuyoLockVisual?.Invoke(true);
+                _puyoEngine.ChainPopped += OnPuyoLocalChainPopped;
+                _puyoEngine.AttackGenerated += OnPuyoLocalAttack;
+                _puyoEngine.GarbageOffset += _ => PuyoOffsetClashVisual?.Invoke(WpfColor.FromRgb(0, 224, 255), WpfColor.FromRgb(255, 65, 165));
+                _puyoEngine.GameOverTriggered += () => _dispatcher.BeginInvoke(() => FinishMultiGameMatch(localWon: false));
+
+                if (_isAiEnabledInMatch && !_isPvp)
+                {
+                    _puyoAiEngine = new PuyoEngine(cfg with { Seed = seed ^ 0x41B7 });
+                    _puyoAiEngine.PairLocked += _ => PuyoLockVisual?.Invoke(false);
+                    _puyoAiEngine.ChainPopped += ev => PuyoChainPopVisual?.Invoke(false, ev, 6, 12);
+                    _puyoAiEngine.AttackGenerated += (atk, c) =>
+                    {
+                        if (SessionState == GameSessionState.Playing && atk > 0)
+                        {
+                            PuyoAttackBeamVisual?.Invoke(false, atk, PuyoAccentColor(c));
+                            _puyoEngine?.ReceiveGarbage(atk);
+                        }
+                    };
+                    _puyoAiEngine.GameOverTriggered += () => _dispatcher.BeginInvoke(() => FinishMultiGameMatch(localWon: true));
+                    _puyoAiPlayer = new PuyoAiPlayer(_puyoAiEngine, _activeAiDiff, seed ^ 0x17);
+                    _puyoAiPlayer.Reset();
+                }
+
+                _remotePuyoSnap = _isPvp ? new PuyoSnapshot(6, 12, new byte[72], null, [], PuyoPhase.Falling, null, 0, 0, 0, 0, startLevel, 0, false, false) : null;
+                _cachedPuyoLeft = _puyoEngine.CreateSnapshot();
+                _cachedPuyoRight = _puyoAiEngine?.CreateSnapshot() ?? _remotePuyoSnap;
+            }
+            else if (kind == GameKind.Columns)
+            {
+                _activeColumnsWidth = Math.Clamp(boardWidth, 6, 14);
+                _activeColumnsHeight = Math.Clamp(extra.BoardHeight > 0 ? extra.BoardHeight : GetSelectedColumnsPreset().Height, 8, 16);
+                _activeColumnsColors = Math.Clamp(extra.ColorCount, 5, 6);
+                _activeMagicGem = extra.EnableMagicGem;
+                _activeColumnsShapeMode = (ColumnsPieceShapeMode)extra.PieceShapeMode;
+                var cfg = new ColumnsConfig(_activeColumnsWidth, _activeColumnsHeight, _activeColumnsColors, startLevel, seed, _activeMagicGem, _activeColumnsShapeMode);
+                _columnsEngine = new ColumnsEngine(cfg);
+                _columnsAutoPlay = new ColumnsAiPlayer(_columnsEngine, LocalAiPlayDifficulty, seed ^ 0x77);
+                _columnsEngine.PieceCycled += _ => ColumnsCycleVisual?.Invoke(true);
+                _columnsEngine.MatchCleared += OnColumnsLocalMatchCleared;
+                _columnsEngine.AttackGenerated += OnColumnsLocalAttack;
+                _columnsEngine.GarbageRowsRisen += rows => ColumnsStoneRiseVisual?.Invoke(true, rows);
+                _columnsEngine.GameOverTriggered += () => _dispatcher.BeginInvoke(() => FinishMultiGameMatch(localWon: false));
+
+                if (_isAiEnabledInMatch && !_isPvp)
+                {
+                    _columnsAiEngine = new ColumnsEngine(cfg with { Seed = seed ^ 0x62C9 });
+                    _columnsAiEngine.MatchCleared += ev => ColumnsClearVisual?.Invoke(false, ev, _activeColumnsWidth, _activeColumnsHeight);
+                    _columnsAiEngine.GarbageRowsRisen += rows => ColumnsStoneRiseVisual?.Invoke(false, rows);
+                    _columnsAiEngine.AttackGenerated += (rows, c) =>
+                    {
+                        if (SessionState == GameSessionState.Playing && rows > 0)
+                        {
+                            ColumnsAttackBeamVisual?.Invoke(false, rows, ColumnsAccentColor(c));
+                            _columnsEngine?.ReceiveGarbageRows(rows);
+                        }
+                    };
+                    _columnsAiEngine.GameOverTriggered += () => _dispatcher.BeginInvoke(() => FinishMultiGameMatch(localWon: true));
+                    _columnsAiPlayer = new ColumnsAiPlayer(_columnsAiEngine, _activeAiDiff, seed ^ 0x29);
+                    _columnsAiPlayer.Reset();
+                }
+
+                _remoteColumnsSnap = _isPvp ? new ColumnsSnapshot(_activeColumnsWidth, _activeColumnsHeight, new byte[_activeColumnsWidth * _activeColumnsHeight], null, [], ColumnsPhase.Falling, null, 0, 0, 0, 0, startLevel, 0, false, false) : null;
+                _cachedColumnsLeft = _columnsEngine.CreateSnapshot();
+                _cachedColumnsRight = _columnsAiEngine?.CreateSnapshot() ?? _remoteColumnsSnap;
+            }
+        }
+
+        _usedLocalAutoPlay = EnableLocalAiPlay;
+        _matchRecorded = false;
+        _rematchSent = false;
+        _rematchReceived = false;
+        UpdateRematchButtonLabel();
+        IsPaused = false;
+        LeftStatusOverlay = string.Empty;
+        RightStatusOverlay = string.Empty;
+        StatusMessage = string.Empty;
+        ResetInputState();
+
+        double waitSec = Math.Max(0.4, (startUnixMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) / 1000.0);
+        _countdownRemaining = kind == GameKind.Gomoku ? 0.9 : Math.Min(3.0, waitSec);
+        _syncAccumulatorMs = 0;
+
+        OnPropertyChanged(nameof(OpponentTitle));
+        OnPropertyChanged(nameof(OpponentBadge));
+        OnPropertyChanged(nameof(CanPause));
+        OnPropertyChanged(nameof(IsPvpMatch));
+
+        SessionState = GameSessionState.Countdown;
+        NotifyActiveStageVisibility();
+        StageConfigChanged?.Invoke();
+
+        _stopwatch.Restart();
+        _lastTickSec = 0;
+        _tickTimer.Start();
+        FocusStageRequested?.Invoke();
+    }
+
+    private void TickActiveMultiGame(double deltaMs)
+    {
+        if (_activeGameKind == GameKind.Gomoku && _gomokuEngine is not null)
+        {
+            if (!_gomokuEngine.IsGameOver)
+            {
+                bool isAiTurn = (!_isPvp && _isAiEnabledInMatch && _gomokuEngine.CurrentTurn != _gomokuLocalStone)
+                    || EnableLocalAiPlay;
+
+                if (isAiTurn && !_gomokuAiThinking)
+                {
+                    _gomokuAiCooldownMs -= deltaMs;
+                    if (_gomokuAiCooldownMs <= 0)
+                        RunGomokuAiAsync(_gomokuEngine.CurrentTurn, EnableLocalAiPlay && _gomokuEngine.CurrentTurn == _gomokuLocalStone ? LocalAiPlayDifficulty : _activeAiDiff);
+                }
+                else if (ShowAiHint && _gomokuHintMove is null && !_gomokuAiThinking && GomokuCanLocalMove)
+                {
+                    var board = _gomokuEngine.CloneRawBoard();
+                    int sz = _gomokuEngine.Size;
+                    var turn = _gomokuEngine.CurrentTurn;
+                    int tok = _gomokuThinkToken;
+                    _ = Task.Run(() =>
+                    {
+                        var move = GomokuAiPlayer.ChooseBestMove(board, sz, turn, TetrisAiDifficulty.Hard, new Random(tok + 1), 160);
+                        _dispatcher.BeginInvoke(() =>
+                        {
+                            if (tok == _gomokuThinkToken && _gomokuEngine is not null && !_gomokuEngine.IsGameOver)
+                            {
+                                _gomokuHintMove = move;
+                                StageConfigChanged?.Invoke();
+                            }
+                        });
+                    });
+                }
+            }
+            _cachedGomokuSnap = _gomokuEngine.CreateSnapshot();
+            CurrentScore = _gomokuEngine.MoveCount;
+            CurrentLines = 0;
+            CurrentLevel = _gomokuEngine.Size;
+            return;
+        }
+
+        if (_activeGameKind == GameKind.Puyo && _puyoEngine is not null)
+        {
+            ProcessMultiGameHeldKeys(deltaMs);
+            PuyoSnapshot? ls, rs;
+            lock (_stateLock)
+            {
+                if (EnableLocalAiPlay && _puyoAutoPlay is not null)
+                {
+                    _puyoAutoPlay.Difficulty = LocalAiPlayDifficulty;
+                    _puyoAutoPlay.Tick(deltaMs);
+                }
+                else _puyoEngine.Tick(deltaMs);
+
+                _puyoAiPlayer?.Tick(deltaMs);
+                ls = _puyoEngine.CreateSnapshot();
+                rs = _isAiEnabledInMatch ? _puyoAiEngine?.CreateSnapshot() : _remotePuyoSnap;
+                _cachedPuyoLeft = ls;
+                _cachedPuyoRight = rs;
+            }
+            if (ls is not null)
+            {
+                CurrentScore = ls.Score;
+                CurrentLines = ls.ChainsCleared;
+                CurrentLevel = ls.Level;
+                if (ShowAiHint && ls.Active is { } act && !ls.IsGameOver)
+                {
+                    if (_puyoHintPlan is null || act.PivotX != _puyoHintPivotX || act.PivotColor != _puyoHintColor)
+                    {
+                        _puyoHintPivotX = act.PivotX;
+                        _puyoHintColor = act.PivotColor;
+                        _puyoHintPlan = PuyoAiPlayer.ChooseBestMove(_puyoEngine, TetrisAiDifficulty.Hard, _hintRng);
+                        StageConfigChanged?.Invoke();
+                    }
+                }
+                else if (_puyoHintPlan is not null) { _puyoHintPlan = null; StageConfigChanged?.Invoke(); }
+
+                if (_isPvp && _activeOpponentId is not null && _activeMatchId is not null)
+                {
+                    _syncAccumulatorMs += deltaMs;
+                    if (_syncAccumulatorMs >= (IsBrudpWarning ? 220 : 95))
+                    {
+                        _syncAccumulatorMs = 0;
+                        SendPuyoSnapshot(ls);
+                    }
+                }
+            }
+            return;
+        }
+
+        if (_activeGameKind == GameKind.Columns && _columnsEngine is not null)
+        {
+            ProcessMultiGameHeldKeys(deltaMs);
+            ColumnsSnapshot? ls, rs;
+            lock (_stateLock)
+            {
+                if (EnableLocalAiPlay && _columnsAutoPlay is not null)
+                {
+                    _columnsAutoPlay.Difficulty = LocalAiPlayDifficulty;
+                    _columnsAutoPlay.Tick(deltaMs);
+                }
+                else _columnsEngine.Tick(deltaMs);
+
+                _columnsAiPlayer?.Tick(deltaMs);
+                ls = _columnsEngine.CreateSnapshot();
+                rs = _isAiEnabledInMatch ? _columnsAiEngine?.CreateSnapshot() : _remoteColumnsSnap;
+                _cachedColumnsLeft = ls;
+                _cachedColumnsRight = rs;
+            }
+            if (ls is not null)
+            {
+                CurrentScore = ls.Score;
+                CurrentLines = ls.GemsCleared;
+                CurrentLevel = ls.Level;
+                if (ShowAiHint && ls.Active is { } act && !ls.IsGameOver)
+                {
+                    int h = HashCode.Combine(act.Kind, _columnsEngine.ActiveRotation, act.X, act.Cells.Length, act.Cells.Length > 0 ? act.Cells[0].Gem : ColumnsGem.Empty, act.Cells.Length > 1 ? act.Cells[1].Gem : ColumnsGem.Empty);
+                    if (_columnsHintPlan is null || h != _columnsHintHash)
+                    {
+                        _columnsHintHash = h;
+                        _columnsHintTop = act.Cells.Length > 0 ? act.Cells[0].Gem : ColumnsGem.Empty;
+                        _columnsHintPlan = ColumnsAiPlayer.ChooseBestMove(_columnsEngine, TetrisAiDifficulty.Hard, _hintRng);
+                        StageConfigChanged?.Invoke();
+                    }
+                }
+                else if (_columnsHintPlan is not null) { _columnsHintPlan = null; StageConfigChanged?.Invoke(); }
+
+                if (_isPvp && _activeOpponentId is not null && _activeMatchId is not null)
+                {
+                    _syncAccumulatorMs += deltaMs;
+                    if (_syncAccumulatorMs >= (IsBrudpWarning ? 220 : 95))
+                    {
+                        _syncAccumulatorMs = 0;
+                        SendColumnsSnapshot(ls);
+                    }
+                }
+            }
+        }
+    }
+
+    private void ProcessMultiGameHeldKeys(double deltaMs)
+    {
+        if (IsPaused || SessionState != GameSessionState.Playing) return;
+        if (_horizDir != 0)
+        {
+            _mgHorizMs += deltaMs;
+            double th = _mgHorizDas ? 45 : 150;
+            if (_mgHorizMs >= th)
+            {
+                _mgHorizMs -= th;
+                _mgHorizDas = true;
+                if (_activeGameKind == GameKind.Puyo) _puyoEngine?.TryMove(_horizDir, 0);
+                else if (_activeGameKind == GameKind.Columns) _columnsEngine?.TryMove(_horizDir, 0);
+            }
+        }
+        if (_keyDownHeld)
+        {
+            _mgSoftDropMs += deltaMs;
+            while (_mgSoftDropMs >= 42)
+            {
+                _mgSoftDropMs -= 42;
+                if (_activeGameKind == GameKind.Puyo) _puyoEngine?.TryMove(0, 1, isSoftDrop: true);
+                else if (_activeGameKind == GameKind.Columns) _columnsEngine?.TryMove(0, 1, isSoftDrop: true);
+            }
+        }
+    }
+
+    private bool HandleMultiGameKeyDown(Key key, bool isRepeat)
+    {
+        if (key == Key.H && !isRepeat) { ShowAiHint = !ShowAiHint; return true; }
+        if (_activeGameKind == GameKind.Gomoku) return false;
+        if (SessionState != GameSessionState.Playing || IsPaused) return false;
+
+        switch (key)
+        {
+            case Key.Left:
+            case Key.A:
+                if (!isRepeat)
+                {
+                    _keyLeftHeld = true; _horizDir = -1; _mgHorizMs = 0; _mgHorizDas = false;
+                    if (_activeGameKind == GameKind.Puyo) _puyoEngine?.TryMove(-1, 0);
+                    else _columnsEngine?.TryMove(-1, 0);
+                }
+                return true;
+            case Key.Right:
+            case Key.D:
+                if (!isRepeat)
+                {
+                    _keyRightHeld = true; _horizDir = 1; _mgHorizMs = 0; _mgHorizDas = false;
+                    if (_activeGameKind == GameKind.Puyo) _puyoEngine?.TryMove(1, 0);
+                    else _columnsEngine?.TryMove(1, 0);
+                }
+                return true;
+            case Key.Down:
+            case Key.S:
+                if (!isRepeat)
+                {
+                    _keyDownHeld = true; _mgSoftDropMs = 0;
+                    if (_activeGameKind == GameKind.Puyo) _puyoEngine?.TryMove(0, 1, true);
+                    else _columnsEngine?.TryMove(0, 1, true);
+                }
+                return true;
+            case Key.Up:
+            case Key.X:
+            case Key.W:
+                if (!isRepeat)
+                {
+                    if (_activeGameKind == GameKind.Puyo) _puyoEngine?.TryRotate(+1);
+                    else _columnsEngine?.TryRotate(+1);
+                }
+                return true;
+            case Key.Z:
+                if (!isRepeat)
+                {
+                    if (_activeGameKind == GameKind.Puyo) _puyoEngine?.TryRotate(-1);
+                    else _columnsEngine?.TryRotate(-1);
+                }
+                return true;
+            case Key.C:
+            case Key.LeftShift:
+            case Key.RightShift:
+                if (!isRepeat && _activeGameKind == GameKind.Columns)
+                {
+                    _columnsEngine?.TryCycle(+1);
+                    return true;
+                }
+                return false;
+            case Key.Space:
+                if (!isRepeat)
+                {
+                    if (_activeGameKind == GameKind.Puyo) _puyoEngine?.HardDrop();
+                    else _columnsEngine?.HardDrop();
+                }
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    public void HandleGomokuCellClick(int x, int y)
+    {
+        if (!GomokuCanLocalMove || _gomokuEngine is null) return;
+        GomokuStone? expected = (_isPvp || _isAiEnabledInMatch) ? _gomokuLocalStone : null;
+        if (_gomokuEngine.TryPlace(x, y, expected))
+        {
+            _gomokuHintMove = null;
+            _gomokuThinkToken++;
+            _gomokuAiCooldownMs = 340;
+            if (_isPvp && _activeOpponentId is not null && _activeMatchId is not null)
+            {
+                _engine.SendGameEvent(_activeOpponentId, new GameEventPayload
+                {
+                    MatchId = _activeMatchId,
+                    EventType = "GomokuMove",
+                    JsonData = JsonSerializer.Serialize(new GomokuMoveDto(x, y, (int)_gomokuLocalStone))
+                });
+            }
+            OnPropertyChanged(nameof(GomokuCanLocalMove));
+            OnPropertyChanged(nameof(GomokuIsAiThinking));
+            StageConfigChanged?.Invoke();
+        }
+    }
+
+    private void ExecuteGomokuUndo()
+    {
+        if (_activeGameKind != GameKind.Gomoku || _isPvp || _gomokuEngine is null || _gomokuEngine.MoveCount == 0) return;
+        _gomokuThinkToken++;
+        _gomokuAiThinking = false;
+        _gomokuHintMove = null;
+        _gomokuEngine.UndoLast(_isAiEnabledInMatch ? 2 : 1);
+        _cachedGomokuSnap = _gomokuEngine.CreateSnapshot();
+        if (SessionState == GameSessionState.Ended)
+        {
+            SessionState = GameSessionState.Playing;
+            LeftStatusOverlay = string.Empty;
+        }
+        StageConfigChanged?.Invoke();
+    }
+
+    private void RunGomokuAiAsync(GomokuStone turn, TetrisAiDifficulty diff)
+    {
+        if (_gomokuEngine is null || _gomokuEngine.IsGameOver) return;
+        _gomokuAiThinking = true;
+        int tok = ++_gomokuThinkToken;
+        var board = _gomokuEngine.CloneRawBoard();
+        int sz = _gomokuEngine.Size;
+        StageConfigChanged?.Invoke();
+
+        _ = Task.Run(() =>
+        {
+            int timeMs = diff == TetrisAiDifficulty.Master ? 420 : 250;
+            var plan = GomokuAiPlayer.ChooseBestMove(board, sz, turn, diff, new Random(Environment.TickCount ^ tok), timeMs);
+            _dispatcher.BeginInvoke(() =>
+            {
+                if (tok != _gomokuThinkToken || _gomokuEngine is null || _gomokuEngine.IsGameOver || SessionState != GameSessionState.Playing)
+                {
+                    _gomokuAiThinking = false;
+                    return;
+                }
+                _gomokuAiThinking = false;
+                _gomokuHintMove = null;
+                _gomokuEngine.TryPlace(plan.X, plan.Y, turn);
+                _gomokuAiCooldownMs = 360;
+                if (_isPvp && _activeOpponentId is not null && _activeMatchId is not null && turn == _gomokuLocalStone)
+                {
+                    _engine.SendGameEvent(_activeOpponentId, new GameEventPayload
+                    {
+                        MatchId = _activeMatchId,
+                        EventType = "GomokuMove",
+                        JsonData = JsonSerializer.Serialize(new GomokuMoveDto(plan.X, plan.Y, (int)turn))
+                    });
+                }
+                StageConfigChanged?.Invoke();
+            });
+        });
+    }
+
+    private void OnGomokuMovePlaced(GomokuMoveRecord rec)
+    {
+        _cachedGomokuSnap = _gomokuEngine?.CreateSnapshot();
+        GomokuStoneVisual?.Invoke(rec.X, rec.Y, rec.Stone, _gomokuEngine?.Size ?? 15);
+    }
+
+    private void OnGomokuGameEnded(GomokuStone winner, GomokuCell[] winLine)
+    {
+        _cachedGomokuSnap = _gomokuEngine?.CreateSnapshot();
+        if (winLine.Length >= 5)
+            GomokuWinVisual?.Invoke(winLine, winner);
+        bool localWon = winner == _gomokuLocalStone;
+        _dispatcher.BeginInvoke(() => FinishMultiGameMatch(localWon, isDraw: winner == GomokuStone.Empty));
+    }
+
+    private void OnPuyoLocalChainPopped(PuyoClearEvent ev)
+    {
+        PuyoChainPopVisual?.Invoke(true, ev, 6, 12);
+        if (_isPvp && _activeOpponentId is not null && _activeMatchId is not null)
+        {
+            _engine.SendGameEvent(_activeOpponentId, new GameEventPayload
+            {
+                MatchId = _activeMatchId,
+                EventType = "PuyoPop",
+                Value = ev.ChainNumber,
+                FinalScore = ev.ClearedCount
+            });
+        }
+    }
+
+    private void OnPuyoLocalAttack(int atk, byte colorId)
+    {
+        if (_isPvp && _activeOpponentId is not null && _activeMatchId is not null)
+        {
+            PuyoAttackBeamVisual?.Invoke(true, atk, PuyoAccentColor(colorId));
+            _engine.SendGameAttack(_activeOpponentId, new GameAttackPayload { MatchId = _activeMatchId, Lines = atk, AccentColorId = colorId });
+        }
+        else if (_isAiEnabledInMatch && _puyoAiEngine is not null)
+        {
+            PuyoAttackBeamVisual?.Invoke(true, atk, PuyoAccentColor(colorId));
+            _puyoAiEngine.ReceiveGarbage(atk);
+        }
+    }
+
+    private void OnColumnsLocalMatchCleared(ColumnsClearEvent ev)
+    {
+        ColumnsClearVisual?.Invoke(true, ev, _activeColumnsWidth, _activeColumnsHeight);
+        if (_isPvp && _activeOpponentId is not null && _activeMatchId is not null)
+        {
+            _engine.SendGameEvent(_activeOpponentId, new GameEventPayload
+            {
+                MatchId = _activeMatchId,
+                EventType = "ColumnsClear",
+                Value = ev.ChainNumber,
+                FinalScore = ev.ClearedCount,
+                JsonData = JsonSerializer.Serialize(ev.MatchLines)
+            });
+        }
+    }
+
+    private void OnColumnsLocalAttack(int rows, byte colorId)
+    {
+        if (_isPvp && _activeOpponentId is not null && _activeMatchId is not null)
+        {
+            ColumnsAttackBeamVisual?.Invoke(true, rows, ColumnsAccentColor(colorId));
+            _engine.SendGameAttack(_activeOpponentId, new GameAttackPayload { MatchId = _activeMatchId, Lines = rows, AccentColorId = colorId });
+        }
+        else if (_isAiEnabledInMatch && _columnsAiEngine is not null)
+        {
+            ColumnsAttackBeamVisual?.Invoke(true, rows, ColumnsAccentColor(colorId));
+            _columnsAiEngine.ReceiveGarbageRows(rows);
+        }
+    }
+
+    private void FinishMultiGameMatch(bool localWon, bool isDraw = false)
+    {
+        if (SessionState == GameSessionState.Ended) return;
+        _tickTimer.Stop();
+        _gomokuThinkToken++;
+        _gomokuAiThinking = false;
+        SessionState = GameSessionState.Ended;
+
+        if (_isPvp && !localWon && !isDraw && _activeOpponentId is not null && _activeMatchId is not null)
+        {
+            _engine.SendGameEvent(_activeOpponentId, new GameEventPayload { MatchId = _activeMatchId, EventType = "GameOver", FinalScore = CurrentScore, FinalLines = CurrentLines });
+        }
+
+        bool isPureSolo = !_isPvp && !_isAiEnabledInMatch && _activeGameKind != GameKind.Gomoku;
+        if (isDraw)
+        {
+            LeftStatusOverlay = "DRAW";
+            StatusMessage = LocalizationService.Instance["Games.DrawBanner"];
+        }
+        else if (isPureSolo)
+        {
+            LeftStatusOverlay = "GAME OVER";
+            StatusMessage = LocalizationService.Instance.Format("Games.SoloFinished", CurrentScore, CurrentLines);
+        }
+        else if (localWon)
+        {
+            LeftStatusOverlay = LocalizationService.Instance["Games.YouWin"];
+            RightStatusOverlay = LocalizationService.Instance["Games.OpponentLose"];
+            StatusMessage = LocalizationService.Instance["Games.VictoryBanner"];
+        }
+        else
+        {
+            LeftStatusOverlay = LocalizationService.Instance["Games.YouLose"];
+            RightStatusOverlay = LocalizationService.Instance["Games.OpponentWin"];
+            StatusMessage = LocalizationService.Instance["Games.DefeatBanner"];
+        }
+
+        if (!_matchRecorded)
+        {
+            _matchRecorded = true;
+            string mode = _isPvp ? (_usedLocalAutoPlay ? "AutoPvp" : "Pvp")
+                : (_isAiEnabledInMatch ? (_usedLocalAutoPlay ? $"AutoAi{_activeAiDiff}" : $"Ai{_activeAiDiff}") : "Solo");
+            string? opp = _isPvp ? _activeOpponentName : (_isAiEnabledInMatch ? $"AI-{_activeAiDiff}" : null);
+            int widthKey = _activeGameKind == GameKind.Gomoku ? _activeGomokuSize : (_activeGameKind == GameKind.Columns ? _activeColumnsWidth : 6);
+            try
+            {
+                _engine.RecordGameScore(_activeGameKind.ToProtocolName(), widthKey, mode, CurrentScore, CurrentLines, CurrentLevel, !isPureSolo && localWon && !isDraw, opp);
+                RefreshStats();
+            }
+            catch { }
+        }
+
+        OnPropertyChanged(nameof(CanPause));
+        UpdateRematchButtonLabel();
+    }
+
+    private void SendPuyoSnapshot(PuyoSnapshot s)
+    {
+        var dto = new PuyoStateDto(
+            s.Width, s.Height, Convert.ToBase64String(s.VisibleCells),
+            (int)(s.Active?.PivotColor ?? PuyoColor.Empty), (int)(s.Active?.SubColor ?? PuyoColor.Empty),
+            s.Active?.PivotX ?? 0, s.Active?.PivotY ?? 0, s.Active?.Rotation ?? 0,
+            s.Active?.GhostPivotY ?? 0, s.Active?.GhostSubY ?? 0,
+            (int)s.Phase,
+            s.FlashingVisibleMask is null ? null : Convert.ToBase64String(s.FlashingVisibleMask.Select(b => (byte)(b ? 1 : 0)).ToArray()),
+            s.Score, s.ChainsCleared, s.MaxChain, s.CurrentChain, s.Level, s.PendingGarbage, s.IsGameOver);
+
+        _engine.SendGameStateSync(_activeOpponentId!, new GameStateSyncPayload
+        {
+            MatchId = _activeMatchId!, Width = s.Width, Height = s.Height,
+            Score = s.Score, Lines = s.ChainsCleared, Level = s.Level, IsGameOver = s.IsGameOver,
+            ExtraJson = JsonSerializer.Serialize(dto)
+        });
+    }
+
+    private void SendColumnsSnapshot(ColumnsSnapshot s)
+    {
+        var dto = new ColumnsStateDto(
+            s.Width, s.Height, Convert.ToBase64String(s.VisibleCells),
+            (int)(s.Active?.Kind ?? ColumnsPieceKind.Bar3),
+            s.Active?.Cells.Select(c => new ColumnsPieceCellDto(c.Dx, c.Dy, (int)c.Gem)).ToArray(),
+            s.Active?.X ?? 0, s.Active?.BottomY ?? 0, s.Active?.GhostBottomY ?? 0,
+            (int)s.Phase,
+            s.FlashingVisibleMask is null ? null : Convert.ToBase64String(s.FlashingVisibleMask.Select(b => (byte)(b ? 1 : 0)).ToArray()),
+            s.Score, s.GemsCleared, s.MaxChain, s.CurrentChain, s.Level, s.PendingGarbageRows, s.IsGameOver);
+
+        _engine.SendGameStateSync(_activeOpponentId!, new GameStateSyncPayload
+        {
+            MatchId = _activeMatchId!, Width = s.Width, Height = s.Height,
+            Score = s.Score, Lines = s.GemsCleared, Level = s.Level, IsGameOver = s.IsGameOver,
+            ExtraJson = JsonSerializer.Serialize(dto)
+        });
+    }
+
+    private bool HandleMultiGameStateSync(GameStateSyncPayload sync)
+    {
+        if (_activeGameKind == GameKind.Tetris || string.IsNullOrEmpty(sync.ExtraJson)) return false;
+        try
+        {
+            if (_activeGameKind == GameKind.Puyo)
+            {
+                var d = JsonSerializer.Deserialize<PuyoStateDto>(sync.ExtraJson);
+                if (d is null) return true;
+                var cells = Convert.FromBase64String(d.CellsBase64);
+                bool[]? flash = string.IsNullOrEmpty(d.FlashBase64) ? null : Convert.FromBase64String(d.FlashBase64).Select(x => x != 0).ToArray();
+                var act = d.ActivePivot > 0 ? new PuyoPairState((PuyoColor)d.ActivePivot, (PuyoColor)d.ActiveSub, d.PivotX, d.PivotY, d.Rotation, d.GhostPivotY, d.GhostSubY) : null;
+                var snap = new PuyoSnapshot(d.Width, d.Height, cells, act, [], (PuyoPhase)d.Phase, flash, d.Score, d.ChainsCleared, d.MaxChain, d.CurrentChain, d.Level, d.PendingGarbage, d.IsGameOver, false);
+                lock (_stateLock) { _remotePuyoSnap = snap; _cachedPuyoRight = snap; }
+                return true;
+            }
+            if (_activeGameKind == GameKind.Columns)
+            {
+                var d = JsonSerializer.Deserialize<ColumnsStateDto>(sync.ExtraJson);
+                if (d is null) return true;
+                var cells = Convert.FromBase64String(d.CellsBase64);
+                bool[]? flash = string.IsNullOrEmpty(d.FlashBase64) ? null : Convert.FromBase64String(d.FlashBase64).Select(x => x != 0).ToArray();
+                ColumnsPieceState? act = d.ActiveCells is { Length: > 0 }
+                    ? new ColumnsPieceState((ColumnsPieceKind)d.PieceKind,
+                        d.ActiveCells.Select(c => new ColumnsPieceCell(c.Dx, c.Dy, (ColumnsGem)c.Gem)).ToArray(),
+                        d.ActiveX, d.BottomY, d.GhostBottomY)
+                    : null;
+                var snap = new ColumnsSnapshot(d.Width, d.Height, cells, act, [], (ColumnsPhase)d.Phase, flash, d.Score, d.GemsCleared, d.MaxChain, d.CurrentChain, d.Level, d.PendingGarbageRows, d.IsGameOver, false);
+                lock (_stateLock) { _remoteColumnsSnap = snap; _cachedColumnsRight = snap; }
+                return true;
+            }
+        }
+        catch { }
+        return true;
+    }
+
+    private bool HandleMultiGameEvent(GameEventPayload ge)
+    {
+        if (ge.EventType == "GomokuMove" && _activeGameKind == GameKind.Gomoku && _gomokuEngine is not null && !string.IsNullOrEmpty(ge.JsonData))
+        {
+            try
+            {
+                var m = JsonSerializer.Deserialize<GomokuMoveDto>(ge.JsonData);
+                if (m is not null) _gomokuEngine.TryPlace(m.X, m.Y, (GomokuStone)m.Stone);
+                StageConfigChanged?.Invoke();
+            }
+            catch { }
+            return true;
+        }
+        if (ge.EventType == "PuyoPop" && _activeGameKind == GameKind.Puyo)
+        {
+            PuyoChainPopVisual?.Invoke(false, new PuyoClearEvent(ge.Value, ge.FinalScore, 0, 0, 0, []), 6, 12);
+            return true;
+        }
+        if (ge.EventType == "ColumnsClear" && _activeGameKind == GameKind.Columns)
+        {
+            ColumnsMatchLine[] lines = [];
+            if (!string.IsNullOrEmpty(ge.JsonData))
+            {
+                try { lines = JsonSerializer.Deserialize<ColumnsMatchLine[]>(ge.JsonData) ?? []; } catch { }
+            }
+            ColumnsClearVisual?.Invoke(false, new ColumnsClearEvent(ge.Value, ge.FinalScore, 0, 0, false, (0, 0), lines, []), _activeColumnsWidth, _activeColumnsHeight);
+            return true;
+        }
+        return false;
+    }
+
+    private void DetachMultiGameEvents()
+    {
+        if (_gomokuEngine is not null)
+        {
+            _gomokuEngine.MovePlaced -= OnGomokuMovePlaced;
+            _gomokuEngine.GameEnded -= OnGomokuGameEnded;
+        }
+        if (_puyoEngine is not null)
+        {
+            _puyoEngine.ChainPopped -= OnPuyoLocalChainPopped;
+            _puyoEngine.AttackGenerated -= OnPuyoLocalAttack;
+        }
+        if (_columnsEngine is not null)
+        {
+            _columnsEngine.MatchCleared -= OnColumnsLocalMatchCleared;
+            _columnsEngine.AttackGenerated -= OnColumnsLocalAttack;
+        }
+    }
+
+    private string BuildCurrentExtraJson(bool forRecipient) => _activeGameKind switch
+    {
+        GameKind.Gomoku => JsonSerializer.Serialize(new GameInviteExtraDto(HostIsBlack: !forRecipient)),
+        GameKind.Puyo => JsonSerializer.Serialize(new GameInviteExtraDto(ColorCount: SelectedPuyoColors, BoardHeight: 12)),
+        GameKind.Columns => JsonSerializer.Serialize(new GameInviteExtraDto(
+            ColorCount: SelectedColumnsColors,
+            EnableMagicGem: EnableMagicGem,
+            BoardHeight: GetSelectedColumnsPreset().Height,
+            PieceShapeMode: (int)SelectedColumnsShapeMode)),
+        _ => string.Empty
+    };
+
+    private static GameInviteExtraDto ParseExtra(string? json)
+    {
+        if (string.IsNullOrEmpty(json)) return new GameInviteExtraDto();
+        try { return JsonSerializer.Deserialize<GameInviteExtraDto>(json) ?? new GameInviteExtraDto(); }
+        catch { return new GameInviteExtraDto(); }
+    }
+
+    private static WpfColor PuyoAccentColor(byte c) => c switch
+    {
+        1 => WpfColor.FromRgb(255, 52, 92),
+        2 => WpfColor.FromRgb(48, 255, 96),
+        3 => WpfColor.FromRgb(0, 198, 255),
+        4 => WpfColor.FromRgb(255, 214, 18),
+        _ => WpfColor.FromRgb(220, 62, 255)
+    };
+
+    private static WpfColor ColumnsAccentColor(byte c) => c switch
+    {
+        1 => WpfColor.FromRgb(255, 48, 96),
+        2 => WpfColor.FromRgb(42, 130, 255),
+        3 => WpfColor.FromRgb(38, 245, 118),
+        4 => WpfColor.FromRgb(255, 212, 24),
+        5 => WpfColor.FromRgb(215, 58, 255),
+        _ => WpfColor.FromRgb(0, 232, 245)
+    };
+}
