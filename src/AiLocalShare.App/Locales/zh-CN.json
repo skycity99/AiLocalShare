@@ -584,5 +584,6 @@
   "Games.ColsShapeBar3": "经典 3 格直条",
   "Games.ColsShapeSquare2x2": "2×2 方形块",
   "Games.ColsShapeMixed": "混合模式（直条 / 方形 / L 形）",
-  "Games.GomokuThreatAlertBtn": "⚠ 威胁提示"
+  "Games.GomokuThreatAlertBtn": "⚠ 威胁提示",
+  "Common.Cancel": "取消"
 }

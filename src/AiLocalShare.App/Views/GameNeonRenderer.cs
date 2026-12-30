@@ -941,7 +941,8 @@ public sealed class TetrisNeonCanvas : FrameworkElement
 
         if (LayoutRatio == GameLayoutRatio.Equal)
         {
-            double usableW = Math.Max(160, w - sidePad * 2 - gap);
+            const double leftPreviewReserve = 98;
+            double usableW = Math.Max(160, w - sidePad * 2 - leftPreviewReserve - gap);
             double slotW = usableW * 0.5;
             double cell = Math.Floor(Math.Min(Math.Min((slotW - 18) / lw, (slotW - 18) / rw), availH / Math.Max(lh, rh)));
             cell = Math.Max(5, cell);
@@ -950,8 +951,8 @@ public sealed class TetrisNeonCanvas : FrameworkElement
             double leftH = cell * lh;
             double rightW = cell * rw;
             double rightH = cell * rh;
-            double totalPairW = leftW + gap + rightW;
-            double startX = (w - totalPairW) * 0.5;
+            double totalPairW = leftPreviewReserve + leftW + gap + rightW;
+            double startX = (w - totalPairW) * 0.5 + leftPreviewReserve;
 
             _leftCellSize = cell;
             _leftBoardRect = new Rect(startX, topPad + (availH - leftH) * 0.5, leftW, leftH);
@@ -1350,6 +1351,13 @@ public sealed class TetrisNeonCanvas : FrameworkElement
             }
         }
 
+        // Player-only HOLD + NEXT 1-3 neon glass sidebar during VS AI / 2P LAN (never drawn on opponent!)
+        if (isLeftBoard && ShowOpponent)
+        {
+            double leftReserve = snap.PendingGarbage > 0 ? (isCompact ? 20 : 26) : 12;
+            DrawLeftHoldAndNextPanel(dc, boardRect, thick + leftReserve, snap, accentColor);
+        }
+
         if (!string.IsNullOrEmpty(statusOverlay) || snap.IsGameOver || snap.IsPaused)
         {
             string label = !string.IsNullOrEmpty(statusOverlay)
@@ -1732,6 +1740,102 @@ public sealed class TetrisNeonCanvas : FrameworkElement
             if (py >= 0 && snap.VisibleCells[py * snap.Width + px] != 0) return false;
         }
         return true;
+    }
+
+    private void DrawLeftHoldAndNextPanel(DrawingContext dc, Rect boardRect, double rightGap, TetrisSnapshot snap, WpfColor accentColor)
+    {
+        double availLeft = boardRect.Left - rightGap - 10;
+        if (availLeft < 52) return;
+
+        double cardW = Math.Clamp(availLeft, 68, 86);
+        double cardX = boardRect.Left - rightGap - cardW;
+        double y = boardRect.Top;
+
+        // 1. HOLD Card
+        double holdH = Math.Clamp(cardW * 0.72, 50, 62);
+        var holdRect = new Rect(cardX, y, cardW, holdH);
+        bool suggestHold = AiSuggestHold && snap.HoldLockedSec <= 0;
+        var holdBorder = suggestHold
+            ? WpfColor.FromRgb(255, 224, 52)
+            : snap.HoldLockedSec > 0
+                ? WpfColor.FromRgb(255, 95, 115)
+                : WpfColor.FromArgb(195, 56, 189, 248);
+
+        dc.DrawRoundedRectangle(new SolidColorBrush(WpfColor.FromArgb(215, 8, 12, 28)),
+            new WpfPen(new SolidColorBrush(holdBorder), suggestHold ? 2.2 : 1.5), holdRect, 8, 8);
+        var hLbl = CreateText("HOLD", 10.5, new SolidColorBrush(WpfColor.FromArgb(235, 195, 225, 255)), HudTypeface);
+        dc.DrawText(hLbl, new WpfPoint(holdRect.Left + (holdRect.Width - hLbl.Width) * 0.5, holdRect.Top + 4));
+
+        if (snap.HoldLockedSec > 0)
+        {
+            var lk = CreateText("🔒", 16, WpfBrushes.White, HudTypeface);
+            dc.DrawText(lk, new WpfPoint(holdRect.Left + (holdRect.Width - lk.Width) * 0.5, holdRect.Top + 22));
+        }
+        else if (snap.HoldKind != TetrominoKind.None)
+        {
+            DrawMiniTetromino(dc, new Rect(holdRect.Left + 8, holdRect.Top + 20, holdRect.Width - 16, holdRect.Height - 25), snap.HoldKind, 1.0, maxBlockSize: 13);
+        }
+
+        // 2. NEXT Card (1..3 upcoming pieces!)
+        y = holdRect.Bottom + 10;
+        int slots = Math.Min(3, snap.NextQueue.Length);
+        if (slots <= 0 && snap.BlindNextSec <= 0) return;
+
+        double slotH = Math.Clamp(cardW * 0.56, 38, 48);
+        double nextH = 24 + Math.Max(1, slots) * slotH + 6;
+        if (y + nextH > boardRect.Bottom + 6)
+        {
+            slots = Math.Max(1, (int)((boardRect.Bottom + 6 - y - 28) / slotH));
+            nextH = 24 + slots * slotH + 6;
+        }
+
+        var nextRect = new Rect(cardX, y, cardW, nextH);
+        dc.DrawRoundedRectangle(new SolidColorBrush(WpfColor.FromArgb(215, 8, 12, 28)),
+            new WpfPen(new SolidColorBrush(WpfColor.FromArgb(205, accentColor.R, accentColor.G, accentColor.B)), 1.6), nextRect, 8, 8);
+        var nLbl = CreateText("NEXT", 10.5, new SolidColorBrush(WpfColor.FromArgb(245, 240, 210, 255)), HudTypeface);
+        dc.DrawText(nLbl, new WpfPoint(nextRect.Left + (nextRect.Width - nLbl.Width) * 0.5, nextRect.Top + 4));
+
+        if (snap.BlindNextSec > 0)
+        {
+            var bFt = CreateText("???", 15, new SolidColorBrush(WpfColor.FromRgb(240, 171, 252)), HudTypeface);
+            dc.DrawText(bFt, new WpfPoint(nextRect.Left + (nextRect.Width - bFt.Width) * 0.5, nextRect.Top + (nextRect.Height - bFt.Height) * 0.5 + 5));
+            return;
+        }
+
+        for (int i = 0; i < slots; i++)
+        {
+            var kind = snap.NextQueue[i];
+            if (kind == TetrominoKind.None) continue;
+            var sRect = new Rect(nextRect.Left + 7, nextRect.Top + 22 + i * slotH, nextRect.Width - 14, slotH - 5);
+            if (i == 0)
+                dc.DrawRoundedRectangle(new SolidColorBrush(WpfColor.FromArgb(36, accentColor.R, accentColor.G, accentColor.B)),
+                    new WpfPen(new SolidColorBrush(WpfColor.FromArgb(88, accentColor.R, accentColor.G, accentColor.B)), 0.9), sRect, 6, 6);
+            DrawMiniTetromino(dc, sRect, kind, i == 0 ? 1.0 : 0.85, maxBlockSize: i == 0 ? 14 : 11);
+        }
+    }
+
+    private static void DrawMiniTetromino(DrawingContext dc, Rect bounds, TetrominoKind kind, double opacity = 1.0, double maxBlockSize = 14)
+    {
+        var cells = TetrisEngine.GetPieceCells(kind, 0);
+        if (cells.Length == 0) return;
+        int minX = cells.Min(c => c.X), maxX = cells.Max(c => c.X);
+        int minY = cells.Min(c => c.Y), maxY = cells.Max(c => c.Y);
+        double pw = maxX - minX + 1, ph = maxY - minY + 1;
+        double sz = Math.Floor(Math.Min(bounds.Width / Math.Max(pw, 3.0), bounds.Height / Math.Max(ph, 2.0)));
+        sz = Math.Clamp(sz, 4, maxBlockSize);
+        double ox = bounds.Left + (bounds.Width - pw * sz) * 0.5;
+        double oy = bounds.Top + (bounds.Height - ph * sz) * 0.5;
+        var pal = BlockPalette.GetValueOrDefault((byte)kind, BlockPalette[(byte)TetrominoKind.I]);
+
+        if (opacity < 0.99) dc.PushOpacity(opacity);
+        var fill = new SolidColorBrush(WpfColor.FromArgb(240, pal.Base.R, pal.Base.G, pal.Base.B));
+        var pen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(230, pal.Light.R, pal.Light.G, pal.Light.B)), 1.0);
+        foreach (var (cx, cy) in cells)
+        {
+            var r = new Rect(ox + (cx - minX) * sz + 0.5, oy + (cy - minY) * sz + 0.5, sz - 1, sz - 1);
+            dc.DrawRoundedRectangle(fill, pen, r, 2, 2);
+        }
+        if (opacity < 0.99) dc.Pop();
     }
 
     private void DrawSpecialIcon(DrawingContext dc, Rect cellRect, SpecialCellKind kind)

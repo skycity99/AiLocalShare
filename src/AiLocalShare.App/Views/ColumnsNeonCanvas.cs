@@ -552,15 +552,63 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
             }
         }
 
-        if (cell >= 14 && snap.NextQueue.Length > 0)
+        // Player-only NEXT 1-3 neon glass card on LEFT outer edge (large, crystal clear, never shown for opponent!)
+        if (isLeft && snap.NextQueue.Length > 0)
         {
-            double nx = rect.Right + 10;
-            if (nx + cell * 1.8 < ActualWidth - 4 && (!ShowOpponent || !isLeft || LayoutRatio == GameLayoutRatio.Equal))
+            double availLeft = rect.Left - 22;
+            if (availLeft >= 60)
             {
-                var n0 = snap.NextQueue[0];
-                var cells = ColumnsEngine.BuildShapeCells(n0.Kind, n0.Gems);
-                foreach (var c in cells)
-                    DrawGemAtPixel(dc, nx + (c.Dx + 0.5) * cell * 0.80, rect.Top + (c.Dy + 2.3) * cell * 0.80, cell * 0.78, (byte)c.Gem, false, 1.0);
+                double cardW = Math.Clamp(Math.Min(availLeft, cell * 2.55), 80, 140);
+                double cardX = rect.Left - cardW - 16;
+                int count = Math.Min(3, snap.NextQueue.Length);
+                double slotH0 = Math.Clamp(cardW * 1.12, 96, 148);
+                double slotHN = Math.Clamp(cardW * 0.90, 78, 120);
+                double totalSlotsH = slotH0 + Math.Max(0, count - 1) * slotHN;
+                double cardH = 30 + totalSlotsH + 10;
+                double scale = cardH > rect.Height ? Math.Max(0.55, (rect.Height - 36) / totalSlotsH) : 1.0;
+                slotH0 *= scale;
+                slotHN *= scale;
+                cardH = Math.Min(rect.Height, 30 + slotH0 + Math.Max(0, count - 1) * slotHN + 10);
+
+                var cardRect = new Rect(cardX, rect.Top, cardW, cardH);
+                bool nextIsMagic = snap.NextQueue[0].Kind == ColumnsPieceKind.MagicBar;
+                var borderCol = nextIsMagic
+                    ? HsvToColor((_pulseTime * 90) % 360, 0.95, 1.0)
+                    : WpfColor.FromArgb(210, accentColor.R, accentColor.G, accentColor.B);
+
+                dc.DrawRoundedRectangle(new SolidColorBrush(WpfColor.FromArgb(215, 8, 12, 28)),
+                    new WpfPen(new SolidColorBrush(borderCol), nextIsMagic ? 2.4 : 1.8), cardRect, 10, 10);
+                var nLbl = CreateText(nextIsMagic ? "MAGIC!" : "NEXT", 12.5,
+                    new SolidColorBrush(nextIsMagic ? Colors.Cyan : WpfColor.FromArgb(245, 232, 245, 255)), HudTypeface);
+                dc.DrawText(nLbl, new WpfPoint(cardRect.Left + (cardRect.Width - nLbl.Width) * 0.5, cardRect.Top + 6));
+
+                double slotTop = cardRect.Top + 28;
+                for (int i = 0; i < count; i++)
+                {
+                    var np = snap.NextQueue[i];
+                    var pCells = ColumnsEngine.BuildShapeCells(np.Kind, np.Gems, 0);
+                    if (pCells.Length == 0) continue;
+
+                    double curH = i == 0 ? slotH0 : slotHN;
+                    int minDx = pCells.Min(c => c.Dx), maxDx = pCells.Max(c => c.Dx);
+                    int minDy = pCells.Min(c => c.Dy), maxDy = pCells.Max(c => c.Dy);
+                    double pw = maxDx - minDx + 1, ph = maxDy - minDy + 1;
+                    var sRect = new Rect(cardRect.Left + 8, slotTop + 2, cardRect.Width - 16, curH - 6);
+                    if (i == 0)
+                        dc.DrawRoundedRectangle(new SolidColorBrush(WpfColor.FromArgb(40, borderCol.R, borderCol.G, borderCol.B)),
+                            new WpfPen(new SolidColorBrush(WpfColor.FromArgb(95, borderCol.R, borderCol.G, borderCol.B)), 1.0), sRect, 8, 8);
+
+                    double maxGem = i == 0 ? 40 : 31;
+                    double gSz = Math.Floor(Math.Min((sRect.Width - 8) / Math.Max(pw, 1.35), (sRect.Height - 8) / Math.Max(ph, 2.75)));
+                    gSz = Math.Max(14, Math.Min(gSz, maxGem));
+                    double ox = sRect.Left + (sRect.Width - pw * gSz) * 0.5;
+                    double oy = sRect.Top + (sRect.Height - ph * gSz) * 0.5;
+                    double op = i == 0 ? 1.0 : 0.88;
+
+                    foreach (var pc in pCells)
+                        DrawGemAtPixel(dc, ox + (pc.Dx - minDx + 0.5) * gSz, oy + (pc.Dy - minDy + 0.5) * gSz, gSz, (byte)pc.Gem, false, op);
+                    slotTop += curH;
+                }
             }
         }
 

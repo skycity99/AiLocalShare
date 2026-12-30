@@ -584,5 +584,6 @@
   "Games.ColsShapeBar3": "Classic 3-Gem Bar",
   "Games.ColsShapeSquare2x2": "2×2 Square Block",
   "Games.ColsShapeMixed": "Mixed (Bar / Square / L-Shape)",
-  "Games.GomokuThreatAlertBtn": "⚠ Threat Alert"
+  "Games.GomokuThreatAlertBtn": "⚠ Threat Alert",
+  "Common.Cancel": "Cancel"
 }

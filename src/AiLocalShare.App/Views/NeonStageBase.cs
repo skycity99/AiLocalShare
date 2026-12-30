@@ -677,9 +677,10 @@ public abstract class NeonStageBase : FrameworkElement
         double bottomMargin = 28;
         double availH = Math.Max(100, h - topMargin - bottomMargin);
 
+        const double leftPreviewReserve = 148;
         if (!ShowOpponent)
         {
-            double availW = Math.Max(120, w - 80);
+            double availW = Math.Max(120, w - leftPreviewReserve - 60);
             cellSize = Math.Floor(Math.Min(availW / cols, availH / rows));
             cellSize = Math.Max(8, cellSize);
             double bw = cellSize * cols;
@@ -701,13 +702,13 @@ public abstract class NeonStageBase : FrameworkElement
         if (LayoutRatio == GameLayoutRatio.Equal)
         {
             double gap = Math.Clamp(w * 0.06, 28, 76);
-            double singleMaxW = Math.Max(100, (w - gap - 64) * 0.5);
+            double singleMaxW = Math.Max(100, (w - leftPreviewReserve - gap - 48) * 0.5);
             double cell = Math.Floor(Math.Min(singleMaxW / cols, availH / rows));
             cell = Math.Max(8, cell);
             double bw = cell * cols;
             double bh = cell * rows;
-            double totalW = bw * 2 + gap;
-            double startX = (w - totalW) * 0.5;
+            double totalW = leftPreviewReserve + bw * 2 + gap;
+            double startX = (w - totalW) * 0.5 + leftPreviewReserve;
             double y = topMargin + (availH - bh) * 0.5;
             cellSize = cell;
             return isLeft ? new Rect(startX, y, bw, bh) : new Rect(startX + bw + gap, y, bw, bh);

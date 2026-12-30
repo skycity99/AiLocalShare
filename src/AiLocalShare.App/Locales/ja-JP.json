@@ -584,5 +584,6 @@
   "Games.ColsShapeBar3": "クラシック縦3連",
   "Games.ColsShapeSquare2x2": "2×2 正方形ブロック",
   "Games.ColsShapeMixed": "ミックス（縦棒 / 正方形 / L字）",
-  "Games.GomokuThreatAlertBtn": "⚠ 脅威警告"
+  "Games.GomokuThreatAlertBtn": "⚠ 脅威警告",
+  "Common.Cancel": "キャンセル"
 }
