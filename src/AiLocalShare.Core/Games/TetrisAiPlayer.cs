@@ -84,6 +84,17 @@ public sealed class TetrisAiPlayer
             _hesitatedThisPiece = false;
             _slipAppliedThisPiece = false;
             int maxHeight = ComputeMaxStackHeight(_engine);
+
+            // Experienced AI occasionally fires emergency ClearBottom or Shift when nearly topped out!
+            if (_difficulty >= TetrisAiDifficulty.Hard && maxHeight >= _engine.Height - 3)
+            {
+                if (_engine.EnableSkillsAndZone && _engine.Energy >= 50)
+                    _engine.TryUseSkill(GameSkillKind.ClearBottom);
+                else if (_engine.ShiftAvailable && _difficulty == TetrisAiDifficulty.Master && maxHeight >= _engine.Height - 2)
+                    _engine.TryShiftBoard();
+                maxHeight = ComputeMaxStackHeight(_engine);
+            }
+
             _currentPlan = ChooseBestMove(_engine, _difficulty, _rng, maxStackHeight: maxHeight);
             if (_currentPlan.Value.IsBlunder) _mistakesMade++;
             _plannedPiece = _engine.ActiveKind;
@@ -226,7 +237,8 @@ public sealed class TetrisAiPlayer
         TetrisAiDifficulty difficulty,
         Random rng,
         bool allowHold = true,
-        int maxStackHeight = 0)
+        int maxStackHeight = 0,
+        bool allowErrors = true)
     {
         var grid = engine.CloneRawGrid();
         int width = engine.Width;
@@ -235,13 +247,13 @@ public sealed class TetrisAiPlayer
         var candidates = new List<AiMovePlan>(width * 4 * 2);
         EvaluatePiecePlacements(grid, width, totalHeight, engine.ActiveKind, useHold: false, difficulty, candidates);
 
-        bool canUseHold = allowHold && difficulty switch
+        bool canUseHold = allowHold && engine.CanHoldNow && (!allowErrors || difficulty switch
         {
             TetrisAiDifficulty.Easy => false,                     // Beginners rarely think ahead with Hold
             TetrisAiDifficulty.Medium => rng.NextDouble() < 0.72, // Casual sometimes forgets Hold
             TetrisAiDifficulty.Hard => true,
             _ => true
-        };
+        });
 
         if (canUseHold)
         {
@@ -257,6 +269,9 @@ public sealed class TetrisAiPlayer
             return new AiMovePlan(false, engine.ActiveRotation, engine.ActiveX, double.NegativeInfinity);
 
         candidates.Sort((a, b) => b.Score.CompareTo(a.Score));
+
+        if (!allowErrors)
+            return candidates[0];
 
         double dangerMult = maxStackHeight >= 13 ? 1.45 : 1.0;
         double roll = rng.NextDouble();

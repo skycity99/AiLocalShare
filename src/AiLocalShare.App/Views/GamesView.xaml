@@ -133,6 +133,65 @@
                                 </StackPanel>
                             </Border>
 
+                            <!-- Gameplay Enhancement Modes (#1 Skills/Zone, #2 Wide Specials/Cascade/Partial, RNG, AI Hint) -->
+                            <Border Background="{DynamicResource BgPrimaryBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                                    BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,0,12">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,8">
+                                        <TextBlock Text="{Binding [Games.RngModeLabel], Source={x:Static loc:LocalizationService.Instance}}"
+                                                   FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                        <ComboBox ItemsSource="{Binding RngModeOptions}"
+                                                  SelectedValuePath="Mode"
+                                                  SelectedValue="{Binding SelectedRngMode, Mode=TwoWay}"
+                                                  DisplayMemberPath="Label"
+                                                  HorizontalAlignment="Right" Width="190" Padding="8,4"/>
+                                    </Grid>
+                                    <Grid Margin="0,0,0,8">
+                                        <TextBlock Text="{Binding [Games.ShiftChargesLabel], Source={x:Static loc:LocalizationService.Instance}}"
+                                                   FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                            <Slider Minimum="0" Maximum="99" Value="{Binding SelectedShiftCharges, Mode=TwoWay}"
+                                                    Width="135" IsSnapToTickEnabled="True" TickFrequency="1" VerticalAlignment="Center"/>
+                                            <TextBlock Text="{Binding SelectedShiftCharges}" FontWeight="Bold" Width="30" TextAlignment="Right" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Grid>
+                                    <WrapPanel Margin="0,0,0,6">
+                                        <CheckBox IsChecked="{Binding EnableLocalAiPlay, Mode=TwoWay}"
+                                                  Foreground="{DynamicResource TextPrimaryBrush}"
+                                                  Content="{Binding [Games.EnableAutoPlay], Source={x:Static loc:LocalizationService.Instance}}"
+                                                  FontWeight="SemiBold" Margin="0,2,12,4"/>
+                                        <ComboBox ItemsSource="{Binding AiDifficultyOptions}"
+                                                  SelectedValuePath="Difficulty"
+                                                  SelectedValue="{Binding LocalAiPlayDifficulty, Mode=TwoWay}"
+                                                  DisplayMemberPath="Label"
+                                                  Width="115" Padding="6,3"
+                                                  Visibility="{Binding EnableLocalAiPlay, Converter={StaticResource BoolToVis}}"/>
+                                    </WrapPanel>
+                                    <WrapPanel>
+                                        <CheckBox IsChecked="{Binding EnableSkillsAndZone, Mode=TwoWay}"
+                                                  Foreground="{DynamicResource TextPrimaryBrush}"
+                                                  Content="{Binding [Games.EnableSkillsZone], Source={x:Static loc:LocalizationService.Instance}}"
+                                                  Margin="0,2,14,4"/>
+                                        <CheckBox IsChecked="{Binding EnableSpecialBlocks, Mode=TwoWay}"
+                                                  Foreground="{DynamicResource TextPrimaryBrush}"
+                                                  Content="{Binding [Games.EnableSpecials], Source={x:Static loc:LocalizationService.Instance}}"
+                                                  Margin="0,2,14,4"/>
+                                        <CheckBox IsChecked="{Binding EnableCascadeGravity, Mode=TwoWay}"
+                                                  Foreground="{DynamicResource TextPrimaryBrush}"
+                                                  Content="{Binding [Games.EnableCascade], Source={x:Static loc:LocalizationService.Instance}}"
+                                                  Margin="0,2,14,4"/>
+                                        <CheckBox IsChecked="{Binding EnablePartialClear, Mode=TwoWay}"
+                                                  Foreground="{DynamicResource TextPrimaryBrush}"
+                                                  Content="{Binding [Games.EnablePartialClear], Source={x:Static loc:LocalizationService.Instance}}"
+                                                  Margin="0,2,14,4"/>
+                                        <CheckBox IsChecked="{Binding ShowAiHint, Mode=TwoWay}"
+                                                  Foreground="{DynamicResource TextPrimaryBrush}"
+                                                  Content="{Binding [Games.EnableAiHint], Source={x:Static loc:LocalizationService.Instance}}"
+                                                  Margin="0,2,14,4"/>
+                                    </WrapPanel>
+                                </StackPanel>
+                            </Border>
+
                             <!-- Neon Visual Options -->
                             <Border Background="{DynamicResource BgPrimaryBrush}" BorderBrush="{DynamicResource BorderBrush}"
                                     BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,0,14">
@@ -434,6 +493,129 @@
                     </StackPanel>
 
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <!-- Live AI Auto-Play Toggle + Smart Level Selector -->
+                        <ToggleButton IsChecked="{Binding EnableLocalAiPlay, Mode=TwoWay}"
+                                      Margin="0,0,4,0" Padding="9,4" FontSize="11.5" Cursor="Hand"
+                                      Content="{Binding [Games.AutoPlayBtn], Source={x:Static loc:LocalizationService.Instance}}"
+                                      Background="#18FFFFFF" Foreground="#C4B5FD" BorderBrush="#668B5CF6" BorderThickness="1">
+                            <ToggleButton.Template>
+                                <ControlTemplate TargetType="ToggleButton">
+                                    <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                            BorderBrush="{TemplateBinding BorderBrush}"
+                                            BorderThickness="{TemplateBinding BorderThickness}"
+                                            CornerRadius="6" Padding="{TemplateBinding Padding}">
+                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsChecked" Value="True">
+                                            <Setter TargetName="Bd" Property="Background" Value="#668B5CF6"/>
+                                            <Setter TargetName="Bd" Property="BorderBrush" Value="#C4B5FD"/>
+                                            <Setter Property="Foreground" Value="White"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </ToggleButton.Template>
+                        </ToggleButton>
+                        <ComboBox ItemsSource="{Binding AiDifficultyOptions}"
+                                  SelectedValuePath="Difficulty"
+                                  SelectedValue="{Binding LocalAiPlayDifficulty, Mode=TwoWay}"
+                                  DisplayMemberPath="Label"
+                                  Width="82" Padding="6,2" FontSize="11.5" Margin="0,0,6,0" VerticalAlignment="Center"
+                                  Visibility="{Binding EnableLocalAiPlay, Converter={StaticResource BoolToVis}}"/>
+
+                        <!-- AI Hint Live Toggle [H] -->
+                        <ToggleButton IsChecked="{Binding ShowAiHint, Mode=TwoWay}"
+                                      Margin="0,0,6,0" Padding="9,4" FontSize="11.5" Cursor="Hand"
+                                      Content="{Binding [Games.AiHintBtn], Source={x:Static loc:LocalizationService.Instance}}"
+                                      Background="#18FFFFFF" Foreground="#FDE047" BorderBrush="#66FACC15" BorderThickness="1">
+                            <ToggleButton.Template>
+                                <ControlTemplate TargetType="ToggleButton">
+                                    <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                            BorderBrush="{TemplateBinding BorderBrush}"
+                                            BorderThickness="{TemplateBinding BorderThickness}"
+                                            CornerRadius="6" Padding="{TemplateBinding Padding}">
+                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsChecked" Value="True">
+                                            <Setter TargetName="Bd" Property="Background" Value="#55FACC15"/>
+                                            <Setter Property="Foreground" Value="White"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </ToggleButton.Template>
+                        </ToggleButton>
+
+                        <!-- One-Time SHIFT Shuffle [Q] (Dark Neon Template — zero ugly white disabled fill!) -->
+                        <Button Command="{Binding TriggerShiftCommand}"
+                                Content="{Binding ShiftButtonText}"
+                                IsEnabled="{Binding IsShiftAvailable}"
+                                Margin="0,0,6,0" Padding="10,4" FontSize="11.5" FontWeight="SemiBold" Cursor="Hand">
+                            <Button.Template>
+                                <ControlTemplate TargetType="Button">
+                                    <Border x:Name="Bd" Background="#2800E0FF" BorderBrush="#9900E0FF"
+                                            BorderThickness="1" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                                        <ContentPresenter x:Name="Cp" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                          TextElement.Foreground="#A5F3FC"/>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="Bd" Property="Background" Value="#4800E0FF"/>
+                                            <Setter TargetName="Bd" Property="BorderBrush" Value="#67E8F9"/>
+                                            <Setter TargetName="Cp" Property="TextElement.Foreground" Value="White"/>
+                                        </Trigger>
+                                        <Trigger Property="IsEnabled" Value="False">
+                                            <Setter TargetName="Bd" Property="Background" Value="#14FFFFFF"/>
+                                            <Setter TargetName="Bd" Property="BorderBrush" Value="#28FFFFFF"/>
+                                            <Setter TargetName="Cp" Property="TextElement.Foreground" Value="#64748B"/>
+                                            <Setter TargetName="Bd" Property="Opacity" Value="0.72"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Button.Template>
+                        </Button>
+
+                        <!-- ZONE Time Freeze [E] (Dark Neon Template with Embedded Charge Progress Bar!) -->
+                        <Button Command="{Binding TriggerZoneCommand}"
+                                Visibility="{Binding ShowSkillsToolbar, Converter={StaticResource BoolToVis}}"
+                                IsEnabled="{Binding IsZoneReady}"
+                                Margin="0,0,6,0" Padding="10,4" FontSize="11.5" FontWeight="SemiBold" Cursor="Hand">
+                            <Button.Template>
+                                <ControlTemplate TargetType="Button">
+                                    <Border x:Name="Bd" Background="#16FFFFFF" BorderBrush="#33FACC15"
+                                            BorderThickness="1" CornerRadius="6" ClipToBounds="True">
+                                        <Grid>
+                                            <Border Background="#55EAB308" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                                                    RenderTransformOrigin="0,0.5">
+                                                <Border.RenderTransform>
+                                                    <ScaleTransform ScaleX="{Binding ZoneChargeFraction}" ScaleY="1"/>
+                                                </Border.RenderTransform>
+                                            </Border>
+                                            <TextBlock x:Name="Lbl" Margin="{TemplateBinding Padding}"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                       Foreground="#E2E8F0">
+                                                <Run Text="ZONE [E] "/>
+                                                <Run Text="{Binding EnergyLabel, Mode=OneWay}" FontWeight="Bold"/>
+                                            </TextBlock>
+                                        </Grid>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsEnabled" Value="True">
+                                            <Setter TargetName="Bd" Property="Background" Value="#44FACC15"/>
+                                            <Setter TargetName="Bd" Property="BorderBrush" Value="#FDE047"/>
+                                            <Setter TargetName="Lbl" Property="Foreground" Value="#FEF9C3"/>
+                                        </Trigger>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="Bd" Property="Background" Value="#66FACC15"/>
+                                        </Trigger>
+                                        <Trigger Property="IsEnabled" Value="False">
+                                            <Setter TargetName="Lbl" Property="Foreground" Value="#94A3B8"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Button.Template>
+                        </Button>
+
                         <!-- Live VFX Tuning Popover Button -->
                         <ToggleButton x:Name="VfxMenuBtn" Margin="0,0,8,0" Padding="10,4" FontSize="12" Cursor="Hand"
                                       Content="{Binding [Games.VfxButton], Source={x:Static loc:LocalizationService.Instance}}"
@@ -545,6 +727,63 @@
                 </Grid>
             </Border>
 
+            <!-- Bottom Compact Tactical Skills Strip (Dark Neon Skill Buttons) -->
+            <Border DockPanel.Dock="Bottom" Background="#E6080A18" BorderBrush="#26FFFFFF" BorderThickness="0,1,0,0"
+                    Padding="12,5" Visibility="{Binding ShowSkillsToolbar, Converter={StaticResource BoolToVis}}">
+                <Border.Resources>
+                    <Style x:Key="NeonSkillBtnStyle" TargetType="Button">
+                        <Setter Property="Padding" Value="10,3"/>
+                        <Setter Property="FontSize" Value="11"/>
+                        <Setter Property="FontWeight" Value="SemiBold"/>
+                        <Setter Property="Margin" Value="4,0"/>
+                        <Setter Property="Cursor" Value="Hand"/>
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="Button">
+                                    <Border x:Name="Bd" Background="#2838BDF8" BorderBrush="#8838BDF8"
+                                            BorderThickness="1" CornerRadius="5" Padding="{TemplateBinding Padding}">
+                                        <ContentPresenter x:Name="Cp" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                          TextElement.Foreground="#E0F2FE"/>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="Bd" Property="Background" Value="#4838BDF8"/>
+                                            <Setter TargetName="Cp" Property="TextElement.Foreground" Value="White"/>
+                                        </Trigger>
+                                        <Trigger Property="IsEnabled" Value="False">
+                                            <Setter TargetName="Bd" Property="Background" Value="#10FFFFFF"/>
+                                            <Setter TargetName="Bd" Property="BorderBrush" Value="#24FFFFFF"/>
+                                            <Setter TargetName="Cp" Property="TextElement.Foreground" Value="#64748B"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </Border.Resources>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding [Games.EnergyLabel], Source={x:Static loc:LocalizationService.Instance}}"
+                               FontSize="11" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <TextBlock Text="{Binding EnergyLabel}" FontSize="12" FontWeight="Bold" Foreground="#38BDF8" Width="54" VerticalAlignment="Center"/>
+                    <Button Command="{Binding TriggerSkillCommand}" CommandParameter="ClearBottom"
+                            IsEnabled="{Binding CanUseClearBottom}"
+                            Content="{Binding [Games.SkillClearBottom], Source={x:Static loc:LocalizationService.Instance}}"
+                            Style="{StaticResource NeonSkillBtnStyle}"/>
+                    <Button Command="{Binding TriggerSkillCommand}" CommandParameter="SpeedSpike"
+                            IsEnabled="{Binding CanUseSpeedSpike}"
+                            Content="{Binding [Games.SkillSpeedSpike], Source={x:Static loc:LocalizationService.Instance}}"
+                            Style="{StaticResource NeonSkillBtnStyle}"/>
+                    <Button Command="{Binding TriggerSkillCommand}" CommandParameter="BlindNext"
+                            IsEnabled="{Binding CanUseBlindNext}"
+                            Content="{Binding [Games.SkillBlindNext], Source={x:Static loc:LocalizationService.Instance}}"
+                            Style="{StaticResource NeonSkillBtnStyle}"/>
+                    <Button Command="{Binding TriggerSkillCommand}" CommandParameter="LockHold"
+                            IsEnabled="{Binding CanUseLockHold}"
+                            Content="{Binding [Games.SkillLockHold], Source={x:Static loc:LocalizationService.Instance}}"
+                            Style="{StaticResource NeonSkillBtnStyle}"/>
+                </StackPanel>
+            </Border>
+
             <!-- Game Stage + Optional Pure-Solo Side HUD -->
             <Grid Background="#04040C">
                 <Grid.ColumnDefinitions>
@@ -560,18 +799,45 @@
                         BorderBrush="#33FFFFFF" BorderThickness="1,0,0,0" Padding="14"
                         Visibility="{Binding ShowPureSoloCard, Converter={StaticResource BoolToVis}}">
                     <StackPanel>
-                        <TextBlock Text="HOLD" FontSize="11" FontWeight="Bold" Foreground="#94A3B8" Margin="0,0,0,4"/>
-                        <Border Height="52" Background="#160F172A" BorderBrush="#4038BDF8" BorderThickness="1" CornerRadius="8" Margin="0,0,0,14">
+                        <Grid Margin="0,0,0,4">
+                            <TextBlock Text="HOLD" FontSize="11" FontWeight="Bold" Foreground="#94A3B8" VerticalAlignment="Center"/>
+                            <Border Background="#CC9333EA" CornerRadius="4" Padding="6,1" HorizontalAlignment="Right"
+                                    Visibility="{Binding AiSuggestHold, Converter={StaticResource BoolToVis}}">
+                                <TextBlock Text="★ 建議按 C / Shift" FontSize="9" FontWeight="Bold" Foreground="#FEF08A"/>
+                            </Border>
+                        </Grid>
+                        <Border Height="54" CornerRadius="8" Margin="0,0,0,14">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="Background" Value="#160F172A"/>
+                                    <Setter Property="BorderBrush" Value="#4038BDF8"/>
+                                    <Setter Property="BorderThickness" Value="1"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding AiSuggestHold}" Value="True">
+                                            <Setter Property="Background" Value="#403B0764"/>
+                                            <Setter Property="BorderBrush" Value="#FACC15"/>
+                                            <Setter Property="BorderThickness" Value="2.2"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
                             <views:TetrominoPreviewControl Piece="{Binding HoldPiece}"/>
                         </Border>
 
                         <TextBlock Text="NEXT" FontSize="11" FontWeight="Bold" Foreground="#94A3B8" Margin="0,0,0,4"/>
                         <Border Background="#160F172A" BorderBrush="#40E838FF" BorderThickness="1" CornerRadius="8" Padding="6" Margin="0,0,0,14">
-                            <StackPanel>
-                                <views:TetrominoPreviewControl Height="42" Piece="{Binding Next1}"/>
-                                <views:TetrominoPreviewControl Height="38" Piece="{Binding Next2}" Margin="0,4,0,0"/>
-                                <views:TetrominoPreviewControl Height="38" Piece="{Binding Next3}" Margin="0,4,0,0"/>
-                            </StackPanel>
+                            <Grid>
+                                <StackPanel>
+                                    <views:TetrominoPreviewControl Height="42" Piece="{Binding Next1}"/>
+                                    <views:TetrominoPreviewControl Height="38" Piece="{Binding Next2}" Margin="0,4,0,0"/>
+                                    <views:TetrominoPreviewControl Height="38" Piece="{Binding Next3}" Margin="0,4,0,0"/>
+                                </StackPanel>
+                                <Border Background="#EB1E0F36" CornerRadius="6"
+                                        Visibility="{Binding IsNextBlinded, Converter={StaticResource BoolToVis}}">
+                                    <TextBlock Text="??? BLIND" Foreground="#F0ABFC" FontWeight="Bold" FontSize="13"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                            </Grid>
                         </Border>
 
                         <StackPanel Margin="0,0,0,10">

@@ -79,6 +79,15 @@ public sealed class TetrisNeonCanvas : FrameworkElement
         public WpfColor Color;
     }
 
+    private sealed class ActiveShiftAnimation
+    {
+        public required ShiftBlockMove[] Moves;
+        public required int[] OpportunityRows;
+        public double ElapsedSec;
+        public double TotalSec = 1.48;
+        public bool CompletedBurstDone;
+    }
+
     private struct AttackBeam
     {
         public WpfPoint Start, Control, End;
@@ -134,6 +143,8 @@ public sealed class TetrisNeonCanvas : FrameworkElement
 
     private ActivePieceState? _prevLeftActive;
     private ActivePieceState? _prevRightActive;
+    private ActiveShiftAnimation? _leftShiftAnim;
+    private ActiveShiftAnimation? _rightShiftAnim;
 
     private double _hueTime;
     private double _gridScroll;
@@ -178,6 +189,16 @@ public sealed class TetrisNeonCanvas : FrameworkElement
     public bool EnableChromaticSplit { get; set; } = true;
     public bool EnableZAxisShards { get; set; } = true;
     public GameVfxPreset VfxPreset { get; set; } = GameVfxPreset.NeonOverdrive;
+
+    // AI Best-Placement Hint (rendered on Left/Self board only)
+    public bool ShowAiHint { get; set; }
+    public AiMovePlan? AiHintPlan { get; set; }
+    public TetrominoKind AiHintPieceKind { get; set; }
+    public TetrominoKind AiHintSourceActiveKind { get; set; }
+    public bool AiSuggestHold { get; set; }
+    public TetrominoKind AiSuggestHoldKind { get; set; }
+    public double AiSuggestHoldDelta { get; set; }
+    public bool EnableSkillsUi { get; set; } = true;
 
     public TetrisNeonCanvas()
     {
@@ -564,6 +585,53 @@ public sealed class TetrisNeonCanvas : FrameworkElement
         _rainbowFrameTimer = Math.Max(_rainbowFrameTimer, 0.65);
     }
 
+    public void TriggerShiftAnimation(bool isLeft, TetrisShiftEvent ev)
+    {
+        if (ev.Moves.Length == 0) return;
+        var anim = new ActiveShiftAnimation
+        {
+            Moves = ev.Moves,
+            OpportunityRows = ev.OpportunityRows,
+            ElapsedSec = 0,
+            TotalSec = 1.48
+        };
+
+        if (isLeft)
+        {
+            _leftShiftAnim = anim;
+            _leftShake = Math.Min(12, _leftShake + 5.5 * Math.Clamp(ShakeIntensity, 0, 2));
+            if (EnableChromaticSplit && !ReducedFlashing)
+                _leftChromatic = Math.Min(12, _leftChromatic + 5.5 * VfxIntensity);
+        }
+        else
+        {
+            _rightShiftAnim = anim;
+            _rightShake = Math.Min(9, _rightShake + 4.0 * Math.Clamp(ShakeIntensity, 0, 2));
+        }
+
+        _pulseIntensity = Math.Min(2.2, _pulseIntensity + (ReducedFlashing ? 0.25 : 0.95));
+        _hueBoost = Math.Min(4.5, _hueBoost + 1.8);
+    }
+
+    public void TriggerSkillBanner(bool isLeft, string text, WpfColor color)
+    {
+        var rect = isLeft ? _leftBoardRect : _rightBoardRect;
+        double cell = isLeft ? _leftCellSize : _rightCellSize;
+        if (rect.Width <= 1) return;
+        _popups.Add(new FloatingText
+        {
+            Text = text,
+            X = rect.Left + rect.Width * 0.5,
+            Y = rect.Top + rect.Height * 0.34,
+            Vy = -58,
+            Life = 0,
+            MaxLife = 1.25,
+            Color = color,
+            Size = Math.Clamp(cell * 1.15, 13, 36),
+            Tier = 3
+        });
+    }
+
     private void OnFrame(object? sender, EventArgs e)
     {
         double now = _clock.Elapsed.TotalSeconds;
@@ -571,10 +639,17 @@ public sealed class TetrisNeonCanvas : FrameworkElement
         _lastSeconds = now;
 
         double cycleMult = ColorCycleEnabled ? Math.Clamp(ColorCycleSpeed, 0.2, 3.0) : 0.0;
-        _hueTime += dt * cycleMult * (1.0 + _hueBoost);
+        var leftCur = LeftSnapshotProvider?.Invoke();
+        bool inZoneSlowMo = leftCur?.IsZoneActive == true;
+        double timeScale = inZoneSlowMo ? 0.25 : 1.0;
+
+        _hueTime += dt * cycleMult * (1.0 + _hueBoost) * timeScale;
         _hueBoost = Math.Max(0, _hueBoost - dt * 1.45);
-        _gridScroll = (_gridScroll + dt * (0.28 + _pulseIntensity * 0.65)) % 1.0;
+        _gridScroll = (_gridScroll + dt * (0.28 + _pulseIntensity * 0.65) * timeScale) % 1.0;
         _pulseIntensity = Math.Max(0, _pulseIntensity - dt * 1.55);
+
+        UpdateShiftAnim(ref _leftShiftAnim, true, dt);
+        UpdateShiftAnim(ref _rightShiftAnim, false, dt);
         _leftShake = Math.Max(0, _leftShake - dt * 34);
         _rightShake = Math.Max(0, _rightShake - dt * 34);
         _leftDangerFlash = Math.Max(0, _leftDangerFlash - dt * 2.1);
@@ -759,6 +834,13 @@ public sealed class TetrisNeonCanvas : FrameworkElement
         var rightSnap = ShowOpponent ? RightSnapshotProvider?.Invoke() : null;
         ComputeLayout(w, h, leftSnap, rightSnap);
 
+        // Soft aurora tint during Zone time-freeze!
+        if (leftSnap?.IsZoneActive == true)
+        {
+            byte za = (byte)(28 + Math.Abs(Math.Sin(_clock.Elapsed.TotalSeconds * 4)) * 22);
+            dc.DrawRectangle(new SolidColorBrush(WpfColor.FromArgb(za, 255, 215, 70)), null, new Rect(0, 0, w, h));
+        }
+
         // Emit soft neon drop-path trails whenever a falling piece steps downward
         TrackActiveDropTrail(isLeft: true, leftSnap, ref _prevLeftActive);
         TrackActiveDropTrail(isLeft: false, rightSnap, ref _prevRightActive);
@@ -784,6 +866,18 @@ public sealed class TetrisNeonCanvas : FrameworkElement
             rightColor = BlendColor(rightColor, Colors.White, _rightClearFlash * 0.5);
             bool isCompact = LayoutRatio != GameLayoutRatio.Equal || _rightCellSize < 16;
             DrawBoard(dc, rightSnap, _rightBoardRect, _rightCellSize, sx, sy, _rightChromatic, rightColor, frameColor, RightTitle, RightBadge, RightStatusOverlay, isCompact, isLeftBoard: false);
+        }
+
+        // 6b. Render active SHIFT rigid-piece animations ON TOP of frames so pieces soar OUTSIDE the entire neon frame!
+        if (_leftShiftAnim is not null && _leftBoardRect.Width > 1)
+        {
+            double bloomPad = _leftCellSize * (6.0 / 36.0);
+            DrawShiftFlightBlocks(dc, _leftShiftAnim, _leftBoardRect, w, h, _leftCellSize, _leftCellSize + bloomPad * 2);
+        }
+        if (_rightShiftAnim is not null && ShowOpponent && _rightBoardRect.Width > 1)
+        {
+            double bloomPad = _rightCellSize * (6.0 / 36.0);
+            DrawShiftFlightBlocks(dc, _rightShiftAnim, _rightBoardRect, w, h, _rightCellSize, _rightCellSize + bloomPad * 2);
         }
 
         // 7. Impact Pillars (Garbage rise shock columns)
@@ -1109,20 +1203,54 @@ public sealed class TetrisNeonCanvas : FrameworkElement
                 new Rect(boardRect.Left, boardRect.Top, boardRect.Width, cell * 3));
         }
 
+        // Render settled blocks (temporarily hidden during Shift flight animation so blocks glide cleanly!)
         double bloomPad = cell * (6.0 / 36.0);
         double spriteDrawSize = cell + bloomPad * 2;
-        for (int y = 0; y < snap.Height; y++)
+        var activeShift = isLeftBoard ? _leftShiftAnim : _rightShiftAnim;
+        if (activeShift is null)
         {
-            int rowStart = y * snap.Width;
-            double py = boardRect.Top + y * cell - bloomPad;
-            for (int x = 0; x < snap.Width; x++)
+            for (int y = 0; y < snap.Height; y++)
             {
-                byte cid = snap.VisibleCells[rowStart + x];
-                if (cid == 0) continue;
-                if (SpriteCache.TryGetValue(cid, out var sprite))
-                    dc.DrawImage(sprite, new Rect(boardRect.Left + x * cell - bloomPad, py, spriteDrawSize, spriteDrawSize));
+                int rowStart = y * snap.Width;
+                double py = boardRect.Top + y * cell - bloomPad;
+                for (int x = 0; x < snap.Width; x++)
+                {
+                    int idx = rowStart + x;
+                    byte cid = snap.VisibleCells[idx];
+                    if (cid == 0) continue;
+                    double px = boardRect.Left + x * cell - bloomPad;
+                    if (SpriteCache.TryGetValue(cid, out var sprite))
+                        dc.DrawImage(sprite, new Rect(px, py, spriteDrawSize, spriteDrawSize));
+                    if (snap.SpecialCells is not null && idx < snap.SpecialCells.Length && snap.SpecialCells[idx] != 0)
+                        DrawSpecialIcon(dc, new Rect(boardRect.Left + x * cell, boardRect.Top + y * cell, cell, cell), (SpecialCellKind)snap.SpecialCells[idx]);
+                }
             }
         }
+        else
+        {
+            // Draw soft target blueprint inside board while intact pieces soar OUTSIDE the frame!
+            double gT = Math.Clamp(activeShift.ElapsedSec / activeShift.TotalSec, 0, 1);
+            if (!ReducedFlashing)
+            {
+                byte bgA = (byte)(Math.Sin(gT * Math.PI) * 58);
+                dc.DrawRectangle(new SolidColorBrush(WpfColor.FromArgb(bgA, 0, 215, 255)), null, boardRect);
+            }
+            if (gT >= 0.20 && gT < 0.94)
+            {
+                double bpAlpha = gT < 0.38 ? (gT - 0.20) / 0.18 : Math.Clamp((0.94 - gT) / 0.25, 0, 1);
+                var bpPen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb((byte)(bpAlpha * 82), 0, 245, 255)), 1.0);
+                foreach (var mv in activeShift.Moves)
+                {
+                    dc.DrawRoundedRectangle(null, bpPen,
+                        new Rect(boardRect.Left + mv.ToX * cell + 2, boardRect.Top + mv.ToY * cell + 2, Math.Max(2, cell - 4), Math.Max(2, cell - 4)), 2, 2);
+                }
+            }
+        }
+
+        // Render AI Best-Placement Hint on Left (Self) board ONLY if it matches the current active piece!
+        if (isLeftBoard && ShowAiHint && AiHintPlan.HasValue && activeShift is null && snap.Active is not null && !snap.IsGameOver
+            && AiHintSourceActiveKind == snap.Active.Kind)
+            DrawAiHintOverlay(dc, snap, AiHintPlan.Value, AiHintPieceKind, boardRect, cell);
 
         // Render neon falling trails behind active pieces so players clearly see drop routes
         DrawDropTrails(dc, isLeftBoard, boardRect, cell, snap.Width, snap.Height);
@@ -1145,8 +1273,9 @@ public sealed class TetrisNeonCanvas : FrameworkElement
 
             if (SpriteCache.TryGetValue((byte)snap.Active.Kind, out var activeSprite))
             {
-                foreach (var (cx, cy) in cells)
+                for (int ci = 0; ci < cells.Length; ci++)
                 {
+                    var (cx, cy) = cells[ci];
                     int ax = snap.Active.X + cx;
                     int ay = snap.Active.Y + cy;
                     if (ax < 0 || ax >= snap.Width || ay < 0 || ay >= snap.Height) continue;
@@ -1154,6 +1283,8 @@ public sealed class TetrisNeonCanvas : FrameworkElement
                         boardRect.Left + ax * cell - bloomPad,
                         boardRect.Top + ay * cell - bloomPad,
                         spriteDrawSize, spriteDrawSize));
+                    if (snap.Active.SpecialKind != SpecialCellKind.None && ci == snap.Active.SpecialCellIndex)
+                        DrawSpecialIcon(dc, new Rect(boardRect.Left + ax * cell, boardRect.Top + ay * cell, cell, cell), snap.Active.SpecialKind);
                 }
             }
         }
@@ -1177,6 +1308,48 @@ public sealed class TetrisNeonCanvas : FrameworkElement
             dc.DrawText(gText, new WpfPoint(barX - (gText.Width - barW) * 0.5, Math.Max(boardRect.Top - 2, boardRect.Bottom - barH - 16)));
         }
 
+        // Right-edge Energy Meter (glows gold/white at 100% ready for ZONE [E]!)
+        if (EnableSkillsUi && (snap.Energy > 0 || snap.IsZoneActive) && !isCompact)
+        {
+            double eW = 7;
+            double eX = boardRect.Right + thick + 5;
+            double eRatio = snap.IsZoneActive ? Math.Clamp(snap.ZoneTimeRemainingSec / TetrisEngine.ZoneDurationSec, 0, 1) : Math.Clamp(snap.Energy / 100.0, 0, 1);
+            double eH = boardRect.Height * eRatio;
+            dc.DrawRoundedRectangle(new SolidColorBrush(WpfColor.FromArgb(75, 0, 210, 255)), null,
+                new Rect(eX, boardRect.Top, eW, boardRect.Height), 3, 3);
+            var eGrad = snap.Energy >= 100 || snap.IsZoneActive
+                ? new LinearGradientBrush(WpfColor.FromRgb(255, 255, 160), WpfColor.FromRgb(255, 180, 0), new WpfPoint(0, 0), new WpfPoint(0, 1))
+                : new LinearGradientBrush(WpfColor.FromRgb(0, 240, 255), WpfColor.FromRgb(168, 85, 247), new WpfPoint(0, 0), new WpfPoint(0, 1));
+            dc.DrawRoundedRectangle(eGrad, new WpfPen(WpfBrushes.White, snap.Energy >= 100 ? 1.1 : 0.4),
+                new Rect(eX, boardRect.Bottom - eH, eW, eH), 3, 3);
+        }
+
+        // Top-of-board live Zone / Debuff indicator strip
+        if (!isCompact)
+        {
+            double tagY = boardRect.Top + 6;
+            if (snap.IsZoneActive)
+            {
+                var zFt = CreateText($"⚡ ZONE {snap.ZoneTimeRemainingSec:0.0}s · BANK ×{snap.ZoneBankedLines}", 12,
+                    new SolidColorBrush(WpfColor.FromRgb(255, 232, 95)), HudTypeface);
+                dc.DrawText(zFt, new WpfPoint(boardRect.Left + (boardRect.Width - zFt.Width) * 0.5, tagY));
+                tagY += 18;
+            }
+            if (snap.SpeedSpikeSec > 0)
+            {
+                var sFt = CreateText($"▲ ×3 SPEED {snap.SpeedSpikeSec:0.0}s", 11,
+                    new SolidColorBrush(WpfColor.FromRgb(255, 80, 110)), MonoTypeface);
+                dc.DrawText(sFt, new WpfPoint(boardRect.Left + (boardRect.Width - sFt.Width) * 0.5, tagY));
+                tagY += 16;
+            }
+            if (snap.HoldLockedSec > 0)
+            {
+                var hFt = CreateText($"🔒 HOLD {snap.HoldLockedSec:0.0}s", 11,
+                    new SolidColorBrush(WpfColor.FromRgb(255, 200, 70)), MonoTypeface);
+                dc.DrawText(hFt, new WpfPoint(boardRect.Left + (boardRect.Width - hFt.Width) * 0.5, tagY));
+            }
+        }
+
         if (!string.IsNullOrEmpty(statusOverlay) || snap.IsGameOver || snap.IsPaused)
         {
             string label = !string.IsNullOrEmpty(statusOverlay)
@@ -1193,6 +1366,388 @@ public sealed class TetrisNeonCanvas : FrameworkElement
         }
 
         dc.Pop();
+    }
+
+    private void UpdateShiftAnim(ref ActiveShiftAnimation? anim, bool isLeft, double dt)
+    {
+        if (anim is null) return;
+        anim.ElapsedSec += dt;
+        double progress = anim.ElapsedSec / anim.TotalSec;
+
+        if (!anim.CompletedBurstDone && progress >= 0.90)
+        {
+            anim.CompletedBurstDone = true;
+            var rect = isLeft ? _leftBoardRect : _rightBoardRect;
+            double cell = isLeft ? _leftCellSize : _rightCellSize;
+            if (rect.Width > 1 && cell > 1)
+            {
+                if (isLeft) _leftShake = Math.Min(12, _leftShake + 4.5 * Math.Clamp(ShakeIntensity, 0, 2));
+                foreach (int rowY in anim.OpportunityRows)
+                {
+                    _sweeps.Add(new RowSweepBand
+                    {
+                        RowRect = new Rect(rect.Left, rect.Top + rowY * cell, rect.Width, cell),
+                        Life = 0,
+                        MaxLife = 0.48,
+                        ColorA = WpfColor.FromRgb(0, 245, 255),
+                        ColorB = WpfColor.FromRgb(255, 232, 95),
+                        Tier = 3,
+                        FullWidthExtend = isLeft
+                    });
+                }
+
+                for (int i = 0; i < 24 && _particles.Count < MaxParticles; i++)
+                {
+                    double px = rect.Left + _rng.NextDouble() * rect.Width;
+                    double py = rect.Top + rect.Height * (0.45 + _rng.NextDouble() * 0.5);
+                    _particles.Add(new Particle
+                    {
+                        X = px,
+                        Y = py,
+                        Vx = (_rng.NextDouble() - 0.5) * 180,
+                        Vy = -95 - _rng.NextDouble() * 170,
+                        Size = 3.5 + _rng.NextDouble() * 4.5,
+                        Life = 0,
+                        MaxLife = 0.38 + _rng.NextDouble() * 0.28,
+                        Color = i % 2 == 0 ? WpfColor.FromRgb(0, 245, 255) : WpfColor.FromRgb(255, 245, 160),
+                        Kind = i % 3 == 0 ? 0 : 3
+                    });
+                }
+            }
+        }
+
+        if (anim.ElapsedSec >= anim.TotalSec)
+            anim = null;
+    }
+
+    private void DrawShiftFlightBlocks(DrawingContext dc, ActiveShiftAnimation anim, Rect boardRect, double canvasW, double canvasH, double cell, double spriteDrawSize)
+    {
+        double globalT = Math.Clamp(anim.ElapsedSec / anim.TotalSec, 0, 1);
+        double boardCx = boardRect.Left + boardRect.Width * 0.5;
+        double boardCy = boardRect.Top + boardRect.Height * 0.5;
+
+        // Group moves by GroupId so every intact Tetris piece flies, hovers, and rotates as ONE rigid sculpture!
+        var groups = anim.Moves
+            .GroupBy(m => m.GroupId)
+            .OrderBy(g => g.First().DelayNorm)
+            .ToList();
+
+        for (int gi = 0; gi < groups.Count; gi++)
+        {
+            var groupCells = groups[gi].ToList();
+            if (groupCells.Count == 0) continue;
+            var rep = groupCells[0];
+
+            // Compute exact rigid source & destination centroids in screen space
+            double srcCx = groupCells.Average(m => boardRect.Left + (m.FromX + 0.5) * cell);
+            double srcCy = groupCells.Average(m => boardRect.Top + (m.FromY + 0.5) * cell);
+            double dstCx = groupCells.Average(m => boardRect.Left + (m.ToX + 0.5) * cell);
+            double dstCy = groupCells.Average(m => boardRect.Top + (m.ToY + 0.5) * cell);
+
+            // Dramatic OUTSIDE-FRAME float position across the ENTIRE neon canvas!
+            double spreadRadiusX = Math.Max(boardRect.Width * 0.72, Math.Min(canvasW * 0.44, boardRect.Width * 1.15));
+            double spreadRadiusY = Math.Max(boardRect.Height * 0.48, canvasH * 0.42);
+            double fx = Math.Clamp(boardCx + rep.FloatXNorm * spreadRadiusX, cell * 1.8, canvasW - cell * 1.8);
+            double fy = Math.Clamp(boardCy + rep.FloatYNorm * spreadRadiusY, cell * 1.8, canvasH - cell * 1.8);
+
+            // Ensure left/right wing pieces genuinely clear the outer neon board frame when room permits!
+            if (Math.Abs(rep.FloatXNorm) >= 0.55 && boardRect.Left > cell * 3.5 && canvasW - boardRect.Right > cell * 3.5)
+            {
+                if (rep.FloatXNorm < 0)
+                    fx = Math.Min(fx, boardRect.Left - cell * 1.9);
+                else
+                    fx = Math.Max(fx, boardRect.Right + cell * 1.9);
+            }
+
+            // Timing: staggered Lift -> Canvas-Wide Hover -> Rapid Sequential Whole-Piece Slam-In!
+            double liftStart = (1.0 - rep.DelayNorm) * 0.08;
+            double liftEnd = liftStart + 0.20;
+            double slamDuration = Math.Clamp(0.26 - groups.Count * 0.002, 0.16, 0.26);
+            double slamStart = 0.38 + rep.DelayNorm * Math.Max(0.08, 0.52 - slamDuration);
+            double slamEnd = slamStart + slamDuration;
+
+            double cx, cy, scale, rotDeg;
+            double targetRot = rep.TargetRotationDeg;
+            var pal = BlockPalette.GetValueOrDefault(rep.ColorId, BlockPalette[(byte)TetrominoKind.I]);
+
+            if (globalT < liftStart)
+            {
+                cx = srcCx;
+                cy = srcCy;
+                scale = 1.0 + Math.Sin(globalT * 36) * 0.03;
+                rotDeg = 0;
+            }
+            else if (globalT < liftEnd)
+            {
+                // Act 1: Soar dramatically OUTSIDE the neon frame!
+                double u = (globalT - liftStart) / Math.Max(0.01, liftEnd - liftStart);
+                double ease = 1 - Math.Pow(1 - u, 3);
+                cx = srcCx + (fx - srcCx) * ease;
+                cy = srcCy + (fy - srcCy) * ease;
+                scale = 1.0 + ease * 0.26;
+                rotDeg = ease * rep.ArcOffset * 16.0;
+            }
+            else if (globalT < slamStart)
+            {
+                // Act 2: Levitate outside the frame with breathing hover & gentle rigid spin
+                double hoverT = globalT - liftEnd;
+                cx = fx + Math.Sin(hoverT * 7.5 + gi) * cell * 0.28;
+                cy = fy + Math.Cos(hoverT * 6.5 + gi * 0.8) * cell * 0.32;
+                scale = 1.26 + Math.Sin(hoverT * 9.0 + gi) * 0.06;
+                rotDeg = rep.ArcOffset * 16.0 + Math.Sin(hoverT * 7.0 + gi) * 12.0;
+            }
+            else if (globalT < slamEnd)
+            {
+                // Act 3: Whole intact piece dives back through the frame along a blazing curved Bezier arc!
+                double u = (globalT - slamStart) / Math.Max(0.01, slamEnd - slamStart);
+                double ease = Math.Pow(u * u * (3 - 2 * u), 1.22);
+
+                double ctrlX = (fx + dstCx) * 0.5 + rep.ArcOffset * cell * 1.5;
+                double ctrlY = Math.Min(fy, dstCy) - cell * 1.1;
+                var pt = EvalQuadBezier(new WpfPoint(fx, fy), new WpfPoint(ctrlX, ctrlY), new WpfPoint(dstCx, dstCy), ease);
+                cx = pt.X;
+                cy = pt.Y;
+                scale = 1.26 - ease * 0.26;
+                rotDeg = (1.0 - ease) * rep.ArcOffset * 16.0 + ease * targetRot;
+
+                // Soft glowing motion-blur trail ghost of the WHOLE piece centroid
+                double tu = Math.Max(0, u - 0.10);
+                double te = Math.Pow(tu * tu * (3 - 2 * tu), 1.22);
+                var tpt = EvalQuadBezier(new WpfPoint(fx, fy), new WpfPoint(ctrlX, ctrlY), new WpfPoint(dstCx, dstCy), te);
+                dc.DrawEllipse(new SolidColorBrush(WpfColor.FromArgb(62, pal.Light.R, pal.Light.G, pal.Light.B)),
+                    null, tpt, cell * 0.95, cell * 0.95);
+            }
+            else
+            {
+                // Act 4: Locked intact at exact destination (snap pop!)
+                double after = (globalT - slamEnd) / 0.09;
+                cx = dstCx;
+                cy = dstCy;
+                scale = after < 1.0 ? 1.0 + Math.Sin(after * Math.PI) * 0.22 : 1.0;
+                rotDeg = targetRot;
+
+                if (after < 0.75 && !ReducedFlashing)
+                {
+                    byte ringA = (byte)((1.0 - after) * 125);
+                    double rad = cell * (0.7 + after * 0.8);
+                    dc.DrawEllipse(null, new WpfPen(new SolidColorBrush(WpfColor.FromArgb(ringA, pal.Light.R, pal.Light.G, pal.Light.B)), 1.6),
+                        new WpfPoint(dstCx, dstCy), rad, rad);
+                }
+            }
+
+            // Render every cell of this intact piece rigidly around its centroid!
+            bool landed = globalT >= slamEnd;
+            if (landed)
+            {
+                foreach (var mv in groupCells)
+                {
+                    if (!SpriteCache.TryGetValue(mv.ColorId, out var sprite)) continue;
+                    double ox = (boardRect.Left + (mv.ToX + 0.5) * cell) - dstCx;
+                    double oy = (boardRect.Top + (mv.ToY + 0.5) * cell) - dstCy;
+                    dc.PushTransform(new TranslateTransform(cx + ox * scale, cy + oy * scale));
+                    if (Math.Abs(scale - 1.0) > 0.005) dc.PushTransform(new ScaleTransform(scale, scale));
+                    dc.DrawImage(sprite, new Rect(-spriteDrawSize * 0.5, -spriteDrawSize * 0.5, spriteDrawSize, spriteDrawSize));
+                    if (mv.SpecialKind != SpecialCellKind.None)
+                        DrawSpecialIcon(dc, new Rect(-cell * 0.5, -cell * 0.5, cell, cell), mv.SpecialKind);
+                    if (Math.Abs(scale - 1.0) > 0.005) dc.Pop();
+                    dc.Pop();
+                }
+            }
+            else
+            {
+                dc.PushTransform(new TranslateTransform(cx, cy));
+                if (Math.Abs(rotDeg) > 0.1) dc.PushTransform(new RotateTransform(rotDeg));
+                if (Math.Abs(scale - 1.0) > 0.005) dc.PushTransform(new ScaleTransform(scale, scale));
+
+                foreach (var mv in groupCells)
+                {
+                    if (!SpriteCache.TryGetValue(mv.ColorId, out var sprite)) continue;
+                    double ox = (boardRect.Left + (mv.FromX + 0.5) * cell) - srcCx;
+                    double oy = (boardRect.Top + (mv.FromY + 0.5) * cell) - srcCy;
+                    dc.DrawImage(sprite, new Rect(ox - spriteDrawSize * 0.5, oy - spriteDrawSize * 0.5, spriteDrawSize, spriteDrawSize));
+                    if (mv.SpecialKind != SpecialCellKind.None)
+                        DrawSpecialIcon(dc, new Rect(ox - cell * 0.5, oy - cell * 0.5, cell, cell), mv.SpecialKind);
+                }
+
+                if (Math.Abs(scale - 1.0) > 0.005) dc.Pop();
+                if (Math.Abs(rotDeg) > 0.1) dc.Pop();
+                dc.Pop();
+            }
+        }
+    }
+
+    private void DrawAiHintOverlay(DrawingContext dc, TetrisSnapshot snap, AiMovePlan hint, TetrominoKind pieceKind, Rect boardRect, double cell)
+    {
+        // Board outline ALWAYS matches the currently falling piece 100%
+        if (pieceKind == TetrominoKind.None) return;
+        var cells = TetrisEngine.GetPieceCells(pieceKind, hint.TargetRotation);
+        if (cells.Length == 0) return;
+
+        // Separate, crystal-clear visual swap card when pressing Hold is even better!
+        if (AiSuggestHold && snap.HoldLockedSec <= 0)
+            DrawHoldSuggestionCard(dc, boardRect, cell, pieceKind, AiSuggestHoldKind, AiSuggestHoldDelta);
+
+        int hy = Math.Max(-2, 0);
+        while (CanPlaceOnVisibleSnapshot(snap, cells, hint.TargetX, hy + 1))
+            hy++;
+
+        bool aligned = snap.Active is not null &&
+                       snap.Active.Kind == pieceKind &&
+                       snap.Active.Rotation == hint.TargetRotation &&
+                       snap.Active.X == hint.TargetX;
+
+        double glowPulse = 0.65 + Math.Abs(Math.Sin(_clock.Elapsed.TotalSeconds * 5.2)) * 0.35;
+        var col = aligned
+            ? WpfColor.FromRgb(56, 255, 136)   // Emerald confirmation when aligned!
+            : WpfColor.FromRgb(255, 220, 64);  // Warm golden guide otherwise
+
+        var fill = new SolidColorBrush(WpfColor.FromArgb((byte)(glowPulse * (aligned ? 58 : 34)), col.R, col.G, col.B));
+        var pen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb((byte)(glowPulse * 245), col.R, col.G, col.B)), Math.Max(1.6, cell * 0.08))
+        {
+            DashStyle = aligned ? DashStyles.Solid : new DashStyle([3, 2], 0)
+        };
+
+        foreach (var (cx, cy) in cells)
+        {
+            int gx = hint.TargetX + cx;
+            int gy = hy + cy;
+            if (gx < 0 || gx >= snap.Width || gy < 0 || gy >= snap.Height) continue;
+            dc.DrawRoundedRectangle(fill, pen,
+                new Rect(boardRect.Left + gx * cell + 1, boardRect.Top + gy * cell + 1, cell - 2, cell - 2), 3, 3);
+        }
+
+        if (aligned)
+        {
+            var okFt = CreateText("✓ PERFECT", Math.Clamp(cell * 0.42, 9, 13), new SolidColorBrush(col), HudTypeface);
+            double tx = Math.Clamp(boardRect.Left + (hint.TargetX + 1.5) * cell - okFt.Width * 0.5, boardRect.Left + 4, boardRect.Right - okFt.Width - 4);
+            double ty = Math.Max(boardRect.Top + 4, boardRect.Top + hy * cell - okFt.Height - 4);
+            dc.DrawText(okFt, new WpfPoint(tx, ty));
+        }
+    }
+
+    private void DrawHoldSuggestionCard(
+        DrawingContext dc,
+        Rect boardRect,
+        double cell,
+        TetrominoKind currentKind,
+        TetrominoKind swapToKind,
+        double scoreDelta)
+    {
+        bool strong = scoreDelta >= 1.5;
+        double pulse = 0.65 + Math.Abs(Math.Sin(_clock.Elapsed.TotalSeconds * (strong ? 7.0 : 4.5))) * 0.35;
+        var accent = strong
+            ? WpfColor.FromRgb(255, 196, 40)    // Bright gold when BIG upgrade!
+            : WpfColor.FromRgb(232, 121, 249);  // Vivid magenta-violet otherwise
+
+        const double cardW = 136;
+        const double cardH = 66;
+        // Prefer placing cleanly to the LEFT outside the player's board so it never covers gameplay;
+        // fall back inside top-left if window is narrow.
+        double cardX = boardRect.Left - cardW - 22;
+        double cardY = boardRect.Top + 8;
+        if (cardX < 8)
+        {
+            cardX = boardRect.Left + 8;
+            cardY = boardRect.Top + 10;
+        }
+        var cardRect = new Rect(cardX, cardY, cardW, cardH);
+
+        // Soft outer bloom halo
+        for (int i = 2; i >= 1; i--)
+        {
+            double inf = i * 3.0;
+            byte ga = (byte)(pulse * (i == 2 ? 42 : 85));
+            dc.DrawRoundedRectangle(null,
+                new WpfPen(new SolidColorBrush(WpfColor.FromArgb(ga, accent.R, accent.G, accent.B)), 2.8),
+                new Rect(cardRect.Left - inf, cardRect.Top - inf, cardRect.Width + inf * 2, cardRect.Height + inf * 2),
+                10 + inf * 0.5, 10 + inf * 0.5);
+        }
+
+        // High-contrast dark glassy card body
+        dc.DrawRoundedRectangle(
+            new SolidColorBrush(WpfColor.FromArgb(232, 22, 12, 38)),
+            new WpfPen(new SolidColorBrush(WpfColor.FromArgb((byte)(pulse * 255), accent.R, accent.G, accent.B)), 1.8),
+            cardRect, 9, 9);
+
+        // Top badge row: "建議 HOLD" + advantage score pill
+        string header = strong ? "★ 強烈建議 HOLD" : "建議 HOLD";
+        var hFt = CreateText(header, 10.5, new SolidColorBrush(accent), HudTypeface);
+        dc.DrawText(hFt, new WpfPoint(cardRect.Left + 9, cardRect.Top + 6));
+
+        var dFt = CreateText($"+{scoreDelta:0.0}", 9.5, WpfBrushes.White, MonoTypeface);
+        dc.DrawText(dFt, new WpfPoint(cardRect.Right - dFt.Width - 9, cardRect.Top + 7));
+
+        // Center visual piece swap row: [Current Mini]  ⇄  [Swap-To Mini]
+        double miniY = cardRect.Top + 26;
+        DrawMiniPieceSprite(dc, currentKind, new Rect(cardRect.Left + 10, miniY, 36, 22), dimmed: true);
+
+        double arrowPulse = Math.Sin(_clock.Elapsed.TotalSeconds * 8.0) * 1.5;
+        var arrFt = CreateText("⇄", 15, new SolidColorBrush(accent), HudTypeface);
+        dc.DrawText(arrFt, new WpfPoint(cardRect.Left + (cardW - arrFt.Width) * 0.5 + arrowPulse, miniY + 1));
+
+        DrawMiniPieceSprite(dc, swapToKind, new Rect(cardRect.Right - 46, miniY, 36, 22), dimmed: false);
+
+        // Bottom crisp key hint pill
+        var kFt = CreateText("按 C / Shift 交換", 9.5, new SolidColorBrush(WpfColor.FromRgb(236, 228, 255)), MonoTypeface);
+        dc.DrawText(kFt, new WpfPoint(cardRect.Left + (cardW - kFt.Width) * 0.5, cardRect.Bottom - 16));
+    }
+
+    private static void DrawMiniPieceSprite(DrawingContext dc, TetrominoKind kind, Rect box, bool dimmed)
+    {
+        if (kind == TetrominoKind.None) return;
+        var cells = TetrisEngine.GetPieceCells(kind, 0);
+        if (cells.Length == 0) return;
+
+        int minX = cells.Min(c => c.X), maxX = cells.Max(c => c.X);
+        int minY = cells.Min(c => c.Y), maxY = cells.Max(c => c.Y);
+        double pw = maxX - minX + 1, ph = maxY - minY + 1;
+        double sz = Math.Floor(Math.Min(box.Width / Math.Max(pw, 2.2), box.Height / Math.Max(ph, 1.8)));
+        sz = Math.Max(4, sz);
+        double ox = box.Left + (box.Width - pw * sz) * 0.5;
+        double oy = box.Top + (box.Height - ph * sz) * 0.5;
+
+        var pal = BlockPalette.GetValueOrDefault((byte)kind, BlockPalette[(byte)TetrominoKind.I]);
+        byte a = (byte)(dimmed ? 120 : 250);
+        var fill = new SolidColorBrush(WpfColor.FromArgb(a, pal.Base.R, pal.Base.G, pal.Base.B));
+        var pen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(a, 255, 255, 255)), dimmed ? 0.6 : 1.1);
+        var glow = dimmed ? null : new SolidColorBrush(WpfColor.FromArgb(95, pal.Glow.R, pal.Glow.G, pal.Glow.B));
+
+        foreach (var (cx, cy) in cells)
+        {
+            double rx = ox + (cx - minX) * sz;
+            double ry = oy + (cy - minY) * sz;
+            if (glow is not null)
+                dc.DrawRoundedRectangle(glow, null, new Rect(rx - 1.5, ry - 1.5, sz + 3, sz + 3), 2, 2);
+            dc.DrawRoundedRectangle(fill, pen, new Rect(rx + 0.5, ry + 0.5, sz - 1, sz - 1), 1.5, 1.5);
+        }
+    }
+
+    private static bool CanPlaceOnVisibleSnapshot(TetrisSnapshot snap, (int X, int Y)[] cells, int x, int y)
+    {
+        for (int i = 0; i < cells.Length; i++)
+        {
+            int px = x + cells[i].X;
+            int py = y + cells[i].Y;
+            if (px < 0 || px >= snap.Width || py >= snap.Height) return false;
+            if (py >= 0 && snap.VisibleCells[py * snap.Width + px] != 0) return false;
+        }
+        return true;
+    }
+
+    private void DrawSpecialIcon(DrawingContext dc, Rect cellRect, SpecialCellKind kind)
+    {
+        double pulse = 0.72 + Math.Abs(Math.Sin(_clock.Elapsed.TotalSeconds * 6.5)) * 0.28;
+        var (symbol, color) = kind switch
+        {
+            SpecialCellKind.Bomb3x3 => ("●", WpfColor.FromRgb(255, 65, 95)),
+            SpecialCellKind.CrossLaser => ("✚", WpfColor.FromRgb(0, 250, 255)),
+            _ => ("✦", WpfColor.FromRgb(110, 255, 165))
+        };
+
+        var glowPen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb((byte)(pulse * 225), color.R, color.G, color.B)), Math.Max(1.3, cellRect.Width * 0.08));
+        dc.DrawRoundedRectangle(null, glowPen, new Rect(cellRect.Left + 2, cellRect.Top + 2, Math.Max(2, cellRect.Width - 4), Math.Max(2, cellRect.Height - 4)), 3, 3);
+        var ft = CreateText(symbol, Math.Clamp(cellRect.Width * 0.56, 8, 20), WpfBrushes.White, HudTypeface);
+        dc.DrawText(ft, new WpfPoint(cellRect.Left + (cellRect.Width - ft.Width) * 0.5, cellRect.Top + (cellRect.Height - ft.Height) * 0.5 - 0.5));
     }
 
     private void TrackActiveDropTrail(bool isLeft, TetrisSnapshot? snap, ref ActivePieceState? prev)

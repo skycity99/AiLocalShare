@@ -56,6 +56,7 @@ internal static class Program
         await RunTestAsync("30. [Perf+AsyncLog] Async Logger Drain, UDP/BRUDP/Media Perf Snapshots & Noise Counters", TestAsyncLoggerAndUdpPerfSnapshotsAsync);
         await RunTestAsync("31. [Games-Tetris] 10/16/20 Widths, 7-Bag Seed, Garbage Rise/Holes, AI & SQLite Scores", TestTetrisEngineAiAndScores);
         await RunTestAsync("32. [Games-PvP] Encrypted Game Invite/Accept/Start/Sync/Attack/Event/Leave Roundtrip", TestGamePvpSignalingAndAttackAsync);
+        await RunTestAsync("33. [Games-Advanced] Dynamic Drought RNG, Smart Shift Conservation, AI Hint, Debuffs & Wide Rules", TestTetrisAdvancedMechanics);
 
         Console.WriteLine();
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
@@ -2417,6 +2418,84 @@ internal static class Program
         {
             SqliteDatabaseStoreCleanup(dirA);
             SqliteDatabaseStoreCleanup(dirB);
+        }
+    }
+
+    private static void TestTetrisAdvancedMechanics()
+    {
+        // 1. Dynamic drought-boost RNG: fair identical seed & hard pity gap <= 11
+        var r1 = new TetrisEngine(new TetrisConfig(Width: 10, Height: 20, Seed: 778899, RngMode: PieceRngMode.DynamicDroughtBoost));
+        var r2 = new TetrisEngine(new TetrisConfig(Width: 10, Height: 20, Seed: 778899, RngMode: PieceRngMode.DynamicDroughtBoost));
+        var lastSeen = new int[8];
+        int maxGap = 0;
+        for (int i = 1; i <= 250; i++)
+        {
+            Assert(r1.ActiveKind == r2.ActiveKind, $"Dynamic RNG must stay deterministic for shared seed at piece {i}");
+            int k = (int)r1.ActiveKind;
+            if (lastSeen[k] > 0)
+                maxGap = Math.Max(maxGap, i - lastSeen[k]);
+            lastSeen[k] = i;
+            r1.HardDrop();
+            r2.HardDrop();
+            if (r1.IsGameOver) { r1.Reset(778899 + i); r2.Reset(778899 + i); Array.Clear(lastSeen); }
+        }
+        Assert(maxGap <= TetrisEngine.HardDroughtPity + 2, $"Dynamic drought pity violated (maxGap={maxGap})");
+
+        // 2. Configurable SHIFT charges (default 3, custom up to 99): exact block conservation + rigid group + charge depletion
+        var shiftEng = new TetrisEngine(new TetrisConfig(Width: 16, Height: 20, Seed: 31415, EnableSpecialBlocks: true));
+        Assert(shiftEng.MaxShiftCharges == 3 && shiftEng.ShiftsRemaining == 3, "Default Shift charges must be 3");
+        shiftEng.ReceiveGarbage(4);
+        shiftEng.HardDrop();
+        int countBefore = shiftEng.CreateSnapshot().VisibleCells.Count(c => c != 0);
+        Assert(countBefore >= 20, $"Expected enough settled blocks before Shift, got {countBefore}");
+
+        var shiftEv = shiftEng.TryShiftBoard();
+        Assert(shiftEv is not null, "1st Shift must succeed");
+        Assert(shiftEng.ShiftsRemaining == 2 && shiftEng.ShiftAvailable, "2 Shift charges should remain after 1st use");
+        Assert(shiftEv!.Moves.Length == countBefore, $"Shift move count ({shiftEv.Moves.Length}) must equal block count ({countBefore})");
+        int countAfter = shiftEng.CreateSnapshot().VisibleCells.Count(c => c != 0);
+        Assert(countAfter == countBefore, $"Shift must conserve total block count (before={countBefore}, after={countAfter})");
+        Assert(shiftEv.OpportunityRows.Length >= 1, "Smart Shift should create at least 1 near-clear opportunity row");
+        // Verify rigid-shape preservation: intact 4-cell group keeps identical cell count & outside-frame float coords
+        var intactGroup = shiftEv.Moves.GroupBy(m => m.GroupId).FirstOrDefault(g => g.Count() == 4);
+        Assert(intactGroup is not null, "Shift must preserve intact 4-cell tetromino as one rigid group");
+        var firstMove = intactGroup!.First();
+        Assert(intactGroup!.All(m => m.FloatXNorm == firstMove.FloatXNorm && m.FloatYNorm == firstMove.FloatYNorm),
+            "All cells of an intact shifted piece must share the same outside-frame float anchor");
+        Assert(shiftEng.TryShiftBoard() is not null && shiftEng.ShiftsRemaining == 1, "2nd Shift must succeed");
+        Assert(shiftEng.TryShiftBoard() is not null && shiftEng.ShiftsRemaining == 0 && !shiftEng.ShiftAvailable, "3rd Shift must exhaust charges");
+        Assert(shiftEng.TryShiftBoard() is null, "4th Shift must be rejected after exhausting 3 charges");
+
+        // Custom 99 Shift charges check
+        var shift99 = new TetrisEngine(new TetrisConfig(Width: 10, Height: 20, Seed: 123, MaxShiftCharges: 99));
+        Assert(shift99.MaxShiftCharges == 99 && shift99.ShiftsRemaining == 99, "Custom 99 Shift charges must be preserved");
+
+        // 3. Debuffs (SpeedSpike & LockHold) and decay
+        double baseGrav = shiftEng.GetGravityIntervalMs();
+        shiftEng.ApplyDebuff(GameSkillKind.SpeedSpike, 3.0);
+        Assert(shiftEng.GetGravityIntervalMs() < baseGrav * 0.6, "SpeedSpike must accelerate gravity");
+        shiftEng.ApplyDebuff(GameSkillKind.LockHold, 2.0);
+        Assert(!shiftEng.TryHold(), "LockHold must block Hold");
+        for (int t = 0; t < 40; t++) shiftEng.Tick(100);
+        Assert(shiftEng.HoldLockedSec == 0 && shiftEng.SpeedSpikeSec == 0, "Debuffs must decay cleanly to 0");
+
+        // 4. Pure Master AI Hint (allowErrors: false) works across 10/16/20 cols
+        var rng = new Random(1);
+        foreach (int w in new[] { 10, 16, 20 })
+        {
+            var hintEng = new TetrisEngine(new TetrisConfig(
+                Width: w, Height: 20, Seed: 555 + w,
+                RngMode: PieceRngMode.DynamicDroughtBoost,
+                EnableSkillsAndZone: true, EnableSpecialBlocks: true,
+                EnableCascadeGravity: true, EnablePartialClear: w >= 16));
+            var hint = TetrisAiPlayer.ChooseBestMove(hintEng, TetrisAiDifficulty.Master, rng, allowHold: hintEng.CanHoldNow, allowErrors: false);
+            Assert(!hint.IsBlunder && hint.Score > double.NegativeInfinity, $"Valid optimal AI hint required for width {w}");
+            // After pressing Hold, hint must NEVER keep suggesting Hold again for the previous piece
+            Assert(hintEng.TryHold(), $"Hold should succeed on width {w}");
+            Assert(!hintEng.CanHoldNow, $"CanHoldNow must be false right after Hold on width {w}");
+            var postHoldHint = TetrisAiPlayer.ChooseBestMove(hintEng, TetrisAiDifficulty.Master, rng, allowHold: hintEng.CanHoldNow, allowErrors: false);
+            Assert(!postHoldHint.UseHold, $"Post-Hold hint must NOT suggest holding previous piece again on width {w}");
+            for (int step = 0; step < 12; step++) hintEng.HardDrop();
         }
     }
 }

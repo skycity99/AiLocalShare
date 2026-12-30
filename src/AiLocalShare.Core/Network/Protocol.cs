@@ -372,6 +372,12 @@ public sealed class GameInvitePayload
     public int BoardHeight { get; set; } = 20;
     public int StartLevel { get; set; } = 1;
     public int Seed { get; set; }
+    public int RngMode { get; set; }
+    public bool EnableSkillsAndZone { get; set; } = true;
+    public bool EnableSpecialBlocks { get; set; } = true;
+    public bool EnableCascadeGravity { get; set; }
+    public bool EnablePartialClear { get; set; }
+    public int MaxShiftCharges { get; set; } = 3;
 }
 
 public sealed class GameAcceptPayload
@@ -399,6 +405,12 @@ public sealed class GameStartPayload
     public int StartLevel { get; set; } = 1;
     public int Seed { get; set; }
     public long StartUnixMs { get; set; }
+    public int RngMode { get; set; }
+    public bool EnableSkillsAndZone { get; set; } = true;
+    public bool EnableSpecialBlocks { get; set; } = true;
+    public bool EnableCascadeGravity { get; set; }
+    public bool EnablePartialClear { get; set; }
+    public int MaxShiftCharges { get; set; } = 3;
 }
 
 public sealed class GameStateSyncPayload
@@ -407,17 +419,30 @@ public sealed class GameStateSyncPayload
     public int Width { get; set; }
     public int Height { get; set; }
     public string CellsBase64 { get; set; } = string.Empty;
+    public string? SpecialCellsBase64 { get; set; }
     public int ActiveKind { get; set; }
     public int ActiveRotation { get; set; }
     public int ActiveX { get; set; }
     public int ActiveY { get; set; }
     public int GhostY { get; set; }
+    public int ActiveSpecialKind { get; set; }
+    public int ActiveSpecialCellIndex { get; set; } = -1;
     public int HoldKind { get; set; }
     public int Score { get; set; }
     public int Lines { get; set; }
     public int Level { get; set; }
     public int Combo { get; set; }
     public int PendingGarbage { get; set; }
+    public int Energy { get; set; }
+    public bool ShiftAvailable { get; set; } = true;
+    public int ShiftsRemaining { get; set; } = 3;
+    public bool IsZoneActive { get; set; }
+    public double ZoneTimeRemainingSec { get; set; }
+    public int ZoneBankedLines { get; set; }
+    public bool IsBackToBack { get; set; }
+    public double SpeedSpikeSec { get; set; }
+    public double BlindNextSec { get; set; }
+    public double HoldLockedSec { get; set; }
     public bool IsGameOver { get; set; }
 }
 
@@ -432,8 +457,10 @@ public sealed class GameAttackPayload
 public sealed class GameEventPayload
 {
     public string MatchId { get; set; } = string.Empty;
-    public string EventType { get; set; } = string.Empty; // "GameOver" | "LineClear" | "GarbageApplied"
+    public string EventType { get; set; } = string.Empty; // "GameOver" | "LineClear" | "GarbageApplied" | "Shift" | "Skill" | "Zone"
     public int Value { get; set; }
+    public double DurationSec { get; set; }
+    public string? JsonData { get; set; }
     public int FinalScore { get; set; }
     public int FinalLines { get; set; }
 }

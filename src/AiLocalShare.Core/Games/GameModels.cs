@@ -36,6 +36,30 @@ public enum GameVfxPreset
     Ultra = 3
 }
 
+public enum PieceRngMode
+{
+    DynamicDroughtBoost = 0,
+    ClassicSevenBag = 1
+}
+
+public enum SpecialCellKind : byte
+{
+    None = 0,
+    Bomb3x3 = 1,
+    CrossLaser = 2,
+    PurifyCore = 3
+}
+
+public enum GameSkillKind : byte
+{
+    None = 0,
+    ClearBottom = 1,
+    SpeedSpike = 2,
+    BlindNext = 3,
+    LockHold = 4,
+    Zone = 5
+}
+
 public enum TetrominoKind : byte
 {
     None = 0,
@@ -53,7 +77,13 @@ public sealed record TetrisConfig(
     int Width = 10,
     int Height = 20,
     int StartLevel = 1,
-    int Seed = 0)
+    int Seed = 0,
+    PieceRngMode RngMode = PieceRngMode.DynamicDroughtBoost,
+    bool EnableSkillsAndZone = true,
+    bool EnableSpecialBlocks = true,
+    bool EnableCascadeGravity = false,
+    bool EnablePartialClear = false,
+    int MaxShiftCharges = 3)
 {
     public static int NormalizeWidth(int width) => width switch
     {
@@ -70,7 +100,27 @@ public sealed record ActivePieceState(
     int Rotation,
     int X,
     int Y,
-    int GhostY);
+    int GhostY,
+    SpecialCellKind SpecialKind = SpecialCellKind.None,
+    int SpecialCellIndex = -1);
+
+public sealed record ShiftBlockMove(
+    int FromX,
+    int FromY,
+    int ToX,
+    int ToY,
+    byte ColorId,
+    SpecialCellKind SpecialKind,
+    double DelayNorm,
+    double ArcOffset,
+    int GroupId = 0,
+    double FloatXNorm = 0,
+    double FloatYNorm = 0,
+    double TargetRotationDeg = 0);
+
+public sealed record TetrisShiftEvent(
+    ShiftBlockMove[] Moves,
+    int[] OpportunityRows);
 
 public sealed record TetrisSnapshot(
     int Width,
@@ -85,14 +135,31 @@ public sealed record TetrisSnapshot(
     int Combo,
     int PendingGarbage,
     bool IsGameOver,
-    bool IsPaused);
+    bool IsPaused,
+    byte[]? SpecialCells = null,
+    int Energy = 0,
+    bool ShiftAvailable = true,
+    bool IsZoneActive = false,
+    double ZoneTimeRemainingSec = 0,
+    int ZoneBankedLines = 0,
+    bool IsBackToBack = false,
+    double SpeedSpikeSec = 0,
+    double BlindNextSec = 0,
+    double HoldLockedSec = 0,
+    int LastChainCount = 0,
+    int ShiftsRemaining = 3);
 
 public sealed record TetrisClearedLineEvent(
     int[] VisibleRows,
     byte[][] RowColors,
     int Combo,
     int LineCount,
-    int AttackLines);
+    int AttackLines,
+    bool IsTSpin = false,
+    bool IsBackToBack = false,
+    bool IsCounterBonus = false,
+    int ChainCount = 0,
+    string? SpecialLabel = null);
 
 public sealed record TetrisLockEvent(
     TetrominoKind Kind,
@@ -103,7 +170,7 @@ public sealed record GameScoreRecord(
     long Id,
     string GameKind,
     int BoardWidth,
-    string Mode,       // "Solo", "AiEasy", "AiMedium", "AiHard", "AiMaster", "Pvp"
+    string Mode,
     int Score,
     int Lines,
     int Level,

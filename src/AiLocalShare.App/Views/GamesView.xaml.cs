@@ -51,6 +51,8 @@ public partial class GamesView : WpfUserControl
         vm.AttackBeamVisual += OnAttackBeam;
         vm.GarbageFlashVisual += OnGarbageFlash;
         vm.LevelShiftVisual += OnLevelShift;
+        vm.ShiftVisual += OnShiftVisual;
+        vm.SkillBannerVisual += OnSkillBannerVisual;
         vm.StageConfigChanged += OnStageConfigChanged;
         vm.FocusStageRequested += OnFocusStageRequested;
         vm.PropertyChanged += OnVmPropertyChanged;
@@ -65,6 +67,8 @@ public partial class GamesView : WpfUserControl
         vm.AttackBeamVisual -= OnAttackBeam;
         vm.GarbageFlashVisual -= OnGarbageFlash;
         vm.LevelShiftVisual -= OnLevelShift;
+        vm.ShiftVisual -= OnShiftVisual;
+        vm.SkillBannerVisual -= OnSkillBannerVisual;
         vm.StageConfigChanged -= OnStageConfigChanged;
         vm.FocusStageRequested -= OnFocusStageRequested;
         vm.PropertyChanged -= OnVmPropertyChanged;
@@ -89,6 +93,14 @@ public partial class GamesView : WpfUserControl
         NeonStage.EnableSweepAndRings = vm.EnableSweepAndRings;
         NeonStage.EnableChromaticSplit = vm.EnableChromaticSplit;
         NeonStage.EnableZAxisShards = vm.EnableZAxisShards;
+        NeonStage.ShowAiHint = vm.ShowAiHint;
+        NeonStage.AiHintPlan = vm.AiHintPlan;
+        NeonStage.AiHintPieceKind = vm.AiHintPieceKind;
+        NeonStage.AiHintSourceActiveKind = vm.AiHintSourceActiveKind;
+        NeonStage.AiSuggestHold = vm.AiSuggestHold;
+        NeonStage.AiSuggestHoldKind = vm.AiSuggestHoldKind;
+        NeonStage.AiSuggestHoldDelta = vm.AiSuggestHoldDelta;
+        NeonStage.EnableSkillsUi = vm.EnableSkillsAndZone;
     }
 
     private void OnVmPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -124,6 +136,12 @@ public partial class GamesView : WpfUserControl
 
     private void OnLevelShift()
         => NeonStage.TriggerLevelShift();
+
+    private void OnShiftVisual(bool isLeft, Core.Games.TetrisShiftEvent ev)
+        => NeonStage.TriggerShiftAnimation(isLeft, ev);
+
+    private void OnSkillBannerVisual(bool isLeft, string text, System.Windows.Media.Color color)
+        => NeonStage.TriggerSkillBanner(isLeft, text, color);
 
     private void OnControlPreviewKeyDown(object sender, WpfKeyEventArgs e)
     {

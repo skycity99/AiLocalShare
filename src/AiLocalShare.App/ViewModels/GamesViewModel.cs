@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Text.Json;
 using System.Windows.Input;
 using System.Windows.Threading;
 using AiLocalShare.App.Localization;
@@ -45,6 +46,12 @@ public sealed record GameVfxPresetOption(GameVfxPreset Preset, string LabelKey)
     public override string ToString() => Label;
 }
 
+public sealed record GameRngModeOption(PieceRngMode Mode, string LabelKey)
+{
+    public string Label => LocalizationService.Instance[LabelKey];
+    public override string ToString() => Label;
+}
+
 public sealed class GamesViewModel : ObservableObject, IDisposable
 {
     private readonly LanMessengerEngine _engine;
@@ -57,6 +64,8 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
     private TetrisEngine? _localEngine;
     private TetrisEngine? _aiEngine;
     private TetrisAiPlayer? _aiPlayer;
+    private TetrisAiPlayer? _autoPlayAiPlayer;
+    private bool _usedLocalAutoPlay;
     private TetrisSnapshot? _remoteSnapshot;
     private TetrisSnapshot? _cachedLocalSnap;
     private TetrisSnapshot? _cachedRightSnap;
@@ -77,7 +86,23 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
     private double _countdownRemaining;
     private double _syncAccumulatorMs;
     private double _hitStopRemainingMs;
+    private double _shiftFreezeRemainingMs;
     private long _pendingStartUnixMs;
+    private readonly Random _hintRng = new(1);
+    private AiMovePlan? _aiHintPlan;
+    private TetrominoKind _aiHintPieceKind;
+    private TetrominoKind _aiHintSourceActiveKind;
+    private bool _aiHintCanHoldState;
+    private TetrominoKind _aiHintHoldKindState;
+    private bool _aiSuggestHold;
+    private TetrominoKind _aiSuggestHoldKind;
+    private double _aiSuggestHoldDelta;
+    private PieceRngMode _activeRngMode = PieceRngMode.DynamicDroughtBoost;
+    private bool _activeSkillsEnabled = true;
+    private bool _activeSpecialsEnabled = true;
+    private bool _activeCascadeEnabled;
+    private bool _activePartialClearEnabled;
+    private int _activeMaxShiftCharges = 3;
 
     // Keyboard DAS / ARR state
     private bool _keyLeftHeld;
@@ -119,6 +144,12 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
         new(GameVfxPreset.Standard, "Games.VfxStandard"),
         new(GameVfxPreset.NeonOverdrive, "Games.VfxNeonOverdrive"),
         new(GameVfxPreset.Ultra, "Games.VfxUltra")
+    ];
+
+    public GameRngModeOption[] RngModeOptions { get; } =
+    [
+        new(PieceRngMode.DynamicDroughtBoost, "Games.RngDynamic"),
+        new(PieceRngMode.ClassicSevenBag, "Games.RngClassicBag")
     ];
 
     public ObservableCollection<PeerViewModel> OnlinePeers => _host.Peers;
@@ -308,6 +339,190 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
         set => SetProperty(ref _enableHitStop, value);
     }
 
+    // Gameplay Enhancement Settings
+    private PieceRngMode _selectedRngMode = PieceRngMode.DynamicDroughtBoost;
+    public PieceRngMode SelectedRngMode
+    {
+        get => _selectedRngMode;
+        set => SetProperty(ref _selectedRngMode, value);
+    }
+
+    private bool _enableSkillsAndZone = true;
+    public bool EnableSkillsAndZone
+    {
+        get => _enableSkillsAndZone;
+        set => SetProperty(ref _enableSkillsAndZone, value);
+    }
+
+    private bool _enableSpecialBlocks = true;
+    public bool EnableSpecialBlocks
+    {
+        get => _enableSpecialBlocks;
+        set => SetProperty(ref _enableSpecialBlocks, value);
+    }
+
+    private bool _enableCascadeGravity;
+    public bool EnableCascadeGravity
+    {
+        get => _enableCascadeGravity;
+        set => SetProperty(ref _enableCascadeGravity, value);
+    }
+
+    private bool _enablePartialClear;
+    public bool EnablePartialClear
+    {
+        get => _enablePartialClear;
+        set => SetProperty(ref _enablePartialClear, value);
+    }
+
+    private int _selectedShiftCharges = 3;
+    public int SelectedShiftCharges
+    {
+        get => _selectedShiftCharges;
+        set => SetProperty(ref _selectedShiftCharges, Math.Clamp(value, 0, 99));
+    }
+
+    private bool _enableLocalAiPlay;
+    public bool EnableLocalAiPlay
+    {
+        get => _enableLocalAiPlay;
+        set
+        {
+            if (SetProperty(ref _enableLocalAiPlay, value))
+            {
+                if (value && SessionState is GameSessionState.Playing or GameSessionState.Countdown)
+                {
+                    _usedLocalAutoPlay = true;
+                    _autoPlayAiPlayer?.Reset();
+                }
+                OnPropertyChanged(nameof(LocalTitle));
+                StageConfigChanged?.Invoke();
+            }
+        }
+    }
+
+    private TetrisAiDifficulty _localAiPlayDifficulty = TetrisAiDifficulty.Hard;
+    public TetrisAiDifficulty LocalAiPlayDifficulty
+    {
+        get => _localAiPlayDifficulty;
+        set
+        {
+            if (SetProperty(ref _localAiPlayDifficulty, value))
+            {
+                if (_autoPlayAiPlayer is not null)
+                    _autoPlayAiPlayer.Difficulty = value;
+                OnPropertyChanged(nameof(LocalTitle));
+                StageConfigChanged?.Invoke();
+            }
+        }
+    }
+
+    private bool _showAiHint;
+    public bool ShowAiHint
+    {
+        get => _showAiHint;
+        set
+        {
+            if (SetProperty(ref _showAiHint, value))
+            {
+                if (value) RecomputeAiHint();
+                else ClearAiHint();
+                StageConfigChanged?.Invoke();
+            }
+        }
+    }
+
+    public AiMovePlan? AiHintPlan => _aiHintPlan;
+    public TetrominoKind AiHintPieceKind => _aiHintPieceKind;
+    public TetrominoKind AiHintSourceActiveKind => _aiHintSourceActiveKind;
+    public bool AiSuggestHold
+    {
+        get => _aiSuggestHold;
+        private set => SetProperty(ref _aiSuggestHold, value);
+    }
+    public TetrominoKind AiSuggestHoldKind => _aiSuggestHoldKind;
+    public double AiSuggestHoldDelta => _aiSuggestHoldDelta;
+
+    private int _currentEnergy;
+    public int CurrentEnergy
+    {
+        get => _currentEnergy;
+        private set
+        {
+            if (SetProperty(ref _currentEnergy, value))
+            {
+                OnPropertyChanged(nameof(IsZoneReady));
+                OnPropertyChanged(nameof(EnergyLabel));
+                OnPropertyChanged(nameof(ZoneChargeFraction));
+                OnPropertyChanged(nameof(CanUseClearBottom));
+                OnPropertyChanged(nameof(CanUseSpeedSpike));
+                OnPropertyChanged(nameof(CanUseBlindNext));
+                OnPropertyChanged(nameof(CanUseLockHold));
+            }
+        }
+    }
+    public string EnergyLabel => IsZoneActive ? $"ZONE {_localEngine?.ZoneTimeRemainingSec ?? 0:0.0}s" : $"{CurrentEnergy}%";
+    public double ZoneChargeFraction => IsZoneActive
+        ? Math.Clamp((_localEngine?.ZoneTimeRemainingSec ?? 0) / TetrisEngine.ZoneDurationSec, 0, 1)
+        : Math.Clamp(CurrentEnergy / 100.0, 0, 1);
+    public bool IsZoneReady => _activeSkillsEnabled && CurrentEnergy >= 100 && !IsZoneActive;
+    public bool CanUseClearBottom => _activeSkillsEnabled && CurrentEnergy >= 50 && SessionState == GameSessionState.Playing;
+    public bool CanUseSpeedSpike => _activeSkillsEnabled && CurrentEnergy >= 40 && SessionState == GameSessionState.Playing && ShowOpponentBoard;
+    public bool CanUseBlindNext => _activeSkillsEnabled && CurrentEnergy >= 35 && SessionState == GameSessionState.Playing && ShowOpponentBoard;
+    public bool CanUseLockHold => _activeSkillsEnabled && CurrentEnergy >= 35 && SessionState == GameSessionState.Playing && ShowOpponentBoard;
+
+    private bool _isShiftAvailable = true;
+    public bool IsShiftAvailable
+    {
+        get => _isShiftAvailable;
+        private set { if (SetProperty(ref _isShiftAvailable, value)) OnPropertyChanged(nameof(ShiftButtonText)); }
+    }
+
+    private int _shiftsRemaining = 3;
+    public int ShiftsRemaining
+    {
+        get => _shiftsRemaining;
+        private set
+        {
+            if (SetProperty(ref _shiftsRemaining, value))
+            {
+                IsShiftAvailable = value > 0;
+                OnPropertyChanged(nameof(ShiftButtonText));
+            }
+        }
+    }
+
+    public string ShiftButtonText
+    {
+        get
+        {
+            if (ShiftsRemaining <= 0) return "✓ SHIFT 已用完";
+            if (_activeMaxShiftCharges <= 3 && ShiftsRemaining <= 3)
+            {
+                int filled = ShiftsRemaining;
+                int empty = Math.Max(0, _activeMaxShiftCharges - filled);
+                return $"SHIFT [Q] {new string('●', filled)}{new string('○', empty)}";
+            }
+            return $"SHIFT [Q] ×{ShiftsRemaining}";
+        }
+    }
+
+    private bool _isZoneActive;
+    public bool IsZoneActive
+    {
+        get => _isZoneActive;
+        private set { if (SetProperty(ref _isZoneActive, value)) { OnPropertyChanged(nameof(IsZoneReady)); OnPropertyChanged(nameof(EnergyLabel)); } }
+    }
+
+    private bool _isNextBlinded;
+    public bool IsNextBlinded
+    {
+        get => _isNextBlinded;
+        private set => SetProperty(ref _isNextBlinded, value);
+    }
+
+    public bool ShowSkillsToolbar => IsInMatch && _activeSkillsEnabled;
+
     private void ApplyVfxPreset(GameVfxPreset preset)
     {
         switch (preset)
@@ -446,7 +661,9 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
     public bool ShowPureSoloCard => IsInMatch && !_isPvp && !_isAiEnabledInMatch;
     public bool CanPause => SessionState == GameSessionState.Playing && !_isPvp;
     public bool IsPvpMatch => _isPvp;
-    public string LocalTitle => _engine.Settings.DisplayName;
+    public string LocalTitle => EnableLocalAiPlay
+        ? $"{_engine.Settings.DisplayName}  [AUTO · {GetAiLabel(LocalAiPlayDifficulty)}]"
+        : _engine.Settings.DisplayName;
     public string OpponentTitle => _isPvp ? _activeOpponentName : (_isAiEnabledInMatch ? $"AI ({GetAiLabel(_activeAiDiff)})" : string.Empty);
     public string OpponentBadge => _isPvp ? "PVP" : (_isAiEnabledInMatch ? "AI" : string.Empty);
 
@@ -455,6 +672,8 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
     public event Action<bool, int, byte>? AttackBeamVisual;
     public event Action<bool, int>? GarbageFlashVisual;
     public event Action? LevelShiftVisual;
+    public event Action<bool, TetrisShiftEvent>? ShiftVisual;
+    public event Action<bool, string, System.Windows.Media.Color>? SkillBannerVisual;
     public event Action? StageConfigChanged;
     public event Action? FocusStageRequested;
 
@@ -468,6 +687,10 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
     public ICommand SetWidthCommand { get; }
     public ICommand SetLayoutRatioCommand { get; }
     public ICommand TestVfxCommand { get; }
+    public ICommand TriggerShiftCommand { get; }
+    public ICommand TriggerZoneCommand { get; }
+    public ICommand TriggerSkillCommand { get; }
+    public ICommand ToggleAiHintCommand { get; }
     public ICommand RefreshStatsCommand { get; }
 
     public GamesViewModel(LanMessengerEngine engine, MainViewModel host)
@@ -504,6 +727,14 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
             int lines = p is int n ? n : (p is string s && int.TryParse(s, out int pn) ? pn : 4);
             TriggerPreviewVfx(Math.Clamp(lines, 1, 4));
         });
+        TriggerShiftCommand = new RelayCommand(_ => ExecuteLocalShift());
+        TriggerZoneCommand = new RelayCommand(_ => ExecuteLocalZone());
+        TriggerSkillCommand = new RelayCommand(p =>
+        {
+            if (p is GameSkillKind sk) ExecuteLocalSkill(sk);
+            else if (p is string s && Enum.TryParse<GameSkillKind>(s, out var parsed)) ExecuteLocalSkill(parsed);
+        });
+        ToggleAiHintCommand = new RelayCommand(_ => ShowAiHint = !ShowAiHint);
         RefreshStatsCommand = new RelayCommand(_ => RefreshStats());
 
         _engine.GameInviteReceived += OnGameInviteReceived;
@@ -527,6 +758,7 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(AiDifficultyOptions));
         OnPropertyChanged(nameof(LayoutOptions));
         OnPropertyChanged(nameof(VfxPresetOptions));
+        OnPropertyChanged(nameof(RngModeOptions));
         OnPropertyChanged(nameof(OpponentTitle));
         UpdateRematchButtonLabel();
     }
@@ -560,6 +792,12 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
         _activeBoardWidth = SelectedWidth;
         _activeStartLevel = SelectedStartLevel;
         _activeSeed = Random.Shared.Next(1, int.MaxValue);
+        _activeRngMode = SelectedRngMode;
+        _activeSkillsEnabled = EnableSkillsAndZone;
+        _activeSpecialsEnabled = EnableSpecialBlocks;
+        _activeCascadeEnabled = EnableCascadeGravity;
+        _activePartialClearEnabled = EnablePartialClear && SelectedWidth >= 16;
+        _activeMaxShiftCharges = SelectedShiftCharges;
         IsBrudpWarning = false;
 
         BeginMatch(_activeBoardWidth, 20, _activeStartLevel, _activeSeed, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 2600);
@@ -586,6 +824,12 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
         _activeBoardWidth = SelectedWidth;
         _activeStartLevel = SelectedStartLevel;
         _activeSeed = seed;
+        _activeRngMode = SelectedRngMode;
+        _activeSkillsEnabled = EnableSkillsAndZone;
+        _activeSpecialsEnabled = EnableSpecialBlocks;
+        _activeCascadeEnabled = EnableCascadeGravity;
+        _activePartialClearEnabled = EnablePartialClear && SelectedWidth >= 16;
+        _activeMaxShiftCharges = SelectedShiftCharges;
         _isPvp = true;
         _isAiEnabledInMatch = false;
         IsBrudpWarning = peer.TransportMode == TransportMode.UdpBroadcast;
@@ -602,7 +846,13 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
                 BoardWidth = _activeBoardWidth,
                 BoardHeight = 20,
                 StartLevel = _activeStartLevel,
-                Seed = seed
+                Seed = seed,
+                RngMode = (int)_activeRngMode,
+                EnableSkillsAndZone = _activeSkillsEnabled,
+                EnableSpecialBlocks = _activeSpecialsEnabled,
+                EnableCascadeGravity = _activeCascadeEnabled,
+                EnablePartialClear = _activePartialClearEnabled,
+                MaxShiftCharges = _activeMaxShiftCharges
             });
         }
         catch (Exception ex)
@@ -630,20 +880,33 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
         {
             DetachEngineEvents();
 
-            _localEngine = new TetrisEngine(new TetrisConfig(width, height, startLevel, seed));
+            var cfg = new TetrisConfig(
+                width, height, startLevel, seed,
+                _activeRngMode, _activeSkillsEnabled, _activeSpecialsEnabled,
+                _activeCascadeEnabled, _activePartialClearEnabled, _activeMaxShiftCharges);
+            _localEngine = new TetrisEngine(cfg);
+            _autoPlayAiPlayer = new TetrisAiPlayer(_localEngine, LocalAiPlayDifficulty);
+            _autoPlayAiPlayer.Reset();
+            _usedLocalAutoPlay = EnableLocalAiPlay;
             _localEngine.LinesCleared += OnLocalLinesCleared;
             _localEngine.PieceLocked += OnLocalPieceLocked;
             _localEngine.AttackGenerated += OnLocalAttackGenerated;
+            _localEngine.SkillAttackTriggered += OnLocalSkillAttackTriggered;
+            _localEngine.ShiftTriggered += OnLocalShiftTriggered;
+            _localEngine.ZoneStateChanged += OnLocalZoneStateChanged;
             _localEngine.GarbageApplied += OnLocalGarbageApplied;
             _localEngine.LevelChanged += OnLocalLevelChanged;
+            _localEngine.BoardChanged += OnLocalBoardChanged;
             _localEngine.GameOverTriggered += OnLocalGameOver;
 
             if (_isAiEnabledInMatch && !_isPvp)
             {
-                _aiEngine = new TetrisEngine(new TetrisConfig(width, height, startLevel, seed ^ 0x51A7));
+                var aiCfg = cfg with { Seed = seed ^ 0x51A7 };
+                _aiEngine = new TetrisEngine(aiCfg);
                 _aiEngine.LinesCleared += OnAiLinesCleared;
                 _aiEngine.PieceLocked += OnAiPieceLocked;
                 _aiEngine.AttackGenerated += OnAiAttackGenerated;
+                _aiEngine.ShiftTriggered += OnAiShiftTriggered;
                 _aiEngine.GarbageApplied += OnAiGarbageApplied;
                 _aiEngine.GameOverTriggered += OnAiGameOver;
                 _aiPlayer = new TetrisAiPlayer(_aiEngine, _activeAiDiff);
@@ -660,6 +923,10 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
             _cachedRightSnap = _aiEngine?.CreateSnapshot() ?? _remoteSnapshot;
         }
 
+        _shiftFreezeRemainingMs = 0;
+        RecomputeAiHint();
+        OnPropertyChanged(nameof(ShowSkillsToolbar));
+
         _matchRecorded = false;
         _rematchSent = false;
         _rematchReceived = false;
@@ -668,6 +935,8 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
         LeftStatusOverlay = string.Empty;
         RightStatusOverlay = string.Empty;
         StatusMessage = string.Empty;
+        _shiftFreezeRemainingMs = 0;
+        ClearAiHint();
         ResetInputState();
 
         // Auto focus-self ratio when playing wide board vs opponent/AI so own board stays crisp & large
@@ -725,13 +994,28 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
             return;
         }
 
+        if (_shiftFreezeRemainingMs > 0)
+        {
+            _shiftFreezeRemainingMs = Math.Max(0, _shiftFreezeRemainingMs - deltaMs);
+            // Keep AI ticking smoothly if opponent AI is playing while player watches Shift!
+            lock (_stateLock)
+            {
+                _aiPlayer?.Tick(deltaMs);
+                _cachedRightSnap = _isAiEnabledInMatch ? _aiEngine?.CreateSnapshot() : _remoteSnapshot;
+            }
+            return;
+        }
+
         ProcessHeldKeys(deltaMs);
 
         TetrisSnapshot? localSnap;
         TetrisSnapshot? rightSnap;
         lock (_stateLock)
         {
-            _localEngine?.Tick(deltaMs);
+            if (EnableLocalAiPlay && _autoPlayAiPlayer is not null)
+                _autoPlayAiPlayer.Tick(deltaMs);
+            else
+                _localEngine?.Tick(deltaMs);
             _aiPlayer?.Tick(deltaMs);
             localSnap = _localEngine?.CreateSnapshot();
             rightSnap = _isAiEnabledInMatch ? _aiEngine?.CreateSnapshot() : _remoteSnapshot;
@@ -860,6 +1144,31 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
             case Key.RightShift:
                 if (!isRepeat) _localEngine.TryHold();
                 return true;
+            case Key.Q:
+                if (!isRepeat) ExecuteLocalShift();
+                return true;
+            case Key.E:
+                if (!isRepeat) ExecuteLocalZone();
+                return true;
+            case Key.H:
+                if (!isRepeat) ShowAiHint = !ShowAiHint;
+                return true;
+            case Key.D1:
+            case Key.NumPad1:
+                if (!isRepeat) ExecuteLocalSkill(GameSkillKind.ClearBottom);
+                return true;
+            case Key.D2:
+            case Key.NumPad2:
+                if (!isRepeat) ExecuteLocalSkill(GameSkillKind.SpeedSpike);
+                return true;
+            case Key.D3:
+            case Key.NumPad3:
+                if (!isRepeat) ExecuteLocalSkill(GameSkillKind.BlindNext);
+                return true;
+            case Key.D4:
+            case Key.NumPad4:
+                if (!isRepeat) ExecuteLocalSkill(GameSkillKind.LockHold);
+                return true;
             default:
                 return false;
         }
@@ -906,6 +1215,150 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
         if (_aiEngine is not null) _aiEngine.IsPaused = IsPaused;
         LeftStatusOverlay = IsPaused ? LocalizationService.Instance["Games.Paused"] : string.Empty;
         if (!IsPaused) FocusStageRequested?.Invoke();
+    }
+
+    private void ExecuteLocalShift()
+    {
+        if (SessionState != GameSessionState.Playing || IsPaused || _localEngine is null) return;
+        var ev = _localEngine.TryShiftBoard();
+        if (ev is null) return;
+        _shiftFreezeRemainingMs = 1480;
+        _cachedLocalSnap = _localEngine.CreateSnapshot();
+        SyncHudFromSnapshot(_cachedLocalSnap);
+    }
+
+    private void ExecuteLocalZone()
+    {
+        if (SessionState != GameSessionState.Playing || IsPaused || _localEngine is null) return;
+        _localEngine.TryActivateOrReleaseZone();
+        _cachedLocalSnap = _localEngine.CreateSnapshot();
+        SyncHudFromSnapshot(_cachedLocalSnap);
+    }
+
+    private void ExecuteLocalSkill(GameSkillKind skill)
+    {
+        if (SessionState != GameSessionState.Playing || IsPaused || _localEngine is null) return;
+        if (skill != GameSkillKind.ClearBottom && !ShowOpponentBoard) return;
+        _localEngine.TryUseSkill(skill);
+        _cachedLocalSnap = _localEngine.CreateSnapshot();
+        SyncHudFromSnapshot(_cachedLocalSnap);
+    }
+
+    private void OnLocalShiftTriggered(TetrisShiftEvent ev)
+    {
+        _shiftFreezeRemainingMs = 1480;
+        ShiftVisual?.Invoke(true, ev);
+        SkillBannerVisual?.Invoke(true, "SHIFT!", System.Windows.Media.Color.FromRgb(0, 245, 255));
+        if (_isPvp && _activeOpponentId is not null && _activeMatchId is not null)
+        {
+            _engine.SendGameEvent(_activeOpponentId, new GameEventPayload
+            {
+                MatchId = _activeMatchId,
+                EventType = "Shift",
+                JsonData = JsonSerializer.Serialize(ev)
+            });
+        }
+    }
+
+    private void OnAiShiftTriggered(TetrisShiftEvent ev)
+    {
+        ShiftVisual?.Invoke(false, ev);
+        SkillBannerVisual?.Invoke(false, "SHIFT!", System.Windows.Media.Color.FromRgb(0, 245, 255));
+    }
+
+    private void OnLocalZoneStateChanged(bool isActive, int banked)
+    {
+        IsZoneActive = isActive;
+        SkillBannerVisual?.Invoke(true, isActive ? "ZONE!" : $"ZONE ×{banked}!", System.Windows.Media.Color.FromRgb(255, 224, 80));
+        StageConfigChanged?.Invoke();
+    }
+
+    private void OnLocalSkillAttackTriggered(GameSkillKind skill, double durationSec)
+    {
+        string banner = skill switch
+        {
+            GameSkillKind.SpeedSpike => "×3 SPEED →",
+            GameSkillKind.BlindNext => "BLIND →",
+            GameSkillKind.LockHold => "LOCK HOLD →",
+            _ => string.Empty
+        };
+        if (!string.IsNullOrEmpty(banner))
+            SkillBannerVisual?.Invoke(false, banner, System.Windows.Media.Color.FromRgb(255, 90, 120));
+
+        if (_isAiEnabledInMatch && _aiEngine is not null)
+        {
+            _aiEngine.ApplyDebuff(skill, durationSec);
+        }
+        else if (_isPvp && _activeOpponentId is not null && _activeMatchId is not null)
+        {
+            _engine.SendGameEvent(_activeOpponentId, new GameEventPayload
+            {
+                MatchId = _activeMatchId,
+                EventType = "Skill",
+                Value = (int)skill,
+                DurationSec = durationSec
+            });
+        }
+    }
+
+    private void OnLocalBoardChanged()
+    {
+        RecomputeAiHint();
+    }
+
+    private void ClearAiHint()
+    {
+        _aiHintPlan = null;
+        _aiHintPieceKind = TetrominoKind.None;
+        _aiHintSourceActiveKind = TetrominoKind.None;
+        _aiHintCanHoldState = false;
+        _aiHintHoldKindState = TetrominoKind.None;
+        _aiSuggestHoldKind = TetrominoKind.None;
+        _aiSuggestHoldDelta = 0;
+        if (_aiSuggestHold)
+            AiSuggestHold = false;
+    }
+
+    private void RecomputeAiHint()
+    {
+        if (!ShowAiHint || _localEngine is null || _localEngine.IsGameOver || _localEngine.ActiveKind == TetrominoKind.None)
+        {
+            ClearAiHint();
+            StageConfigChanged?.Invoke();
+            return;
+        }
+
+        // Always clear previous piece's hint before computing fresh recommendation
+        ClearAiHint();
+
+        try
+        {
+            bool canHold = _localEngine.CanHoldNow;
+            // Board outline ALWAYS matches the currently falling piece 100% (allowHold: false)!
+            var currentPlan = TetrisAiPlayer.ChooseBestMove(_localEngine, TetrisAiDifficulty.Master, _hintRng, allowHold: false, allowErrors: false);
+            _aiHintPlan = currentPlan;
+            _aiHintSourceActiveKind = _localEngine.ActiveKind;
+            _aiHintPieceKind = _localEngine.ActiveKind;
+            _aiHintCanHoldState = canHold;
+            _aiHintHoldKindState = _localEngine.HoldKind;
+
+            // Separately check if pressing Hold yields a noticeably stronger move
+            if (canHold)
+            {
+                var withHoldPlan = TetrisAiPlayer.ChooseBestMove(_localEngine, TetrisAiDifficulty.Master, _hintRng, allowHold: true, allowErrors: false);
+                if (withHoldPlan.UseHold && withHoldPlan.Score > currentPlan.Score + 0.15)
+                {
+                    _aiSuggestHoldKind = _localEngine.HoldKind != TetrominoKind.None
+                        ? _localEngine.HoldKind
+                        : _localEngine.GetNextQueue().FirstOrDefault();
+                    _aiSuggestHoldDelta = withHoldPlan.Score - currentPlan.Score;
+                    AiSuggestHold = true;
+                }
+            }
+
+            StageConfigChanged?.Invoke();
+        }
+        catch { }
     }
 
     private void OnLocalLinesCleared(TetrisClearedLineEvent ev)
@@ -1053,7 +1506,9 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
         if (!_matchRecorded && _localEngine is not null)
         {
             _matchRecorded = true;
-            string mode = _isPvp ? "Pvp" : (_isAiEnabledInMatch ? $"Ai{_activeAiDiff}" : "Solo");
+            string mode = _isPvp ? (_usedLocalAutoPlay ? "AutoPvp" : "Pvp")
+                : (_isAiEnabledInMatch ? (_usedLocalAutoPlay ? $"AutoAi{_activeAiDiff}" : $"Ai{_activeAiDiff}")
+                : (_usedLocalAutoPlay ? "AutoSolo" : "Solo"));
             string? opp = _isPvp ? _activeOpponentName : (_isAiEnabledInMatch ? $"AI-{_activeAiDiff}" : null);
             try
             {
@@ -1096,7 +1551,13 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
                 BoardHeight = 20,
                 StartLevel = _activeStartLevel,
                 Seed = _activeSeed,
-                StartUnixMs = startUnix
+                StartUnixMs = startUnix,
+                RngMode = (int)_activeRngMode,
+                EnableSkillsAndZone = _activeSkillsEnabled,
+                EnableSpecialBlocks = _activeSpecialsEnabled,
+                EnableCascadeGravity = _activeCascadeEnabled,
+                EnablePartialClear = _activePartialClearEnabled,
+                MaxShiftCharges = _activeMaxShiftCharges
             }).ConfigureAwait(false);
             BeginMatch(_activeBoardWidth, 20, _activeStartLevel, _activeSeed, startUnix);
             return;
@@ -1163,6 +1624,8 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
         CenterOverlayText = string.Empty;
         LeftStatusOverlay = string.Empty;
         RightStatusOverlay = string.Empty;
+        _shiftFreezeRemainingMs = 0;
+        ClearAiHint();
         ResetInputState();
         SessionState = GameSessionState.Lobby;
         RefreshStats();
@@ -1192,10 +1655,27 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
     private void SyncHudFromSnapshot(TetrisSnapshot? snap)
     {
         if (snap is null) return;
+        // Guarantee hint never lags behind active piece or hold-state change
+        if (ShowAiHint && _localEngine is not null && !snap.IsGameOver)
+        {
+            var curActive = snap.Active?.Kind ?? TetrominoKind.None;
+            if (curActive != _aiHintSourceActiveKind || _localEngine.CanHoldNow != _aiHintCanHoldState || snap.HoldKind != _aiHintHoldKindState)
+                RecomputeAiHint();
+        }
+        else if (_aiHintPlan.HasValue)
+        {
+            ClearAiHint();
+            StageConfigChanged?.Invoke();
+        }
+
         CurrentScore = snap.Score;
         CurrentLines = snap.Lines;
         CurrentLevel = snap.Level;
         CurrentCombo = snap.Combo;
+        CurrentEnergy = snap.Energy;
+        ShiftsRemaining = snap.ShiftsRemaining;
+        IsZoneActive = snap.IsZoneActive;
+        IsNextBlinded = snap.BlindNextSec > 0;
         AttackSent = _localEngine?.TotalAttackSent ?? 0;
         HoldPiece = snap.HoldKind;
         Next1 = snap.NextQueue.Length > 0 ? snap.NextQueue[0] : TetrominoKind.None;
@@ -1212,17 +1692,30 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
             Width = snap.Width,
             Height = snap.Height,
             CellsBase64 = Convert.ToBase64String(snap.VisibleCells),
+            SpecialCellsBase64 = snap.SpecialCells is not null ? Convert.ToBase64String(snap.SpecialCells) : null,
             ActiveKind = (int)(snap.Active?.Kind ?? TetrominoKind.None),
             ActiveRotation = snap.Active?.Rotation ?? 0,
             ActiveX = snap.Active?.X ?? 0,
             ActiveY = snap.Active?.Y ?? 0,
             GhostY = snap.Active?.GhostY ?? 0,
+            ActiveSpecialKind = (int)(snap.Active?.SpecialKind ?? SpecialCellKind.None),
+            ActiveSpecialCellIndex = snap.Active?.SpecialCellIndex ?? -1,
             HoldKind = (int)snap.HoldKind,
             Score = snap.Score,
             Lines = snap.Lines,
             Level = snap.Level,
             Combo = snap.Combo,
             PendingGarbage = snap.PendingGarbage,
+            Energy = snap.Energy,
+            ShiftAvailable = snap.ShiftAvailable,
+            ShiftsRemaining = snap.ShiftsRemaining,
+            IsZoneActive = snap.IsZoneActive,
+            ZoneTimeRemainingSec = snap.ZoneTimeRemainingSec,
+            ZoneBankedLines = snap.ZoneBankedLines,
+            IsBackToBack = snap.IsBackToBack,
+            SpeedSpikeSec = snap.SpeedSpikeSec,
+            BlindNextSec = snap.BlindNextSec,
+            HoldLockedSec = snap.HoldLockedSec,
             IsGameOver = snap.IsGameOver
         });
     }
@@ -1301,7 +1794,13 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
                 BoardHeight = 20,
                 StartLevel = _activeStartLevel,
                 Seed = _activeSeed,
-                StartUnixMs = startUnix
+                StartUnixMs = startUnix,
+                RngMode = (int)_activeRngMode,
+                EnableSkillsAndZone = _activeSkillsEnabled,
+                EnableSpecialBlocks = _activeSpecialsEnabled,
+                EnableCascadeGravity = _activeCascadeEnabled,
+                EnablePartialClear = _activePartialClearEnabled,
+                MaxShiftCharges = _activeMaxShiftCharges
             });
 
             BeginMatch(_activeBoardWidth, 20, _activeStartLevel, _activeSeed, startUnix);
@@ -1335,6 +1834,12 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
             _activeBoardWidth = TetrisConfig.NormalizeWidth(start.BoardWidth);
             _activeStartLevel = Math.Clamp(start.StartLevel, 1, 10);
             _activeSeed = start.Seed;
+            _activeRngMode = (PieceRngMode)start.RngMode;
+            _activeSkillsEnabled = start.EnableSkillsAndZone;
+            _activeSpecialsEnabled = start.EnableSpecialBlocks;
+            _activeCascadeEnabled = start.EnableCascadeGravity;
+            _activePartialClearEnabled = start.EnablePartialClear;
+            _activeMaxShiftCharges = Math.Clamp(start.MaxShiftCharges, 0, 99);
             _isPvp = true;
             _isAiEnabledInMatch = false;
             _host.CurrentTab = NavTab.Games;
@@ -1355,13 +1860,30 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
             int expected = sync.Width * sync.Height;
             if (cells.Length != expected) return;
 
+            byte[]? specials = null;
+            if (!string.IsNullOrEmpty(sync.SpecialCellsBase64))
+            {
+                var sp = Convert.FromBase64String(sync.SpecialCellsBase64);
+                if (sp.Length == expected) specials = sp;
+            }
+
             var active = sync.ActiveKind > 0
-                ? new ActivePieceState((TetrominoKind)sync.ActiveKind, sync.ActiveRotation, sync.ActiveX, sync.ActiveY, sync.GhostY)
+                ? new ActivePieceState(
+                    (TetrominoKind)sync.ActiveKind,
+                    sync.ActiveRotation,
+                    sync.ActiveX,
+                    sync.ActiveY,
+                    sync.GhostY,
+                    (SpecialCellKind)sync.ActiveSpecialKind,
+                    sync.ActiveSpecialCellIndex)
                 : null;
 
             var snap = new TetrisSnapshot(
                 sync.Width, sync.Height, cells, active, (TetrominoKind)sync.HoldKind,
-                [], sync.Score, sync.Lines, sync.Level, sync.Combo, sync.PendingGarbage, sync.IsGameOver, false);
+                [], sync.Score, sync.Lines, sync.Level, sync.Combo, sync.PendingGarbage, sync.IsGameOver, false,
+                specials, sync.Energy, sync.ShiftAvailable, sync.IsZoneActive, sync.ZoneTimeRemainingSec,
+                sync.ZoneBankedLines, sync.IsBackToBack, sync.SpeedSpikeSec, sync.BlindNextSec, sync.HoldLockedSec,
+                0, sync.ShiftsRemaining);
 
             lock (_stateLock)
             {
@@ -1401,6 +1923,31 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
             {
                 _localEngine?.Stop();
                 FinishMatch(localWon: true);
+            }
+            else if (ge.EventType == "Shift" && !string.IsNullOrEmpty(ge.JsonData))
+            {
+                try
+                {
+                    var shiftEv = JsonSerializer.Deserialize<TetrisShiftEvent>(ge.JsonData);
+                    if (shiftEv is not null)
+                    {
+                        ShiftVisual?.Invoke(false, shiftEv);
+                        SkillBannerVisual?.Invoke(false, "SHIFT!", System.Windows.Media.Color.FromRgb(0, 245, 255));
+                    }
+                }
+                catch { }
+            }
+            else if (ge.EventType == "Skill" && SessionState == GameSessionState.Playing)
+            {
+                var sk = (GameSkillKind)ge.Value;
+                _localEngine?.ApplyDebuff(sk, ge.DurationSec > 0 ? ge.DurationSec : 4.0);
+                SkillBannerVisual?.Invoke(true, sk switch
+                {
+                    GameSkillKind.SpeedSpike => "×3 SPEED!",
+                    GameSkillKind.BlindNext => "BLIND!",
+                    GameSkillKind.LockHold => "HOLD LOCKED!",
+                    _ => "SKILL!"
+                }, System.Windows.Media.Color.FromRgb(255, 70, 100));
             }
         });
     }
@@ -1449,8 +1996,12 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
             _localEngine.LinesCleared -= OnLocalLinesCleared;
             _localEngine.PieceLocked -= OnLocalPieceLocked;
             _localEngine.AttackGenerated -= OnLocalAttackGenerated;
+            _localEngine.SkillAttackTriggered -= OnLocalSkillAttackTriggered;
+            _localEngine.ShiftTriggered -= OnLocalShiftTriggered;
+            _localEngine.ZoneStateChanged -= OnLocalZoneStateChanged;
             _localEngine.GarbageApplied -= OnLocalGarbageApplied;
             _localEngine.LevelChanged -= OnLocalLevelChanged;
+            _localEngine.BoardChanged -= OnLocalBoardChanged;
             _localEngine.GameOverTriggered -= OnLocalGameOver;
         }
         if (_aiEngine is not null)
@@ -1458,6 +2009,7 @@ public sealed class GamesViewModel : ObservableObject, IDisposable
             _aiEngine.LinesCleared -= OnAiLinesCleared;
             _aiEngine.PieceLocked -= OnAiPieceLocked;
             _aiEngine.AttackGenerated -= OnAiAttackGenerated;
+            _aiEngine.ShiftTriggered -= OnAiShiftTriggered;
             _aiEngine.GarbageApplied -= OnAiGarbageApplied;
             _aiEngine.GameOverTriggered -= OnAiGameOver;
         }
