@@ -247,6 +247,34 @@ public sealed class ReactionPillViewModel
     public BitmapSource ColorIcon => Views.ColorEmojiRenderer.Render(Emoji, 32);
 }
 
+public sealed class VoiceBarViewModel : ObservableObject
+{
+    public required double HeightPx { get; init; }
+    private bool _isPlayed;
+    public bool IsPlayed
+    {
+        get => _isPlayed;
+        set => SetProperty(ref _isPlayed, value);
+    }
+}
+
+public sealed class ChatSegmentViewModel
+{
+    public bool IsCodeBlock { get; init; }
+    public bool IsText => !IsCodeBlock;
+    public string Text { get; init; } = string.Empty;
+    public string Language { get; init; } = string.Empty;
+    public string LanguageLabel => string.IsNullOrWhiteSpace(Language) ? "TEXT" : Language.ToUpperInvariant();
+}
+
+public sealed class ChatLinkItem
+{
+    public required string Url { get; init; }
+    public required string DisplayHost { get; init; }
+    public required string TimestampText { get; init; }
+    public required string MessageId { get; init; }
+}
+
 public sealed class ChatMessageViewModel : ObservableObject
 {
     public ChatMessage Model { get; }
@@ -272,9 +300,157 @@ public sealed class ChatMessageViewModel : ObservableObject
     public bool IsRecalled => Model.IsRecalled;
     public bool IsNotRecalled => !Model.IsRecalled;
     public bool IsText => !IsRecalled && Model.Kind == ChatMessageKind.Text;
+    public bool IsVoice => !IsRecalled && Model.Kind == ChatMessageKind.Voice;
     public bool IsFileOrImage => !IsRecalled && Model.Kind is ChatMessageKind.File or ChatMessageKind.Image;
     public bool IsImage => !IsRecalled && Model.Kind == ChatMessageKind.Image && _thumbnail is not null;
     public bool CanRecall => Model.IsOutgoing && !Model.IsRecalled;
+    public bool CanEdit => Model.IsOutgoing && !Model.IsRecalled && Model.Kind == ChatMessageKind.Text;
+    public bool CanPin => !Model.IsRecalled && Model.Kind != ChatMessageKind.System;
+    public bool IsPinned => !Model.IsRecalled && Model.IsPinned;
+    public string PinMenuHeader => IsPinned ? "取消置頂" : "置頂訊息";
+    public bool IsEdited => !Model.IsRecalled && Model.EditedUtc.HasValue;
+    public string EditedLabel => IsEdited ? "(已編輯)" : string.Empty;
+
+    // Reply / Quote (Teams-style inner quote card)
+    public bool HasReply => !Model.IsRecalled && !string.IsNullOrWhiteSpace(Model.ReplyToMessageId);
+    public string? ReplyToMessageId => Model.ReplyToMessageId;
+    public string ReplySenderName => Model.ReplyToSenderName ?? string.Empty;
+    public string ReplyTimestampText => Model.ReplyToTimestampUtc.HasValue
+        ? Model.ReplyToTimestampUtc.Value.ToLocalTime().ToString("yyyy/MM/dd tt hh:mm", CultureInfo.InvariantCulture)
+        : string.Empty;
+    public string ReplyPreviewText => string.IsNullOrWhiteSpace(Model.ReplyToPreview)
+        ? (Model.ReplyToKind switch
+        {
+            ChatMessageKind.Image => "[圖片]",
+            ChatMessageKind.File => "[檔案]",
+            ChatMessageKind.Voice => "[語音訊息]",
+            _ => "此訊息已被收回"
+        })
+        : Model.ReplyToPreview;
+
+    // Highlight animation flag when jumping from quote card / pinned bar
+    private bool _isHighlighted;
+    public bool IsHighlighted
+    {
+        get => _isHighlighted;
+        set => SetProperty(ref _isHighlighted, value);
+    }
+
+    // Long message folding & Code Blocks (#5)
+    private bool _isExpanded;
+    public bool IsExpanded
+    {
+        get => _isExpanded;
+        set
+        {
+            if (SetProperty(ref _isExpanded, value))
+            {
+                OnPropertyChanged(nameof(DisplayText));
+                OnPropertyChanged(nameof(ExpandToggleLabel));
+                OnPropertyChanged(nameof(IsFolded));
+            }
+        }
+    }
+
+    public bool HasCodeBlocks => IsText && AiLocalShare.Core.Helpers.CodeBlockParser.ContainsCodeBlock(Model.Text);
+    public bool IsPlainStandardText => IsStandardText && !HasCodeBlocks;
+    public IReadOnlyList<ChatSegmentViewModel> Segments => HasCodeBlocks
+        ? AiLocalShare.Core.Helpers.CodeBlockParser.Parse(Model.Text)
+            .Select(s => new ChatSegmentViewModel { IsCodeBlock = s.IsCodeBlock, Text = s.Text, Language = s.Language })
+            .ToList()
+        : [];
+
+    public bool IsLongText => IsPlainStandardText && AiLocalShare.Core.Helpers.CodeBlockParser.IsLongMessage(Model.Text);
+    public bool IsFolded => IsLongText && !IsExpanded;
+    public string DisplayText => IsFolded
+        ? AiLocalShare.Core.Helpers.CodeBlockParser.BuildCollapsedPreview(Model.Text)
+        : Model.Text;
+    public string ExpandToggleLabel => IsExpanded ? "收合" : "展開全文";
+
+    // Voice message inline waveform playback (#4)
+    private IReadOnlyList<VoiceBarViewModel>? _voiceBars;
+    public IReadOnlyList<VoiceBarViewModel> VoiceBars
+    {
+        get
+        {
+            if (_voiceBars is not null) return _voiceBars;
+            float[] peaks = ParseWaveform(Model.VoiceWaveformJson);
+            _voiceBars = peaks.Select(p => new VoiceBarViewModel { HeightPx = Math.Max(4, Math.Round(p * 26)) }).ToList();
+            return _voiceBars;
+        }
+    }
+
+    private static float[] ParseWaveform(string? json)
+    {
+        if (!string.IsNullOrWhiteSpace(json))
+        {
+            try
+            {
+                var arr = System.Text.Json.JsonSerializer.Deserialize<float[]>(json);
+                if (arr is { Length: > 0 }) return arr;
+            }
+            catch { }
+        }
+        var fallback = new float[28];
+        for (int i = 0; i < fallback.Length; i++)
+            fallback[i] = 0.25f + 0.55f * (float)Math.Abs(Math.Sin(i * 0.55));
+        return fallback;
+    }
+
+    private bool _isVoicePlaying;
+    public bool IsVoicePlaying
+    {
+        get => _isVoicePlaying;
+        set
+        {
+            if (SetProperty(ref _isVoicePlaying, value))
+                OnPropertyChanged(nameof(VoicePlayButtonGlyph));
+        }
+    }
+    public string VoicePlayButtonGlyph => IsVoicePlaying ? "❚❚" : "▶";
+
+    private double _voiceProgressRatio;
+    public double VoiceProgressRatio
+    {
+        get => _voiceProgressRatio;
+        set
+        {
+            if (SetProperty(ref _voiceProgressRatio, Math.Clamp(value, 0, 1)))
+            {
+                if (_voiceBars is not null)
+                {
+                    int playedCount = (int)Math.Round(_voiceProgressRatio * _voiceBars.Count);
+                    for (int i = 0; i < _voiceBars.Count; i++)
+                        _voiceBars[i].IsPlayed = i < playedCount;
+                }
+                OnPropertyChanged(nameof(VoiceDurationText));
+            }
+        }
+    }
+
+    private double _voiceSpeed = 1.0;
+    public double VoiceSpeed
+    {
+        get => _voiceSpeed;
+        set
+        {
+            if (SetProperty(ref _voiceSpeed, value))
+                OnPropertyChanged(nameof(VoiceSpeedLabel));
+        }
+    }
+    public string VoiceSpeedLabel => $"{_voiceSpeed:0.#}x";
+
+    public string VoiceDurationText
+    {
+        get
+        {
+            double total = Model.VoiceDurationSeconds ?? 0;
+            if (total <= 0) return "0:00";
+            double shown = IsVoicePlaying ? total * _voiceProgressRatio : total;
+            var ts = TimeSpan.FromSeconds(Math.Max(0, shown));
+            return $"{(int)ts.TotalMinutes}:{ts.Seconds:00}";
+        }
+    }
     public bool IsTextFailed => Model.IsOutgoing && !Model.IsRecalled && Model.Kind == ChatMessageKind.Text && Model.DeliveryState == MessageDeliveryState.Failed;
     public bool CanResendAny => !Model.IsRecalled && (IsText || (Model.IsOutgoing && !string.IsNullOrWhiteSpace(Model.LocalFilePath)));
     public bool CanEditResend => (IsText && !IsRecalled) || (IsRecalled && !string.IsNullOrEmpty(RecalledDraftText));
@@ -396,6 +572,10 @@ public sealed class ChatMessageViewModel : ObservableObject
 
     public double ProgressPercent => Model.ProgressPercent;
     public bool IsTransferActive => Model.TransferState is TransferState.Queued or TransferState.Negotiating or TransferState.Transferring;
+    public bool IsTransferPaused => Model.TransferState == TransferState.Paused;
+    public bool IsTransferActiveOrPaused => IsTransferActive || IsTransferPaused;
+    public bool CanPauseTransfer => Model.TransferState is TransferState.Transferring or TransferState.Negotiating;
+    public bool CanResumeTransfer => Model.TransferState == TransferState.Paused;
     public bool IsTransferCompleted => Model.TransferState == TransferState.Completed;
     public bool IsTransferFailed => Model.TransferState is TransferState.Failed or TransferState.Cancelled;
     public bool CanResend => Model.IsOutgoing && Model.TransferState is TransferState.Failed or TransferState.Cancelled;
@@ -408,6 +588,7 @@ public sealed class ChatMessageViewModel : ObservableObject
             ? LocalizationService.Instance["Transfer.NegotiatingOutgoing"]
             : LocalizationService.Instance["Transfer.NegotiatingIncoming"],
         TransferState.Transferring => $"{Model.ProgressPercent:F0}% · {FormatHelpers.FormatSpeed(Model.BytesPerSecond)}",
+        TransferState.Paused => $"已暫停 · {Model.ProgressPercent:F0}%",
         TransferState.Completed => LocalizationService.Instance["Transfer.Completed"],
         TransferState.Cancelled => LocalizationService.Instance["Transfer.Cancelled"],
         TransferState.Failed => LocalizationService.Instance.Format("Transfer.FailedFormat", LocalizationService.Instance.TranslateCoreMessage(Model.TransferError)),
@@ -493,6 +674,7 @@ public sealed class TransferViewModel : ObservableObject
         TransferState.Queued => LocalizationService.Instance["Transfer.Queued"],
         TransferState.Negotiating => LocalizationService.Instance["Transfer.Negotiating"],
         TransferState.Transferring => LocalizationService.Instance.Format("Transfer.Transferring", ProgressPercent),
+        TransferState.Paused => $"已暫停 ({ProgressPercent:F0}%)",
         TransferState.Completed => LocalizationService.Instance["Transfer.Completed"],
         TransferState.Cancelled => LocalizationService.Instance["Transfer.Cancelled"],
         TransferState.Failed => LocalizationService.Instance.Format("Transfer.FailedFormat", LocalizationService.Instance.TranslateCoreMessage(Model.ErrorMessage)),
@@ -501,6 +683,10 @@ public sealed class TransferViewModel : ObservableObject
 
     public void RefreshLocalization() => OnPropertyChanged(string.Empty);
     public bool IsActive => Model.State is TransferState.Queued or TransferState.Negotiating or TransferState.Transferring;
+    public bool IsPaused => Model.State == TransferState.Paused;
+    public bool IsActiveOrPaused => IsActive || IsPaused;
+    public bool CanPause => Model.State is TransferState.Transferring or TransferState.Negotiating;
+    public bool CanResume => Model.State == TransferState.Paused;
     public bool IsCompleted => Model.State == TransferState.Completed;
     public bool CanResend => Model.IsOutgoing && Model.State is TransferState.Failed or TransferState.Cancelled;
     public string LocalPath => Model.LocalPath;

@@ -33,6 +33,7 @@ public sealed class WhiteboardViewModel : ObservableObject, IDisposable
 
     public ObservableCollection<string> RecentColors { get; } = [];
     public IReadOnlyList<double> PresetSizes { get; } = [2, 4, 8, 14, 24, 40];
+    public IReadOnlyList<double> MosaicPresetSizes { get; } = [6, 10, 16, 24, 36];
     public IReadOnlyList<string> FontFamilies { get; } = ["Microsoft JhengHei UI", "Segoe UI", "Consolas", "PMingLiU", "Arial"];
     public IReadOnlyList<double> FontSizes { get; } = [12, 14, 16, 18, 22, 28, 36, 48, 64];
 
@@ -111,6 +112,29 @@ public sealed class WhiteboardViewModel : ObservableObject, IDisposable
         }
     }
     public string EraserSizeLabel => $"{EraserSize:0} px";
+
+    private double _mosaicBlockSize = 16.0;
+    public double MosaicBlockSize
+    {
+        get => _mosaicBlockSize;
+        set
+        {
+            double clamped = Math.Clamp(Math.Round(value, 0), 4.0, 48.0);
+            if (SetProperty(ref _mosaicBlockSize, clamped))
+            {
+                OnPropertyChanged(nameof(MosaicBlockSizeLabel));
+                OnPropertyChanged(nameof(BrushSummaryLabel));
+            }
+        }
+    }
+    public string MosaicBlockSizeLabel => $"{MosaicBlockSize:0} px";
+
+    private bool _showMosaicSizePopup;
+    public bool ShowMosaicSizePopup
+    {
+        get => _showMosaicSizePopup;
+        set => SetProperty(ref _showMosaicSizePopup, value);
+    }
 
     private double _opacity = 1.0;
     public double Opacity
@@ -322,6 +346,7 @@ public sealed class WhiteboardViewModel : ObservableObject, IDisposable
     public bool IsCalloutTool => ActiveTool == WhiteboardTool.Callout;
     public bool IsTextTool => ActiveTool == WhiteboardTool.Text;
     public bool IsEyedropperTool => ActiveTool == WhiteboardTool.Eyedropper;
+    public bool IsMosaicTool => ActiveTool == WhiteboardTool.Mosaic;
     public bool ShowInspector => ShowToolbars && IsInspectorExpanded;
     public bool ShowSelectionBar => ShowToolbars && HasSelection;
 
@@ -329,6 +354,7 @@ public sealed class WhiteboardViewModel : ObservableObject, IDisposable
     {
         WhiteboardTool.EraserCut => $"切割擦 {EraserSize:0}px",
         WhiteboardTool.EraserWhole => $"整筆擦 {EraserSize:0}px",
+        WhiteboardTool.Mosaic => $"馬賽克 {MosaicBlockSize:0}px",
         WhiteboardTool.Text => $"文字 {TextFontSize:0}pt",
         _ => $"{BrushSize:0.#}px"
     };
@@ -484,6 +510,7 @@ public sealed class WhiteboardViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsCalloutTool));
         OnPropertyChanged(nameof(IsTextTool));
         OnPropertyChanged(nameof(IsEyedropperTool));
+        OnPropertyChanged(nameof(IsMosaicTool));
         OnPropertyChanged(nameof(ShowInspector));
         OnPropertyChanged(nameof(BrushSummaryLabel));
     }
@@ -538,6 +565,35 @@ public sealed class WhiteboardViewModel : ObservableObject, IDisposable
             });
         }
         catch { }
+    }
+
+    public void InsertImageBytes(byte[] pngBytes, int pxW, int pxH)
+    {
+        if (pngBytes.Length == 0) return;
+        string assetId = Guid.NewGuid().ToString("N");
+        _ = TransmitImageAssetAsync(assetId, pngBytes, pxW, pxH);
+
+        double maxW = 720;
+        double maxH = 480;
+        double scale = Math.Min(1.0, Math.Min(maxW / Math.Max(1, pxW), maxH / Math.Max(1, pxH)));
+        double w = Math.Max(48, pxW * scale);
+        double h = Math.Max(48, pxH * scale);
+
+        var imgEl = new WhiteboardElement
+        {
+            AuthorDeviceId = LocalDeviceId,
+            Kind = WhiteboardElementKind.Image,
+            ZIndex = Document.AllocateNextZIndex(),
+            X = 120,
+            Y = 90,
+            Width = w,
+            Height = h,
+            NaturalWidth = pxW,
+            NaturalHeight = pxH,
+            ImageAssetId = assetId,
+            Opacity = 1.0
+        };
+        CommitAndBroadcast([imgEl]);
     }
 
     public void ExecuteUndo()

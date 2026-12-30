@@ -69,6 +69,12 @@
   "Diagnostics.RudpBound": "バインド済み (Port {0})",
   "Diagnostics.ClearLogs": "クリア",
   "Diagnostics.CopyLogs": "すべてコピー",
+  "Capture.EditorTitle": "スクリーンショット注釈・モザイク",
+  "Capture.Cancel": "キャンセル",
+  "Capture.SavePng": "PNG 保存",
+  "Capture.CopyClipboard": "コピー",
+  "Capture.PasteWhiteboard": "ボードに貼付",
+  "Capture.SendToChat": "チャットへ送信",
   "Diagnostics.LogsCopied": "診断ログをクリップボードにコピーしました",
 
   "Settings.Title": "システム設定（自動保存され次回起動時も保持されます）",

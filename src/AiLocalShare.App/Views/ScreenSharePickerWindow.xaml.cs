@@ -32,7 +32,7 @@ public partial class ScreenSharePickerWindow : Window
             ? new HashSet<nint>(extraExcludedHwnds)
             : new HashSet<nint>();
 
-        WindowPlacementHelper.ClampAndCenterInWorkArea(this, 800, 580);
+        WindowPlacementHelper.ClampAndCenterInWorkArea(this, 900, 600);
         EngineBadgeText.Text = WgcCaptureSession.IsSupported()
             ? "Windows Graphics Capture"
             : "GDI / PrintWindow Fallback";
@@ -57,15 +57,44 @@ public partial class ScreenSharePickerWindow : Window
         if (e.PropertyName is nameof(CallManagerService.IsScreenSharing)
             or nameof(CallManagerService.ActiveShareDisplayName)
             or nameof(CallManagerService.IsSystemAudioEnabled)
-            or nameof(CallManagerService.ActiveShareTarget))
+            or nameof(CallManagerService.ActiveShareTarget)
+            or nameof(CallManagerService.IsScreenShareCameraPipEnabled)
+            or nameof(CallManagerService.ScreenShareCameraPipCorner)
+            or nameof(CallManagerService.ScreenShareCameraPipSize))
         {
             Dispatcher.BeginInvoke(SyncHeaderState);
         }
     }
 
+    private bool _syncingPipUi;
+
     private void SyncHeaderState()
     {
         SystemAudioToggle.IsChecked = _callManager.IsSystemAudioEnabled;
+        _syncingPipUi = true;
+        try
+        {
+            CameraPipToggle.IsChecked = _callManager.IsScreenShareCameraPipEnabled;
+            PipOptionsPanel.Visibility = _callManager.IsScreenShareCameraPipEnabled ? Visibility.Visible : Visibility.Collapsed;
+            foreach (ComboBoxItem item in PipCornerCombo.Items)
+            {
+                if (string.Equals(item.Tag as string, _callManager.ScreenShareCameraPipCorner, StringComparison.Ordinal))
+                {
+                    PipCornerCombo.SelectedItem = item;
+                    break;
+                }
+            }
+            foreach (ComboBoxItem item in PipSizeCombo.Items)
+            {
+                if (string.Equals(item.Tag as string, _callManager.ScreenShareCameraPipSize, StringComparison.Ordinal))
+                {
+                    PipSizeCombo.SelectedItem = item;
+                    break;
+                }
+            }
+        }
+        finally { _syncingPipUi = false; }
+
         if (_callManager.IsScreenSharing)
         {
             ActiveShareStrip.Visibility = Visibility.Visible;
@@ -326,6 +355,27 @@ public partial class ScreenSharePickerWindow : Window
             _callManager.StartScreenShare(target);
             Close();
         }
+    }
+
+    private void OnCameraPipToggleClicked(object sender, RoutedEventArgs e)
+    {
+        if (_syncingPipUi) return;
+        _callManager.SetScreenShareCameraPip(CameraPipToggle.IsChecked == true);
+        PipOptionsPanel.Visibility = CameraPipToggle.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void OnPipCornerChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingPipUi) return;
+        if (PipCornerCombo.SelectedItem is ComboBoxItem item && item.Tag is string corner)
+            _callManager.SetScreenSharePipCorner(corner);
+    }
+
+    private void OnPipSizeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingPipUi) return;
+        if (PipSizeCombo.SelectedItem is ComboBoxItem item && item.Tag is string size)
+            _callManager.SetScreenSharePipSize(size);
     }
 
     private void OnSystemAudioToggleClicked(object sender, RoutedEventArgs e)

@@ -668,6 +668,18 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public ICommand EditResendMessageCommand { get; }
     public ICommand DeleteLocalMessageCommand { get; }
     public ICommand ToggleReactionCommand { get; }
+    public ICommand ReplyMessageCommand { get; }
+    public ICommand EditMessageCommand { get; }
+    public ICommand TogglePinMessageCommand { get; }
+    public ICommand ToggleExpandMessageCommand { get; }
+    public ICommand CopyCodeBlockCommand { get; }
+    public ICommand SaveCodeBlockCommand { get; }
+    public ICommand SaveMessageTextCommand { get; }
+    public ICommand OpenLinkCommand { get; }
+    public ICommand CopyLinkCommand { get; }
+    public ICommand JumpToMessageCommand { get; }
+    public ICommand PauseTransferCommand { get; }
+    public ICommand ResumeTransferCommand { get; }
     public ICommand CopyImageCommand { get; }
     public ICommand CopyFileToClipboardCommand { get; }
     public ICommand CopyFilePathCommand { get; }
@@ -896,6 +908,161 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                     await _engine.SetMessageReactionAsync(pill.ParentMessage.Model.PeerDeviceId, pill.ParentMessage.Id, next);
                 }
             }
+        });
+
+        ReplyMessageCommand = new RelayCommand(p =>
+        {
+            if (p is ChatMessageViewModel msg && _rooms.TryGetValue(msg.Model.PeerDeviceId, out var r))
+                r.BeginReply(msg);
+        });
+
+        EditMessageCommand = new RelayCommand(p =>
+        {
+            if (p is ChatMessageViewModel msg && _rooms.TryGetValue(msg.Model.PeerDeviceId, out var r))
+                r.BeginEdit(msg);
+        });
+
+        TogglePinMessageCommand = new AsyncRelayCommand(async p =>
+        {
+            if (p is ChatMessageViewModel msg && msg.CanPin)
+                await _engine.SetMessagePinnedAsync(msg.Model.PeerDeviceId, msg.Id, !msg.IsPinned);
+        });
+
+        ToggleExpandMessageCommand = new RelayCommand(p =>
+        {
+            if (p is ChatMessageViewModel msg)
+                msg.IsExpanded = !msg.IsExpanded;
+        });
+
+        CopyCodeBlockCommand = new RelayCommand(p =>
+        {
+            string? text = p switch
+            {
+                ChatSegmentViewModel seg => seg.Text,
+                string s => s,
+                _ => null
+            };
+            if (!string.IsNullOrEmpty(text))
+            {
+                try
+                {
+                    System.Windows.Clipboard.SetText(text);
+                    StatusBanner = "已複製程式碼到剪貼簿";
+                }
+                catch { }
+            }
+        });
+
+        SaveCodeBlockCommand = new RelayCommand(p =>
+        {
+            if (p is not ChatSegmentViewModel seg) return;
+            string ext = seg.Language.ToLowerInvariant() switch
+            {
+                "cs" or "csharp" => ".cs",
+                "json" => ".json",
+                "xml" or "xaml" => ".xml",
+                "py" or "python" => ".py",
+                "js" => ".js",
+                "ts" => ".ts",
+                "ps1" or "powershell" => ".ps1",
+                "sql" => ".sql",
+                "md" => ".md",
+                _ => ".txt"
+            };
+            var dlg = new Microsoft.Win32.SaveFileDialog
+            {
+                FileName = $"snippet_{DateTime.Now:yyyyMMdd_HHmmss}{ext}",
+                Filter = $"Code (*{ext})|*{ext}|All files (*.*)|*.*"
+            };
+            if (dlg.ShowDialog() == true)
+            {
+                try { File.WriteAllText(dlg.FileName, seg.Text); } catch { }
+            }
+        });
+
+        SaveMessageTextCommand = new RelayCommand(p =>
+        {
+            if (p is not ChatMessageViewModel msg || string.IsNullOrEmpty(msg.Text)) return;
+            var dlg = new Microsoft.Win32.SaveFileDialog
+            {
+                FileName = $"message_{DateTime.Now:yyyyMMdd_HHmmss}.txt",
+                Filter = "Text (*.txt)|*.txt|Markdown (*.md)|*.md|All files (*.*)|*.*"
+            };
+            if (dlg.ShowDialog() == true)
+            {
+                try { File.WriteAllText(dlg.FileName, msg.Text); } catch { }
+            }
+        });
+
+        OpenLinkCommand = new RelayCommand(p =>
+        {
+            string? url = p switch
+            {
+                ChatLinkItem li => li.Url,
+                string s => s,
+                _ => null
+            };
+            if (!string.IsNullOrWhiteSpace(url) && Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+                (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+            {
+                try
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+                }
+                catch { }
+            }
+        });
+
+        CopyLinkCommand = new RelayCommand(p =>
+        {
+            string? url = p switch
+            {
+                ChatLinkItem li => li.Url,
+                string s => s,
+                _ => null
+            };
+            if (!string.IsNullOrWhiteSpace(url))
+            {
+                try { System.Windows.Clipboard.SetText(url); } catch { }
+            }
+        });
+
+        JumpToMessageCommand = new RelayCommand(p =>
+        {
+            if (p is ChatMessageViewModel msg && _rooms.TryGetValue(msg.Model.PeerDeviceId, out var r))
+                r.JumpToMessage(msg.Id);
+            else if (p is ChatLinkItem li && ActiveRoom is not null)
+                ActiveRoom.JumpToMessage(li.MessageId);
+        });
+
+        PauseTransferCommand = new AsyncRelayCommand(async p =>
+        {
+            string? id = p switch
+            {
+                ChatMessageViewModel m => m.TransferId,
+                TransferViewModel t => t.TransferId,
+                _ => null
+            };
+            if (!string.IsNullOrWhiteSpace(id))
+                await _engine.PauseTransferAsync(id);
+        });
+
+        ResumeTransferCommand = new AsyncRelayCommand(async p =>
+        {
+            string? id = p switch
+            {
+                ChatMessageViewModel m => m.TransferId,
+                TransferViewModel t => t.TransferId,
+                _ => null
+            };
+            string? peerId = p switch
+            {
+                ChatMessageViewModel m => m.Model.PeerDeviceId,
+                TransferViewModel t => t.Model.PeerDeviceId,
+                _ => null
+            };
+            if (!string.IsNullOrWhiteSpace(id))
+                await _engine.ResumeTransferAsync(id, peerId);
         });
 
         CopyImageCommand = new RelayCommand(p =>
@@ -1215,6 +1382,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _engine.MessageRecalled += (peerId, msgId) => _dispatcher.BeginInvoke(() => OnEngineMessageRecalled(peerId, msgId));
         _engine.MessageDeletedLocally += (peerId, msgId) => _dispatcher.BeginInvoke(() => OnEngineMessageDeletedLocally(peerId, msgId));
         _engine.MessageReactionUpdated += (peerId, msgId) => _dispatcher.BeginInvoke(() => OnEngineMessageReactionUpdated(peerId, msgId));
+        _engine.MessageEdited += (peerId, msgId) => _dispatcher.BeginInvoke(() => OnEngineMessageEdited(peerId, msgId));
+        _engine.MessagePinUpdated += (peerId, msgId) => _dispatcher.BeginInvoke(() => OnEngineMessagePinUpdated(peerId, msgId));
         _engine.TransferAdded += item =>
         {
             var snap = CloneTransferSnapshot(item);
@@ -1920,6 +2089,84 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             room.ApplyMessageReactionUpdated(msgId);
     }
 
+    private void OnEngineMessageEdited(string peerId, string msgId)
+    {
+        if (_rooms.TryGetValue(peerId, out var room))
+            room.ApplyMessageEdited(msgId);
+        else
+        {
+            var peerVm = Peers.FirstOrDefault(p => p.DeviceId == peerId);
+            peerVm?.UpdateLastMessage(_engine.GetChatHistory(peerId).LastOrDefault());
+        }
+    }
+
+    private void OnEngineMessagePinUpdated(string peerId, string msgId)
+    {
+        if (_rooms.TryGetValue(peerId, out var room))
+            room.ApplyMessagePinUpdated(msgId);
+    }
+
+    public bool ScreenShareAutoSystemAudio
+    {
+        get => _engine.Settings.ScreenShareAutoSystemAudio;
+        set
+        {
+            if (_engine.Settings.ScreenShareAutoSystemAudio != value)
+            {
+                _engine.Settings.ScreenShareAutoSystemAudio = value;
+                _engine.SaveSettings();
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    public bool ScreenShareCameraPipEnabled
+    {
+        get => _engine.Settings.ScreenShareCameraPipEnabled;
+        set
+        {
+            if (_engine.Settings.ScreenShareCameraPipEnabled != value)
+            {
+                _engine.Settings.ScreenShareCameraPipEnabled = value;
+                _engine.SaveSettings();
+                CallManager.SetScreenShareCameraPip(value);
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    public string[] PipCornerOptions { get; } = ["BottomRight", "BottomLeft", "TopRight", "TopLeft"];
+    public string ScreenShareCameraPipCorner
+    {
+        get => _engine.Settings.ScreenShareCameraPipCorner;
+        set
+        {
+            if (_engine.Settings.ScreenShareCameraPipCorner != value)
+            {
+                _engine.Settings.ScreenShareCameraPipCorner = value;
+                _engine.SaveSettings();
+                CallManager.NotifyPipConfigChanged();
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    public string[] PipSizeOptions { get; } = ["Small", "Medium", "Large"];
+    public string ScreenShareCameraPipSize
+    {
+        get => _engine.Settings.ScreenShareCameraPipSize;
+        set
+        {
+            if (_engine.Settings.ScreenShareCameraPipSize != value)
+            {
+                _engine.Settings.ScreenShareCameraPipSize = value;
+                _engine.SaveSettings();
+                CallManager.NotifyPipConfigChanged();
+                OnPropertyChanged();
+            }
+        }
+    }
+
     private static FileTransferItem CloneTransferSnapshot(FileTransferItem item) => new()
     {
         TransferId = item.TransferId,
@@ -1940,7 +2187,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         ErrorMessage = item.ErrorMessage,
         CreatedUtc = item.CreatedUtc,
         CompletedUtc = item.CompletedUtc,
-        IsImage = item.IsImage
+        IsImage = item.IsImage,
+        IsVoiceMessage = item.IsVoiceMessage,
+        VoiceDurationSeconds = item.VoiceDurationSeconds,
+        VoiceWaveformJson = item.VoiceWaveformJson
     };
 
     private void UpsertTransfer(FileTransferItem item)

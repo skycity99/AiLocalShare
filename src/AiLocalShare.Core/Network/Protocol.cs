@@ -19,6 +19,8 @@ public enum FrameType : byte
     MessageRecallAck = 14,
     MessageReaction = 15,
     MessageReactionAck = 16,
+    MessageEdit = 17,
+    MessageEditAck = 18,
     FileOffer = 20,
     FileAccept = 21,
     FileReject = 22,
@@ -26,6 +28,8 @@ public enum FrameType : byte
     FileDone = 24,
     FileCancel = 25,
     FileDoneAck = 26,
+    FilePause = 27,
+    FileResume = 28,
     TrustPrompt = 30,
     TrustResponse = 31,
     WhiteboardOp = 40,
@@ -40,6 +44,8 @@ public enum FrameType : byte
     CallMediaState = 54,
     CallConfigUpdate = 55,
     CallKeyframeReq = 56,
+    CallAnnotateOp = 57,
+    CallAnnotateClear = 58,
     GameInvite = 60,
     GameAccept = 61,
     GameReject = 62,
@@ -49,6 +55,8 @@ public enum FrameType : byte
     GameEvent = 66,
     GameRematch = 67,
     GameLeave = 68,
+    MessagePin = 70,
+    MessagePinAck = 71,
     ErrorNotice = 99
 }
 
@@ -181,6 +189,37 @@ public sealed class TextMessagePayload
     public string MessageId { get; set; } = string.Empty;
     public string Text { get; set; } = string.Empty;
     public long TimestampUnixMs { get; set; }
+    public string? ReplyToMessageId { get; set; }
+    public string? ReplyToSenderName { get; set; }
+    public string? ReplyToPreview { get; set; }
+    public long? ReplyToTimestampUnixMs { get; set; }
+    public string? ReplyToKind { get; set; }
+}
+
+public sealed class MessageEditPayload
+{
+    public string MessageId { get; set; } = string.Empty;
+    public string NewText { get; set; } = string.Empty;
+    public long EditedUnixMs { get; set; }
+}
+
+public sealed class MessageEditAckPayload
+{
+    public string MessageId { get; set; } = string.Empty;
+    public long EditedUnixMs { get; set; }
+}
+
+public sealed class MessagePinPayload
+{
+    public string MessageId { get; set; } = string.Empty;
+    public bool IsPinned { get; set; }
+    public long PinnedUnixMs { get; set; }
+}
+
+public sealed class MessagePinAckPayload
+{
+    public string MessageId { get; set; } = string.Empty;
+    public long PinnedUnixMs { get; set; }
 }
 
 public sealed class MessageAckPayload
@@ -230,6 +269,9 @@ public sealed class FileOfferPayload
     public long FileSize { get; set; }
     public string? Sha256 { get; set; }
     public bool IsImage { get; set; }
+    public bool IsVoiceMessage { get; set; }
+    public double? VoiceDurationSeconds { get; set; }
+    public string? VoiceWaveformJson { get; set; }
     public int ChunkSize { get; set; } = 65536;
 }
 
@@ -263,6 +305,18 @@ public sealed class FileCancelPayload
 {
     public string TransferId { get; set; } = string.Empty;
     public string Reason { get; set; } = "Cancelled";
+}
+
+public sealed class FilePausePayload
+{
+    public string TransferId { get; set; } = string.Empty;
+    public string Reason { get; set; } = "Paused";
+}
+
+public sealed class FileResumePayload
+{
+    public string TransferId { get; set; } = string.Empty;
+    public long ResumeOffset { get; set; }
 }
 
 public sealed class ErrorNoticePayload
@@ -345,6 +399,32 @@ public sealed class CallMediaStatePayload
     public bool CameraEnabled { get; set; }
     public bool ScreenSharing { get; set; }
     public bool SystemAudioEnabled { get; set; }
+    public bool CameraPipOverlayEnabled { get; set; }
+    public bool ScreenAnnotateEnabled { get; set; }
+}
+
+public sealed class CallAnnotateOpPayload
+{
+    public string CallId { get; set; } = string.Empty;
+    public string OpType { get; set; } = "Stroke"; // Stroke | Cursor | Undo | Preview
+    public string? AuthorDeviceId { get; set; }
+    public string? ElementId { get; set; }
+    public string? Kind { get; set; } // Pen | Highlighter | Arrow | Rect | Callout | Laser
+    public string ColorHex { get; set; } = "#EF4444";
+    public double StrokeWidth { get; set; } = 4.0;
+    public double Opacity { get; set; } = 1.0;
+    public int CalloutNumber { get; set; } = 1;
+    // Normalized [0..1] coordinates relative to the shared screen/window frame
+    public List<double>? PointsXy { get; set; }
+    public double CursorX { get; set; }
+    public double CursorY { get; set; }
+    public bool CursorVisible { get; set; }
+    public long TimestampUnixMs { get; set; }
+}
+
+public sealed class CallAnnotateClearPayload
+{
+    public string CallId { get; set; } = string.Empty;
 }
 
 public sealed class CallConfigUpdatePayload

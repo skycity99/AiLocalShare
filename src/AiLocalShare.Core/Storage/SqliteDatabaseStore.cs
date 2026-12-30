@@ -166,6 +166,20 @@ public sealed class SqliteDatabaseStore : IDisposable
 
                 CREATE INDEX IF NOT EXISTS idx_game_scores_lookup
                     ON game_scores(game_kind, board_width, played_utc DESC);
+
+                CREATE TABLE IF NOT EXISTS pending_edits (
+                    message_id TEXT PRIMARY KEY,
+                    peer_device_id TEXT NOT NULL,
+                    new_text TEXT NOT NULL,
+                    edited_utc INTEGER NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS pending_pins (
+                    message_id TEXT PRIMARY KEY,
+                    peer_device_id TEXT NOT NULL,
+                    is_pinned INTEGER NOT NULL,
+                    pinned_utc INTEGER NOT NULL
+                );
                 """;
             cmd.ExecuteNonQuery();
             EnsureMessageRecallColumns(conn);
@@ -183,18 +197,26 @@ public sealed class SqliteDatabaseStore : IDisposable
                 existing.Add(reader.GetString(1));
         }
 
-        if (!existing.Contains("is_recalled"))
+        void EnsureColumn(string name, string sqlType)
         {
+            if (existing.Contains(name)) return;
             using var alter = conn.CreateCommand();
-            alter.CommandText = "ALTER TABLE messages ADD COLUMN is_recalled INTEGER NOT NULL DEFAULT 0;";
+            alter.CommandText = $"ALTER TABLE messages ADD COLUMN {name} {sqlType};";
             alter.ExecuteNonQuery();
         }
-        if (!existing.Contains("recalled_utc"))
-        {
-            using var alter = conn.CreateCommand();
-            alter.CommandText = "ALTER TABLE messages ADD COLUMN recalled_utc INTEGER;";
-            alter.ExecuteNonQuery();
-        }
+
+        EnsureColumn("is_recalled", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn("recalled_utc", "INTEGER");
+        EnsureColumn("edited_utc", "INTEGER");
+        EnsureColumn("is_pinned", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn("pinned_utc", "INTEGER");
+        EnsureColumn("reply_to_message_id", "TEXT");
+        EnsureColumn("reply_to_sender_name", "TEXT");
+        EnsureColumn("reply_to_preview", "TEXT");
+        EnsureColumn("reply_to_timestamp_utc", "INTEGER");
+        EnsureColumn("reply_to_kind", "TEXT");
+        EnsureColumn("voice_duration_sec", "REAL");
+        EnsureColumn("voice_waveform_json", "TEXT");
     }
 
     public void UpsertPeer(PeerInfo peer)
@@ -284,12 +306,18 @@ public sealed class SqliteDatabaseStore : IDisposable
                 id, peer_device_id, is_outgoing, timestamp_utc, kind, text, delivery_state,
                 transfer_id, batch_id, file_name, relative_path, root_folder_name,
                 file_size, local_file_path, transfer_state, progress_percent, transfer_error,
-                is_recalled, recalled_utc)
+                is_recalled, recalled_utc,
+                edited_utc, is_pinned, pinned_utc,
+                reply_to_message_id, reply_to_sender_name, reply_to_preview, reply_to_timestamp_utc, reply_to_kind,
+                voice_duration_sec, voice_waveform_json)
             VALUES (
                 $id, $peer, $out, $ts, $kind, $text, $deliv,
                 $tid, $bid, $fn, $rel, $root,
                 $size, $path, $tstate, $prog, $err,
-                $recalled, $recalled_utc)
+                $recalled, $recalled_utc,
+                $edited_utc, $is_pinned, $pinned_utc,
+                $r_id, $r_sender, $r_prev, $r_ts, $r_kind,
+                $v_dur, $v_wave)
             ON CONFLICT(id) DO UPDATE SET
                 text = excluded.text,
                 delivery_state = excluded.delivery_state,
@@ -301,7 +329,17 @@ public sealed class SqliteDatabaseStore : IDisposable
                 progress_percent = excluded.progress_percent,
                 transfer_error = excluded.transfer_error,
                 is_recalled = excluded.is_recalled,
-                recalled_utc = excluded.recalled_utc;
+                recalled_utc = excluded.recalled_utc,
+                edited_utc = excluded.edited_utc,
+                is_pinned = excluded.is_pinned,
+                pinned_utc = excluded.pinned_utc,
+                reply_to_message_id = excluded.reply_to_message_id,
+                reply_to_sender_name = excluded.reply_to_sender_name,
+                reply_to_preview = excluded.reply_to_preview,
+                reply_to_timestamp_utc = excluded.reply_to_timestamp_utc,
+                reply_to_kind = excluded.reply_to_kind,
+                voice_duration_sec = excluded.voice_duration_sec,
+                voice_waveform_json = excluded.voice_waveform_json;
             """;
 
         cmd.Parameters.AddWithValue("$id", msg.Id);
@@ -325,6 +363,22 @@ public sealed class SqliteDatabaseStore : IDisposable
         cmd.Parameters.AddWithValue("$recalled_utc", msg.RecalledUtc.HasValue
             ? new DateTimeOffset(msg.RecalledUtc.Value).ToUnixTimeMilliseconds()
             : DBNull.Value);
+        cmd.Parameters.AddWithValue("$edited_utc", msg.EditedUtc.HasValue
+            ? new DateTimeOffset(msg.EditedUtc.Value).ToUnixTimeMilliseconds()
+            : DBNull.Value);
+        cmd.Parameters.AddWithValue("$is_pinned", msg.IsPinned ? 1 : 0);
+        cmd.Parameters.AddWithValue("$pinned_utc", msg.PinnedUtc.HasValue
+            ? new DateTimeOffset(msg.PinnedUtc.Value).ToUnixTimeMilliseconds()
+            : DBNull.Value);
+        cmd.Parameters.AddWithValue("$r_id", (object?)msg.ReplyToMessageId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$r_sender", (object?)msg.ReplyToSenderName ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$r_prev", (object?)msg.ReplyToPreview ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$r_ts", msg.ReplyToTimestampUtc.HasValue
+            ? new DateTimeOffset(msg.ReplyToTimestampUtc.Value).ToUnixTimeMilliseconds()
+            : DBNull.Value);
+        cmd.Parameters.AddWithValue("$r_kind", msg.ReplyToKind?.ToString() ?? (object)DBNull.Value);
+        cmd.Parameters.AddWithValue("$v_dur", (object?)msg.VoiceDurationSeconds ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$v_wave", (object?)msg.VoiceWaveformJson ?? DBNull.Value);
         cmd.ExecuteNonQuery();
 
         using var ftsDel = conn.CreateCommand();
@@ -357,6 +411,8 @@ public sealed class SqliteDatabaseStore : IDisposable
                 "DELETE FROM messages WHERE id = $id;",
                 "DELETE FROM messages_fts WHERE id = $id;",
                 "DELETE FROM pending_recalls WHERE message_id = $id;",
+                "DELETE FROM pending_edits WHERE message_id = $id;",
+                "DELETE FROM pending_pins WHERE message_id = $id;",
                 "DELETE FROM message_reactions WHERE message_id = $id;",
                 "DELETE FROM pending_reactions WHERE message_id = $id;"
             })
@@ -545,7 +601,7 @@ public sealed class SqliteDatabaseStore : IDisposable
         {
             using var conn = OpenConnection();
             using var tx = conn.BeginTransaction();
-            foreach (string table in new[] { "pending_recalls", "pending_reactions" })
+            foreach (string table in new[] { "pending_recalls", "pending_reactions", "pending_edits", "pending_pins" })
             {
                 using var cmd = conn.CreateCommand();
                 cmd.Transaction = tx;
@@ -555,6 +611,110 @@ public sealed class SqliteDatabaseStore : IDisposable
                 cmd.ExecuteNonQuery();
             }
             tx.Commit();
+        }
+    }
+
+    public void EnqueuePendingEdit(string messageId, string peerDeviceId, string newText, DateTime editedUtc)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO pending_edits (message_id, peer_device_id, new_text, edited_utc)
+                VALUES ($mid, $peer, $txt, $ts)
+                ON CONFLICT(message_id) DO UPDATE SET
+                    peer_device_id = excluded.peer_device_id,
+                    new_text = excluded.new_text,
+                    edited_utc = excluded.edited_utc
+                WHERE excluded.edited_utc >= pending_edits.edited_utc;
+                """;
+            cmd.Parameters.AddWithValue("$mid", messageId);
+            cmd.Parameters.AddWithValue("$peer", peerDeviceId);
+            cmd.Parameters.AddWithValue("$txt", newText);
+            cmd.Parameters.AddWithValue("$ts", new DateTimeOffset(editedUtc).ToUnixTimeMilliseconds());
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public List<(string MessageId, string NewText, DateTime EditedUtc)> GetPendingEdits(string peerDeviceId)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT message_id, new_text, edited_utc FROM pending_edits WHERE peer_device_id = $peer ORDER BY edited_utc ASC;";
+            cmd.Parameters.AddWithValue("$peer", peerDeviceId);
+            var list = new List<(string, string, DateTime)>();
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+                list.Add((r.GetString(0), r.GetString(1), DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(2)).UtcDateTime));
+            return list;
+        }
+    }
+
+    public void RemovePendingEdit(string messageId, long ackedUnixMs)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM pending_edits WHERE message_id = $mid AND edited_utc <= $ts;";
+            cmd.Parameters.AddWithValue("$mid", messageId);
+            cmd.Parameters.AddWithValue("$ts", ackedUnixMs);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public void EnqueuePendingPin(string messageId, string peerDeviceId, bool isPinned, DateTime pinnedUtc)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO pending_pins (message_id, peer_device_id, is_pinned, pinned_utc)
+                VALUES ($mid, $peer, $pin, $ts)
+                ON CONFLICT(message_id) DO UPDATE SET
+                    peer_device_id = excluded.peer_device_id,
+                    is_pinned = excluded.is_pinned,
+                    pinned_utc = excluded.pinned_utc
+                WHERE excluded.pinned_utc >= pending_pins.pinned_utc;
+                """;
+            cmd.Parameters.AddWithValue("$mid", messageId);
+            cmd.Parameters.AddWithValue("$peer", peerDeviceId);
+            cmd.Parameters.AddWithValue("$pin", isPinned ? 1 : 0);
+            cmd.Parameters.AddWithValue("$ts", new DateTimeOffset(pinnedUtc).ToUnixTimeMilliseconds());
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public List<(string MessageId, bool IsPinned, DateTime PinnedUtc)> GetPendingPins(string peerDeviceId)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT message_id, is_pinned, pinned_utc FROM pending_pins WHERE peer_device_id = $peer ORDER BY pinned_utc ASC;";
+            cmd.Parameters.AddWithValue("$peer", peerDeviceId);
+            var list = new List<(string, bool, DateTime)>();
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+                list.Add((r.GetString(0), r.GetInt32(1) != 0, DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(2)).UtcDateTime));
+            return list;
+        }
+    }
+
+    public void RemovePendingPin(string messageId, long ackedUnixMs)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM pending_pins WHERE message_id = $mid AND pinned_utc <= $ts;";
+            cmd.Parameters.AddWithValue("$mid", messageId);
+            cmd.Parameters.AddWithValue("$ts", ackedUnixMs);
+            cmd.ExecuteNonQuery();
         }
     }
 
@@ -581,7 +741,10 @@ public sealed class SqliteDatabaseStore : IDisposable
                 SELECT id, peer_device_id, is_outgoing, timestamp_utc, kind, text, delivery_state,
                        transfer_id, batch_id, file_name, relative_path, root_folder_name,
                        file_size, local_file_path, transfer_state, progress_percent, transfer_error,
-                       is_recalled, recalled_utc
+                       is_recalled, recalled_utc,
+                       edited_utc, is_pinned, pinned_utc,
+                       reply_to_message_id, reply_to_sender_name, reply_to_preview, reply_to_timestamp_utc, reply_to_kind,
+                       voice_duration_sec, voice_waveform_json
                 FROM (
                     SELECT * FROM messages
                     WHERE peer_device_id = $peer
@@ -613,7 +776,10 @@ public sealed class SqliteDatabaseStore : IDisposable
                 SELECT id, peer_device_id, is_outgoing, timestamp_utc, kind, text, delivery_state,
                        transfer_id, batch_id, file_name, relative_path, root_folder_name,
                        file_size, local_file_path, transfer_state, progress_percent, transfer_error,
-                       is_recalled, recalled_utc
+                       is_recalled, recalled_utc,
+                       edited_utc, is_pinned, pinned_utc,
+                       reply_to_message_id, reply_to_sender_name, reply_to_preview, reply_to_timestamp_utc, reply_to_kind,
+                       voice_duration_sec, voice_waveform_json
                 FROM messages
                 WHERE peer_device_id = $peer
                   AND is_recalled = 0
@@ -644,7 +810,10 @@ public sealed class SqliteDatabaseStore : IDisposable
                 SELECT m.id, m.peer_device_id, m.is_outgoing, m.timestamp_utc, m.kind, m.text, m.delivery_state,
                        m.transfer_id, m.batch_id, m.file_name, m.relative_path, m.root_folder_name,
                        m.file_size, m.local_file_path, m.transfer_state, m.progress_percent, m.transfer_error,
-                       m.is_recalled, m.recalled_utc
+                       m.is_recalled, m.recalled_utc,
+                       m.edited_utc, m.is_pinned, m.pinned_utc,
+                       m.reply_to_message_id, m.reply_to_sender_name, m.reply_to_preview, m.reply_to_timestamp_utc, m.reply_to_kind,
+                       m.voice_duration_sec, m.voice_waveform_json
                 FROM messages m
                 INNER JOIN messages_fts f ON m.id = f.id
                 WHERE messages_fts MATCH $q
@@ -894,7 +1063,17 @@ public sealed class SqliteDatabaseStore : IDisposable
                 ProgressPercent = r.GetDouble(15),
                 TransferError = r.IsDBNull(16) ? null : r.GetString(16),
                 IsRecalled = !r.IsDBNull(17) && r.GetInt32(17) == 1,
-                RecalledUtc = r.IsDBNull(18) ? null : DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(18)).UtcDateTime
+                RecalledUtc = r.IsDBNull(18) ? null : DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(18)).UtcDateTime,
+                EditedUtc = r.IsDBNull(19) ? null : DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(19)).UtcDateTime,
+                IsPinned = !r.IsDBNull(20) && r.GetInt32(20) == 1,
+                PinnedUtc = r.IsDBNull(21) ? null : DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(21)).UtcDateTime,
+                ReplyToMessageId = r.IsDBNull(22) ? null : r.GetString(22),
+                ReplyToSenderName = r.IsDBNull(23) ? null : r.GetString(23),
+                ReplyToPreview = r.IsDBNull(24) ? null : r.GetString(24),
+                ReplyToTimestampUtc = r.IsDBNull(25) ? null : DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(25)).UtcDateTime,
+                ReplyToKind = r.IsDBNull(26) ? null : Enum.TryParse<ChatMessageKind>(r.GetString(26), out var rk) ? rk : null,
+                VoiceDurationSeconds = r.IsDBNull(27) ? null : r.GetDouble(27),
+                VoiceWaveformJson = r.IsDBNull(28) ? null : r.GetString(28)
             });
         }
         return list;

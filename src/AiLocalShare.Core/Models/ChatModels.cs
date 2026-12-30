@@ -5,6 +5,7 @@ public enum ChatMessageKind
     Text,
     Image,
     File,
+    Voice,
     System
 }
 
@@ -45,7 +46,21 @@ public sealed class ChatMessage
     public MessageDeliveryState DeliveryState { get; set; } = MessageDeliveryState.Sent;
     public bool IsRecalled { get; set; }
     public DateTime? RecalledUtc { get; set; }
+    public DateTime? EditedUtc { get; set; }
+    public bool IsPinned { get; set; }
+    public DateTime? PinnedUtc { get; set; }
     public List<MessageReaction> Reactions { get; set; } = [];
+
+    // Optional reply/quote snapshot (Teams-style quote card inside bubble)
+    public string? ReplyToMessageId { get; set; }
+    public string? ReplyToSenderName { get; set; }
+    public string? ReplyToPreview { get; set; }
+    public DateTime? ReplyToTimestampUtc { get; set; }
+    public ChatMessageKind? ReplyToKind { get; set; }
+
+    // Optional voice message metadata (AAC .m4a)
+    public double? VoiceDurationSeconds { get; set; }
+    public string? VoiceWaveformJson { get; set; }
 
     // Optional file/image attachment metadata
     public string? TransferId { get; set; }
@@ -82,6 +97,9 @@ public sealed class FileTransferItem
     public DateTime CreatedUtc { get; init; } = DateTime.UtcNow;
     public DateTime? CompletedUtc { get; set; }
     public bool IsImage { get; init; }
+    public bool IsVoiceMessage { get; init; }
+    public double? VoiceDurationSeconds { get; init; }
+    public string? VoiceWaveformJson { get; init; }
 }
 
 public sealed class DiagnosticEvent

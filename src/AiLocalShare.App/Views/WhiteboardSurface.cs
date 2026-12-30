@@ -53,6 +53,7 @@ public sealed class WhiteboardSurface : FrameworkElement
     public string? EditingTextElementId { get; set; }
     public string? HoveredEraseId { get; set; }
     public Rect? MarqueeWorldRect { get; set; }
+    public bool IsMosaicMarquee { get; set; }
 
     public double Zoom { get; set; } = 1.0;
     public double PanX { get; set; }
@@ -196,6 +197,91 @@ public sealed class WhiteboardSurface : FrameworkElement
         return ms.ToArray();
     }
 
+    /// <summary>
+    /// Captures the exact whiteboard world rectangle (paper background + all live elements)
+    /// and applies crisp block-averaging pixelation using the specified block size.
+    /// Returned PNG is committed as a normal WhiteboardElementKind.Image for zero-protocol sync & Undo/Redo.
+    /// </summary>
+    public (byte[] PngBytes, int PixelWidth, int PixelHeight)? CaptureMosaicRegionPng(Rect worldRect, int blockSize)
+    {
+        int pixelW = Math.Clamp((int)Math.Ceiling(worldRect.Width), 6, 2400);
+        int pixelH = Math.Clamp((int)Math.Ceiling(worldRect.Height), 6, 2400);
+        if (pixelW < 6 || pixelH < 6) return null;
+
+        var dpi = VisualTreeHelper.GetDpi(this);
+        var dv = new DrawingVisual();
+        using (var dc = dv.RenderOpen())
+        {
+            var bgColor = GetPaperBackgroundColor(Document?.PaperStyle ?? WhiteboardPaperStyle.LightPaper);
+            var bgBrush = new SolidColorBrush(bgColor);
+            bgBrush.Freeze();
+            dc.DrawRectangle(bgBrush, null, new Rect(0, 0, pixelW, pixelH));
+
+            if (Document is not null)
+            {
+                dc.PushTransform(new ScaleTransform(pixelW / worldRect.Width, pixelH / worldRect.Height));
+                dc.PushTransform(new TranslateTransform(-worldRect.X, -worldRect.Y));
+                foreach (var el in Document.GetLiveElements())
+                    DrawElement(dc, el, dpi.PixelsPerDip);
+                dc.Pop();
+                dc.Pop();
+            }
+        }
+
+        var rtb = new RenderTargetBitmap(pixelW, pixelH, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(dv);
+
+        int stride = pixelW * 4;
+        byte[] pixels = new byte[stride * pixelH];
+        rtb.CopyPixels(pixels, stride, 0);
+
+        int step = Math.Clamp(blockSize, 4, 64);
+        for (int by = 0; by < pixelH; by += step)
+        {
+            int bh = Math.Min(step, pixelH - by);
+            for (int bx = 0; bx < pixelW; bx += step)
+            {
+                int bw = Math.Min(step, pixelW - bx);
+                long sumB = 0, sumG = 0, sumR = 0, count = 0;
+                for (int y = by; y < by + bh; y++)
+                {
+                    int rowOffset = y * stride;
+                    for (int x = bx; x < bx + bw; x++)
+                    {
+                        int idx = rowOffset + x * 4;
+                        sumB += pixels[idx];
+                        sumG += pixels[idx + 1];
+                        sumR += pixels[idx + 2];
+                        count++;
+                    }
+                }
+                byte avgB = (byte)(sumB / Math.Max(1, count));
+                byte avgG = (byte)(sumG / Math.Max(1, count));
+                byte avgR = (byte)(sumR / Math.Max(1, count));
+
+                for (int y = by; y < by + bh; y++)
+                {
+                    int rowOffset = y * stride;
+                    for (int x = bx; x < bx + bw; x++)
+                    {
+                        int idx = rowOffset + x * 4;
+                        pixels[idx] = avgB;
+                        pixels[idx + 1] = avgG;
+                        pixels[idx + 2] = avgR;
+                        pixels[idx + 3] = 255;
+                    }
+                }
+            }
+        }
+
+        var outBmp = BitmapSource.Create(pixelW, pixelH, 96, 96, PixelFormats.Bgra32, null, pixels, stride);
+        var enc = new PngBitmapEncoder();
+        enc.Frames.Add(BitmapFrame.Create(outBmp));
+        using var ms = new MemoryStream();
+        enc.Save(ms);
+        return (ms.ToArray(), pixelW, pixelH);
+    }
+
     protected override void OnRender(DrawingContext dc)
     {
         base.OnRender(dc);
@@ -245,9 +331,14 @@ public sealed class WhiteboardSurface : FrameworkElement
         // Marquee drag box
         if (MarqueeWorldRect is { Width: > 1, Height: > 1 } mRect)
         {
-            var fill = new SolidColorBrush(WpfColor.FromArgb(32, 59, 130, 246));
+            var fill = new SolidColorBrush(IsMosaicMarquee
+                ? WpfColor.FromArgb(36, 6, 182, 212)
+                : WpfColor.FromArgb(32, 59, 130, 246));
             fill.Freeze();
-            var stroke = CreateScaledPen(WpfColor.FromRgb(59, 130, 246), 1.4 / Zoom, DashStyles.Dash);
+            var penColor = IsMosaicMarquee
+                ? WpfColor.FromRgb(34, 211, 238)
+                : WpfColor.FromRgb(59, 130, 246);
+            var stroke = CreateScaledPen(penColor, 1.4 / Zoom, DashStyles.Dash);
             dc.DrawRectangle(fill, stroke, mRect);
         }
 

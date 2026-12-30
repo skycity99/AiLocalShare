@@ -22,6 +22,13 @@ public sealed class CallManagerService : ObservableObject, IDisposable
     private readonly LanMessengerEngine _engine;
     private readonly Dispatcher _dispatcher;
     private readonly VideoCaptureSource _capture;
+    private readonly VideoCaptureSource _pipCameraCapture;
+    private RawVideoFrame? _latestPipCameraFrame;
+    private byte[]? _pipCompositeBuffer;
+    private bool _loggedFirstPipFrame;
+    private bool _loggedFirstPipComposite;
+    private bool _wasSystemAudioEnabledBeforeShare;
+    private Views.ScreenAnnotationOverlayWindow? _annotationOverlay;
     private readonly VideoEncoderSession _videoEncoder;
     private readonly VideoDecoderSession _videoDecoder;
     private readonly AudioEnginePipeline _audio;
@@ -119,6 +126,20 @@ public sealed class CallManagerService : ObservableObject, IDisposable
         get => _isScreenSharing;
         private set => SetProperty(ref _isScreenSharing, value);
     }
+
+    private bool _isScreenAnnotating;
+    public bool IsScreenAnnotating
+    {
+        get => _isScreenAnnotating;
+        private set => SetProperty(ref _isScreenAnnotating, value);
+    }
+
+    public bool IsScreenShareCameraPipEnabled => _engine.Settings.ScreenShareCameraPipEnabled;
+    public string ScreenShareCameraPipCorner => _engine.Settings.ScreenShareCameraPipCorner;
+    public string ScreenShareCameraPipSize => _engine.Settings.ScreenShareCameraPipSize;
+
+    public event Action<CallAnnotateOpPayload>? RemoteAnnotateOpReceived;
+    public event Action<CallAnnotateClearPayload>? RemoteAnnotateClearReceived;
 
     private ScreenShareTarget? _activeShareTarget;
     public ScreenShareTarget? ActiveShareTarget
@@ -283,6 +304,17 @@ public sealed class CallManagerService : ObservableObject, IDisposable
 
         Action<string, string> log = _engine.LogMediaDiagnostic;
         _capture = new VideoCaptureSource(log);
+        _pipCameraCapture = new VideoCaptureSource(log);
+        _pipCameraCapture.FrameCaptured += f =>
+        {
+            if (!_loggedFirstPipFrame)
+            {
+                _loggedFirstPipFrame = true;
+                _engine.LogMediaDiagnostic("PIP", $"First PiP camera frame received: {f.Width}x{f.Height}, bytes={f.BgraData.Length}");
+            }
+            Volatile.Write(ref _latestPipCameraFrame, f);
+        };
+        _pipCameraCapture.CaptureError += err => _engine.LogMediaDiagnostic("PIP", $"PiP camera error: {err}");
         _videoEncoder = new VideoEncoderSession(log);
         _videoDecoder = new VideoDecoderSession(log);
         _audio = new AudioEnginePipeline(log);
@@ -304,6 +336,8 @@ public sealed class CallManagerService : ObservableObject, IDisposable
         _engine.CallMediaStateReceived += OnEngineMediaState;
         _engine.CallConfigUpdated += OnEngineConfigUpdated;
         _engine.CallKeyframeRequested += OnEngineKeyframeReq;
+        _engine.CallAnnotateOpReceived += OnEngineAnnotateOp;
+        _engine.CallAnnotateClearReceived += OnEngineAnnotateClear;
 
         _statsTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         _statsTimer.Tick += OnStatsTick;
@@ -620,7 +654,15 @@ public sealed class CallManagerService : ObservableObject, IDisposable
         if (State != CallState.Active) return;
 
         if (!IsScreenSharing)
+        {
             _wasCameraEnabledBeforeShare = IsCameraEnabled;
+            _wasSystemAudioEnabledBeforeShare = IsSystemAudioEnabled;
+            if (_engine.Settings.ScreenShareAutoSystemAudio && !IsSystemAudioEnabled)
+            {
+                IsSystemAudioEnabled = true;
+                _audio.SystemAudioEnabled = true;
+            }
+        }
 
         ActiveShareTarget = target;
         ActiveShareDisplayName = target.DisplayName;
@@ -638,6 +680,7 @@ public sealed class CallManagerService : ObservableObject, IDisposable
             if (ver != Volatile.Read(ref _captureSwitchVersion) || State != CallState.Active || !IsScreenSharing)
                 return;
             _capture.Start(VideoSourceMode.Screen, camId, w, h, fps, target);
+            SyncPipCameraCaptureState();
             _videoEncoder.RequestKeyframe();
         });
 
@@ -650,13 +693,26 @@ public sealed class CallManagerService : ObservableObject, IDisposable
         if (!IsScreenSharing && ActiveShareTarget is null) return;
 
         bool shouldResumeCamera = restoreCamera && _wasCameraEnabledBeforeShare;
+        bool shouldRestoreSysAudio = _wasSystemAudioEnabledBeforeShare;
         _wasCameraEnabledBeforeShare = false;
         ActiveShareTarget = null;
         ActiveShareDisplayName = string.Empty;
         IsScreenSharing = false;
         IsCameraEnabled = shouldResumeCamera;
 
+        if (IsSystemAudioEnabled != shouldRestoreSysAudio)
+        {
+            IsSystemAudioEnabled = shouldRestoreSysAudio;
+            _audio.SystemAudioEnabled = shouldRestoreSysAudio;
+        }
+
+        CloseScreenAnnotationOverlay();
         CloseShareControlBar();
+        _capture.HighFrequencyKeepalive = false;
+        Volatile.Write(ref _latestPipCameraFrame, null);
+        _loggedFirstPipFrame = false;
+        _loggedFirstPipComposite = false;
+        _ = Task.Run(() => _pipCameraCapture.Stop());
         _engine.LogMediaDiagnostic("SCREEN", $"Screen share stopped (resumeCamera={shouldResumeCamera}).");
 
         long ver = Interlocked.Increment(ref _captureSwitchVersion);
@@ -682,6 +738,152 @@ public sealed class CallManagerService : ObservableObject, IDisposable
         }
 
         BroadcastMediaState();
+    }
+
+    public void SetScreenShareCameraPip(bool enabled)
+    {
+        _engine.Settings.ScreenShareCameraPipEnabled = enabled;
+        _engine.SaveSettings();
+        _engine.LogMediaDiagnostic("PIP", $"PiP toggled: enabled={enabled}, corner={_engine.Settings.ScreenShareCameraPipCorner}, size={_engine.Settings.ScreenShareCameraPipSize}, inShare={IsScreenSharing}");
+        OnPropertyChanged(nameof(IsScreenShareCameraPipEnabled));
+        SyncPipCameraCaptureState();
+        if (State == CallState.Active && IsScreenSharing)
+            _videoEncoder.RequestKeyframe();
+        BroadcastMediaState();
+    }
+
+    public void ToggleScreenShareCameraPip() => SetScreenShareCameraPip(!IsScreenShareCameraPipEnabled);
+
+    public void SetScreenSharePipCorner(string corner)
+    {
+        _engine.Settings.ScreenShareCameraPipCorner = corner;
+        _engine.SaveSettings();
+        _engine.LogMediaDiagnostic("PIP", $"PiP corner changed: {corner}");
+        OnPropertyChanged(nameof(ScreenShareCameraPipCorner));
+        if (State == CallState.Active && IsScreenSharing && _engine.Settings.ScreenShareCameraPipEnabled)
+            _videoEncoder.RequestKeyframe();
+    }
+
+    public void CycleScreenSharePipCorner()
+    {
+        string next = _engine.Settings.ScreenShareCameraPipCorner switch
+        {
+            "BottomRight" => "BottomLeft",
+            "BottomLeft" => "TopLeft",
+            "TopLeft" => "TopRight",
+            _ => "BottomRight"
+        };
+        SetScreenSharePipCorner(next);
+    }
+
+    public void SetScreenSharePipSize(string size)
+    {
+        _engine.Settings.ScreenShareCameraPipSize = size;
+        _engine.SaveSettings();
+        _engine.LogMediaDiagnostic("PIP", $"PiP size changed: {size}");
+        OnPropertyChanged(nameof(ScreenShareCameraPipSize));
+        if (State == CallState.Active && IsScreenSharing && _engine.Settings.ScreenShareCameraPipEnabled)
+            _videoEncoder.RequestKeyframe();
+    }
+
+    public void NotifyPipConfigChanged()
+    {
+        OnPropertyChanged(nameof(IsScreenShareCameraPipEnabled));
+        OnPropertyChanged(nameof(ScreenShareCameraPipCorner));
+        OnPropertyChanged(nameof(ScreenShareCameraPipSize));
+        SyncPipCameraCaptureState();
+    }
+
+    private void SyncPipCameraCaptureState()
+    {
+        bool active = State == CallState.Active && IsScreenSharing && _engine.Settings.ScreenShareCameraPipEnabled;
+        _capture.HighFrequencyKeepalive = active;
+        if (active)
+        {
+            _loggedFirstPipFrame = false;
+            _loggedFirstPipComposite = false;
+            _pipCameraCapture.MirrorHorizontal = _engine.Settings.MirrorLocalPreview;
+            _pipCameraCapture.Start(VideoSourceMode.Camera, _engine.Settings.PreferredCameraId, 320, 180, 15);
+        }
+        else
+        {
+            Volatile.Write(ref _latestPipCameraFrame, null);
+            _loggedFirstPipFrame = false;
+            _loggedFirstPipComposite = false;
+            _ = Task.Run(() => _pipCameraCapture.Stop());
+        }
+    }
+
+    public void ToggleScreenAnnotate()
+    {
+        if (State != CallState.Active || !IsScreenSharing) return;
+        if (IsScreenAnnotating)
+            CloseScreenAnnotationOverlay();
+        else
+            OpenScreenAnnotationOverlay();
+        BroadcastMediaState();
+    }
+
+    private void OpenScreenAnnotationOverlay()
+    {
+        WpfApp.Current?.Dispatcher.BeginInvoke(() =>
+        {
+            if (_annotationOverlay is not null || _activeCallId is null) return;
+            var target = ActiveShareTarget;
+            double left = target is { Kind: ScreenShareTargetKind.Monitor } ? target.Left : SystemParameters.WorkArea.Left;
+            double top = target is { Kind: ScreenShareTargetKind.Monitor } ? target.Top : SystemParameters.WorkArea.Top;
+            double width = target is { Kind: ScreenShareTargetKind.Monitor } ? target.Width : SystemParameters.WorkArea.Width;
+            double height = target is { Kind: ScreenShareTargetKind.Monitor } ? target.Height : SystemParameters.WorkArea.Height;
+
+            _annotationOverlay = new Views.ScreenAnnotationOverlayWindow(
+                _activeCallId, left, top, width, height,
+                EmitAnnotateOp,
+                EmitAnnotateClear,
+                () => CloseScreenAnnotationOverlay());
+            _annotationOverlay.Show();
+            IsScreenAnnotating = true;
+        });
+    }
+
+    public void CloseScreenAnnotationOverlay()
+    {
+        IsScreenAnnotating = false;
+        WpfApp.Current?.Dispatcher.BeginInvoke(() =>
+        {
+            try { _annotationOverlay?.Close(); } catch { }
+            _annotationOverlay = null;
+        });
+    }
+
+    public void EmitAnnotateOp(CallAnnotateOpPayload op)
+    {
+        if (_activePeerId is null || _activeCallId is null) return;
+        op.CallId = _activeCallId;
+        op.AuthorDeviceId = _engine.Settings.DeviceId;
+        _engine.SendCallAnnotateOp(_activePeerId, op);
+    }
+
+    public void EmitAnnotateClear()
+    {
+        if (_activePeerId is null || _activeCallId is null) return;
+        _annotationOverlay?.ClearAllLocal();
+        _engine.SendCallAnnotateClear(_activePeerId, _activeCallId);
+    }
+
+    private void OnEngineAnnotateOp(string peerId, CallAnnotateOpPayload op)
+    {
+        if (!string.Equals(peerId, _activePeerId, StringComparison.OrdinalIgnoreCase)) return;
+        if (!string.Equals(op.CallId, _activeCallId, StringComparison.Ordinal)) return;
+        _annotationOverlay?.ApplyRemoteOp(op);
+        RemoteAnnotateOpReceived?.Invoke(op);
+    }
+
+    private void OnEngineAnnotateClear(string peerId, CallAnnotateClearPayload clr)
+    {
+        if (!string.Equals(peerId, _activePeerId, StringComparison.OrdinalIgnoreCase)) return;
+        if (!string.Equals(clr.CallId, _activeCallId, StringComparison.Ordinal)) return;
+        _annotationOverlay?.ClearAllLocal();
+        RemoteAnnotateClearReceived?.Invoke(clr);
     }
 
     public void ToggleScreenShare()
@@ -1168,7 +1370,9 @@ public sealed class CallManagerService : ObservableObject, IDisposable
             MicMuted = IsMicMuted,
             CameraEnabled = IsCameraEnabled,
             ScreenSharing = IsScreenSharing,
-            SystemAudioEnabled = IsSystemAudioEnabled
+            SystemAudioEnabled = IsSystemAudioEnabled,
+            CameraPipOverlayEnabled = IsScreenSharing && _engine.Settings.ScreenShareCameraPipEnabled,
+            ScreenAnnotateEnabled = IsScreenAnnotating
         });
     }
 
@@ -1195,6 +1399,41 @@ public sealed class CallManagerService : ObservableObject, IDisposable
 
             if (!IsCameraEnabled && !IsScreenSharing)
                 return;
+
+            // Composite sender-side camera PiP bubble onto a COPY so we never mutate WGC/GDI cached buffers!
+            if (IsScreenSharing && _engine.Settings.ScreenShareCameraPipEnabled)
+            {
+                var pip = Volatile.Read(ref _latestPipCameraFrame);
+                if (pip is not null)
+                {
+                    if (_pipCompositeBuffer is null || _pipCompositeBuffer.Length != frame.BgraData.Length)
+                        _pipCompositeBuffer = new byte[frame.BgraData.Length];
+                    Buffer.BlockCopy(frame.BgraData, 0, _pipCompositeBuffer, 0, frame.BgraData.Length);
+
+                    var composited = new RawVideoFrame
+                    {
+                        Width = frame.Width,
+                        Height = frame.Height,
+                        BgraData = _pipCompositeBuffer,
+                        TimestampMs = frame.TimestampMs
+                    };
+
+                    // Mirror already applied by _pipCameraCapture.MirrorHorizontal -> pass false to avoid double-mirror!
+                    CameraPipCompositor.Composite(
+                        composited,
+                        pip,
+                        _engine.Settings.ScreenShareCameraPipCorner,
+                        _engine.Settings.ScreenShareCameraPipSize,
+                        mirrorCamera: false);
+
+                    frame = composited;
+                    if (!_loggedFirstPipComposite)
+                    {
+                        _loggedFirstPipComposite = true;
+                        _engine.LogMediaDiagnostic("PIP", $"Composited PiP bubble ({pip.Width}x{pip.Height}) onto {frame.Width}x{frame.Height} at {_engine.Settings.ScreenShareCameraPipCorner}/{_engine.Settings.ScreenShareCameraPipSize}");
+                    }
+                }
+            }
 
             long capNum = Interlocked.Increment(ref _localCapturedCount);
             if (capNum <= 3 || capNum % 30 == 0)
@@ -1690,6 +1929,10 @@ public sealed class CallManagerService : ObservableObject, IDisposable
         _engine.CallMediaStateReceived -= OnEngineMediaState;
         _engine.CallConfigUpdated -= OnEngineConfigUpdated;
         _engine.CallKeyframeRequested -= OnEngineKeyframeReq;
+        _engine.CallAnnotateOpReceived -= OnEngineAnnotateOp;
+        _engine.CallAnnotateClearReceived -= OnEngineAnnotateClear;
+        CloseScreenAnnotationOverlay();
+        try { _pipCameraCapture.Dispose(); } catch { }
 
         // Notify peer best-effort and stop RX traffic immediately before tearing down native media pipelines
         if (wasInCall && peerId is not null && callId is not null)

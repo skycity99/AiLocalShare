@@ -55,6 +55,11 @@ public partial class ChatRoomControl : WpfUserControl
 
     private ChatRoomViewModel? _boundRoom;
     private ChatMessageViewModel? _reactionTargetMessage;
+    private Media.VoiceMessageService? _voiceRecorder;
+    private System.Windows.Threading.DispatcherTimer? _voiceRecordTimer;
+    private System.Windows.Media.MediaPlayer? _voicePlayer;
+    private ChatMessageViewModel? _playingVoiceMsg;
+    private System.Windows.Threading.DispatcherTimer? _voicePlayTimer;
     private bool _showPopOutButton = true;
     private bool _draggingMiniPip;
     private System.Windows.Point _miniPipDragStart;
@@ -142,6 +147,7 @@ public partial class ChatRoomControl : WpfUserControl
         {
             _boundRoom.ScrollToBottomRequested -= ScrollToBottom;
             _boundRoom.FocusComposeRequested -= FocusComposeBox;
+            _boundRoom.JumpToMessageRequested -= JumpToMessage;
             _boundRoom.PropertyChanged -= OnRoomPropertyChanged;
             if (_boundRoom.Messages is INotifyCollectionChanged oldNcc)
                 oldNcc.CollectionChanged -= OnMessagesChanged;
@@ -152,6 +158,7 @@ public partial class ChatRoomControl : WpfUserControl
         {
             _boundRoom.ScrollToBottomRequested += ScrollToBottom;
             _boundRoom.FocusComposeRequested += FocusComposeBox;
+            _boundRoom.JumpToMessageRequested += JumpToMessage;
             _boundRoom.PropertyChanged += OnRoomPropertyChanged;
             if (_boundRoom.Messages is INotifyCollectionChanged newNcc)
                 newNcc.CollectionChanged += OnMessagesChanged;
@@ -165,6 +172,11 @@ public partial class ChatRoomControl : WpfUserControl
 
     private void OnRoomPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
+        if (e.PropertyName is nameof(ChatRoomViewModel.IsEditingMessage) or nameof(ChatRoomViewModel.SendButtonLabel))
+        {
+            if (ActualWidth >= 480 && _boundRoom is not null)
+                SendBtn.Content = _boundRoom.SendButtonLabel;
+        }
         if (e.PropertyName is nameof(ChatRoomViewModel.ActiveSubTab) or nameof(ChatRoomViewModel.IsChatSubTab)
             or nameof(ChatRoomViewModel.IsWhiteboardOpen) or nameof(ChatRoomViewModel.IsVideoSubTab))
         {
@@ -466,7 +478,26 @@ public partial class ChatRoomControl : WpfUserControl
             var reactItem = new System.Windows.Controls.MenuItem { Header = $"😊  {loc["Reaction.ChooseEmoji"]}" };
             reactItem.Click += (_, _) => OpenReactionPopup(anchor, msg);
             menu.Items.Add(reactItem);
+
+            var replyItem = new System.Windows.Controls.MenuItem { Header = "↩  回覆" };
+            replyItem.Click += (_, _) => host.ReplyMessageCommand.Execute(msg);
+            menu.Items.Add(replyItem);
+
+            if (msg.CanPin)
+            {
+                var pinItem = new System.Windows.Controls.MenuItem { Header = $"📌  {msg.PinMenuHeader}" };
+                pinItem.Click += (_, _) => host.TogglePinMessageCommand.Execute(msg);
+                menu.Items.Add(pinItem);
+            }
+
             menu.Items.Add(new System.Windows.Controls.Separator());
+        }
+
+        if (msg.CanEdit)
+        {
+            var editItem = new System.Windows.Controls.MenuItem { Header = "✎  編輯訊息" };
+            editItem.Click += (_, _) => host.EditMessageCommand.Execute(msg);
+            menu.Items.Add(editItem);
         }
 
         if (msg.IsText)
@@ -474,6 +505,10 @@ public partial class ChatRoomControl : WpfUserControl
             var copyItem = new System.Windows.Controls.MenuItem { Header = $"📋  {loc["Chat.CopyTextToolTip"]}" };
             copyItem.Click += (_, _) => host.CopyMessageTextCommand.Execute(msg);
             menu.Items.Add(copyItem);
+
+            var saveItem = new System.Windows.Controls.MenuItem { Header = "💾  存成 .txt 檔案" };
+            saveItem.Click += (_, _) => host.SaveMessageTextCommand.Execute(msg);
+            menu.Items.Add(saveItem);
         }
 
         if (msg.CanResendAny)
@@ -587,12 +622,279 @@ public partial class ChatRoomControl : WpfUserControl
     private void OnComposePreviewKeyDown(object sender, WpfKeyEventArgs e)
     {
         if (_boundRoom is null) return;
+        if (e.Key == Key.Escape && _boundRoom.ComposeBannerVisible)
+        {
+            e.Handled = true;
+            _boundRoom.CancelComposeBannerCommand.Execute(null);
+            return;
+        }
         if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Shift) == 0)
         {
             e.Handled = true;
             if (_boundRoom.SendTextCommand.CanExecute(null))
                 _boundRoom.SendTextCommand.Execute(null);
         }
+    }
+
+    private void OnReplyQuoteClicked(object sender, MouseButtonEventArgs e)
+    {
+        if (_boundRoom is null || sender is not FrameworkElement fe || fe.DataContext is not ChatMessageViewModel msg)
+            return;
+        if (string.IsNullOrWhiteSpace(msg.ReplyToMessageId)) return;
+        e.Handled = true;
+        JumpToMessage(msg.ReplyToMessageId);
+    }
+
+    private void OnPinnedBarClicked(object sender, MouseButtonEventArgs e)
+    {
+        var pinned = _boundRoom?.LatestPinnedMessage;
+        if (pinned is null) return;
+        JumpToMessage(pinned.Id);
+    }
+
+    private void OnPinnedPopupItemClicked(object sender, MouseButtonEventArgs e)
+    {
+        if (_boundRoom is null || sender is not FrameworkElement fe || fe.DataContext is not ChatMessageViewModel msg)
+            return;
+        _boundRoom.IsPinnedListOpen = false;
+        JumpToMessage(msg.Id);
+    }
+
+    private void OnPinnedPopupUnpinClicked(object sender, RoutedEventArgs e)
+    {
+        if (_boundRoom is null || sender is not FrameworkElement fe || fe.DataContext is not ChatMessageViewModel msg)
+            return;
+        _boundRoom.UnpinMessageCommand.Execute(msg);
+    }
+
+    private async void JumpToMessage(string messageId)
+    {
+        if (_boundRoom is null || string.IsNullOrWhiteSpace(messageId)) return;
+        var target = _boundRoom.Messages.FirstOrDefault(m => m.Id == messageId);
+        if (target is null)
+        {
+            _boundRoom.StatusBanner = "找不到原始訊息（可能已被刪除或不在目前篩選結果中）。";
+            return;
+        }
+
+        await Dispatcher.InvokeAsync(() =>
+        {
+            MessagesItemsControl.UpdateLayout();
+            if (MessagesItemsControl.ItemContainerGenerator.ContainerFromItem(target) is FrameworkElement container)
+                container.BringIntoView();
+        }, System.Windows.Threading.DispatcherPriority.Loaded);
+
+        target.IsHighlighted = true;
+        await Task.Delay(1400);
+        target.IsHighlighted = false;
+    }
+
+    private void OnCodeBlockRichTextLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.RichTextBox rtb || rtb.Tag is not ChatSegmentViewModel seg)
+            return;
+        bool isDark = true;
+        double fontSize = _boundRoom?.Host.ChatFontSize ?? 13.0;
+        rtb.Document = LightweightSyntaxHighlighter.BuildDocument(seg.Text, seg.Language, isDark, fontSize);
+    }
+
+    private void OnVoiceToggleClicked(object sender, RoutedEventArgs e)
+    {
+        if (_boundRoom is null) return;
+        if (_boundRoom.Host.CallManager.State == AiLocalShare.Core.Models.CallState.Active)
+        {
+            _boundRoom.StatusBanner = "通話進行中無法同時錄製語音訊息。";
+            return;
+        }
+
+        if (_voiceRecorder is { IsRecording: true })
+        {
+            OnVoiceStopSendClicked(sender, e);
+            return;
+        }
+
+        _voiceRecorder ??= new Media.VoiceMessageService((cat, msg) => _boundRoom?.Host.Engine.LogMediaDiagnostic(cat, msg));
+        _voiceRecorder.LevelChanged -= OnVoiceLevelChanged;
+        _voiceRecorder.LevelChanged += OnVoiceLevelChanged;
+        _voiceRecorder.MaxDurationReached -= OnVoiceMaxDuration;
+        _voiceRecorder.MaxDurationReached += OnVoiceMaxDuration;
+
+        if (!_voiceRecorder.StartRecording(_boundRoom.Host.Engine.Settings.PreferredMicId))
+        {
+            _boundRoom.StatusBanner = "無法啟動麥克風錄音。";
+            return;
+        }
+
+        _boundRoom.IsRecordingVoice = true;
+        _boundRoom.VoiceRecordElapsedText = "0:00";
+        _voiceRecordTimer ??= new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+        _voiceRecordTimer.Tick -= OnVoiceRecordTick;
+        _voiceRecordTimer.Tick += OnVoiceRecordTick;
+        _voiceRecordTimer.Start();
+    }
+
+    private void OnVoiceLevelChanged(float level)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_boundRoom is not null && _boundRoom.IsRecordingVoice)
+                _boundRoom.VoiceRecordLevel = level;
+        });
+    }
+
+    private void OnVoiceRecordTick(object? sender, EventArgs e)
+    {
+        if (_boundRoom is null || _voiceRecorder is null || !_voiceRecorder.IsRecording)
+        {
+            _voiceRecordTimer?.Stop();
+            return;
+        }
+        var ts = TimeSpan.FromSeconds(_voiceRecorder.ElapsedSeconds);
+        _boundRoom.VoiceRecordElapsedText = $"{(int)ts.TotalMinutes}:{ts.Seconds:00}";
+    }
+
+    private void OnVoiceMaxDuration() => Dispatcher.BeginInvoke(() => OnVoiceStopSendClicked(this, new RoutedEventArgs()));
+
+    private void OnVoiceCancelClicked(object sender, RoutedEventArgs e)
+    {
+        _voiceRecordTimer?.Stop();
+        _voiceRecorder?.CancelRecording();
+        if (_boundRoom is not null)
+        {
+            _boundRoom.IsRecordingVoice = false;
+            _boundRoom.VoiceRecordLevel = 0;
+        }
+    }
+
+    private async void OnVoiceStopSendClicked(object sender, RoutedEventArgs e)
+    {
+        if (_boundRoom is null || _voiceRecorder is null) return;
+        _voiceRecordTimer?.Stop();
+        _boundRoom.IsRecordingVoice = false;
+        _boundRoom.VoiceRecordLevel = 0;
+
+        var res = await _voiceRecorder.StopAndEncodeAsync();
+        if (res is null)
+        {
+            _boundRoom.StatusBanner = "錄音時間過短或編碼失敗，已捨棄。";
+            return;
+        }
+
+        try
+        {
+            await _boundRoom.Host.Engine.SendVoiceMessageAsync(
+                _boundRoom.PeerDeviceId,
+                res.FilePath,
+                res.DurationSeconds,
+                res.WaveformJson);
+            _boundRoom.StatusBanner = string.Empty;
+        }
+        catch (Exception ex)
+        {
+            _boundRoom.StatusBanner = $"傳送語音訊息失敗：{ex.Message}";
+        }
+    }
+
+    private void OnVoicePlayToggleClicked(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.DataContext is not ChatMessageViewModel msg)
+            return;
+
+        if (string.IsNullOrWhiteSpace(msg.LocalFilePath) || !System.IO.File.Exists(msg.LocalFilePath))
+            return;
+
+        if (ReferenceEquals(_playingVoiceMsg, msg) && _voicePlayer is not null)
+        {
+            if (msg.IsVoicePlaying)
+            {
+                _voicePlayer.Pause();
+                msg.IsVoicePlaying = false;
+                _voicePlayTimer?.Stop();
+            }
+            else
+            {
+                _voicePlayer.SpeedRatio = msg.VoiceSpeed;
+                _voicePlayer.Play();
+                msg.IsVoicePlaying = true;
+                _voicePlayTimer?.Start();
+            }
+            return;
+        }
+
+        StopActiveVoicePlayback();
+        _playingVoiceMsg = msg;
+        _voicePlayer = new System.Windows.Media.MediaPlayer();
+        _voicePlayer.Open(new Uri(msg.LocalFilePath, UriKind.Absolute));
+        _voicePlayer.SpeedRatio = msg.VoiceSpeed;
+        _voicePlayer.MediaEnded += (_, _) =>
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (ReferenceEquals(_playingVoiceMsg, msg))
+                {
+                    msg.IsVoicePlaying = false;
+                    msg.VoiceProgressRatio = 0;
+                    _voicePlayTimer?.Stop();
+                    _voicePlayer?.Stop();
+                }
+            });
+        };
+        _voicePlayer.Play();
+        msg.IsVoicePlaying = true;
+
+        _voicePlayTimer ??= new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
+        _voicePlayTimer.Tick -= OnVoicePlayTick;
+        _voicePlayTimer.Tick += OnVoicePlayTick;
+        _voicePlayTimer.Start();
+    }
+
+    private void OnVoicePlayTick(object? sender, EventArgs e)
+    {
+        if (_playingVoiceMsg is null || _voicePlayer is null) return;
+        if (_voicePlayer.NaturalDuration.HasTimeSpan)
+        {
+            double total = _voicePlayer.NaturalDuration.TimeSpan.TotalSeconds;
+            if (total > 0.01)
+                _playingVoiceMsg.VoiceProgressRatio = _voicePlayer.Position.TotalSeconds / total;
+        }
+    }
+
+    private void OnVoiceWaveformSeekClicked(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.DataContext is not ChatMessageViewModel msg) return;
+        if (!ReferenceEquals(_playingVoiceMsg, msg) || _voicePlayer is null || !_voicePlayer.NaturalDuration.HasTimeSpan)
+            return;
+        double ratio = Math.Clamp(e.GetPosition(fe).X / Math.Max(1, fe.ActualWidth), 0, 1);
+        _voicePlayer.Position = TimeSpan.FromSeconds(_voicePlayer.NaturalDuration.TimeSpan.TotalSeconds * ratio);
+        msg.VoiceProgressRatio = ratio;
+    }
+
+    private void OnVoiceSpeedClicked(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.DataContext is not ChatMessageViewModel msg) return;
+        msg.VoiceSpeed = msg.VoiceSpeed switch
+        {
+            < 1.2 => 1.5,
+            < 1.8 => 2.0,
+            _ => 1.0
+        };
+        if (ReferenceEquals(_playingVoiceMsg, msg) && _voicePlayer is not null)
+            _voicePlayer.SpeedRatio = msg.VoiceSpeed;
+    }
+
+    private void StopActiveVoicePlayback()
+    {
+        _voicePlayTimer?.Stop();
+        if (_playingVoiceMsg is not null)
+            _playingVoiceMsg.IsVoicePlaying = false;
+        _playingVoiceMsg = null;
+        try
+        {
+            _voicePlayer?.Stop();
+            _voicePlayer?.Close();
+        }
+        catch { }
+        _voicePlayer = null;
     }
 
     private async void OnComposePreviewExecuted(object sender, ExecutedRoutedEventArgs e)

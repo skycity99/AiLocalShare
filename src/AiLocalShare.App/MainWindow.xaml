@@ -538,8 +538,16 @@
                                                      Visibility="{Binding IsActive, Converter={StaticResource BoolToVis}}"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
+                                        <Button Content="⏸ 暫停" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,0"
+                                                Visibility="{Binding CanPause, Converter={StaticResource BoolToVis}}"
+                                                Command="{Binding DataContext.PauseTransferCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                CommandParameter="{Binding}"/>
+                                        <Button Content="▶ 繼續" Style="{StaticResource PrimaryButtonStyle}" Margin="0,0,6,0"
+                                                Visibility="{Binding CanResume, Converter={StaticResource BoolToVis}}"
+                                                Command="{Binding DataContext.ResumeTransferCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                CommandParameter="{Binding}"/>
                                         <Button Content="{Binding [Transfers.Cancel], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource SecondaryButtonStyle}"
-                                                Visibility="{Binding IsActive, Converter={StaticResource BoolToVis}}"
+                                                Visibility="{Binding IsActiveOrPaused, Converter={StaticResource BoolToVis}}"
                                                 Command="{Binding DataContext.CancelTransferCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                 CommandParameter="{Binding}"/>
                                         <Button Content="{Binding [Transfers.Resend], Source={x:Static loc:LocalizationService.Instance}}" Style="{StaticResource PrimaryButtonStyle}"
@@ -1105,6 +1113,24 @@
                                             <CheckBox DockPanel.Dock="Right" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding ShareSystemAudioDefault}"/>
                                             <TextBlock Text="{Binding [Settings.ShareSystemAudioDefault], Source={x:Static loc:LocalizationService.Instance}}" VerticalAlignment="Center" TextWrapping="Wrap"/>
                                         </DockPanel>
+                                        <DockPanel Margin="0,5">
+                                            <CheckBox DockPanel.Dock="Right" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding ScreenShareAutoSystemAudio}"/>
+                                            <TextBlock Text="分享螢幕時自動開啟系統音效" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                        </DockPanel>
+                                        <DockPanel Margin="0,5">
+                                            <CheckBox DockPanel.Dock="Right" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding ScreenShareCameraPipEnabled}"/>
+                                            <TextBlock Text="分享螢幕時保留鏡頭小窗 (PiP)" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                        </DockPanel>
+                                        <UniformGrid Columns="2" Margin="0,4,0,4">
+                                            <StackPanel Margin="0,0,6,0">
+                                                <TextBlock Text="PiP 預設角落" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,3"/>
+                                                <ComboBox ItemsSource="{Binding PipCornerOptions}" SelectedItem="{Binding ScreenShareCameraPipCorner}"/>
+                                            </StackPanel>
+                                            <StackPanel Margin="6,0,0,0">
+                                                <TextBlock Text="PiP 預設大小" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,3"/>
+                                                <ComboBox ItemsSource="{Binding PipSizeOptions}" SelectedItem="{Binding ScreenShareCameraPipSize}"/>
+                                            </StackPanel>
+                                        </UniformGrid>
                                         <StackPanel Margin="0,6,0,2">
                                             <DockPanel>
                                                 <TextBlock DockPanel.Dock="Right" Text="{Binding SystemAudioVolumeLabel}" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"/>

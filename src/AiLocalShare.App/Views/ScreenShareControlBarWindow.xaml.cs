@@ -46,7 +46,9 @@ public partial class ScreenShareControlBarWindow : Window
     {
         if (e.PropertyName is nameof(CallManagerService.ActiveShareDisplayName)
             or nameof(CallManagerService.IsSystemAudioEnabled)
-            or nameof(CallManagerService.IsMicMuted))
+            or nameof(CallManagerService.IsMicMuted)
+            or nameof(CallManagerService.IsScreenShareCameraPipEnabled)
+            or nameof(CallManagerService.IsScreenAnnotating))
         {
             Dispatcher.BeginInvoke(SyncState);
         }
@@ -67,6 +69,14 @@ public partial class ScreenShareControlBarWindow : Window
             ? WpfColor.FromRgb(220, 38, 38)
             : WpfColor.FromArgb(40, 255, 255, 255));
         BarMicIconPath.Data = _callManager.IsMicMuted ? MicOffGeo : MicOnGeo;
+
+        PipBtn.Background = new WpfBrush(_callManager.IsScreenShareCameraPipEnabled
+            ? WpfColor.FromRgb(37, 99, 235)
+            : WpfColor.FromArgb(40, 255, 255, 255));
+
+        AnnotateBtn.Background = new WpfBrush(_callManager.IsScreenAnnotating
+            ? WpfColor.FromRgb(234, 88, 12)
+            : WpfColor.FromArgb(40, 255, 255, 255));
     }
 
     private void OnBarDrag(object sender, MouseButtonEventArgs e)
@@ -77,6 +87,13 @@ public partial class ScreenShareControlBarWindow : Window
 
     private void OnSwitchClicked(object sender, RoutedEventArgs e) => _callManager.OpenScreenSharePicker();
     private void OnSoundClicked(object sender, RoutedEventArgs e) => _callManager.ToggleSystemAudio();
+    private void OnPipClicked(object sender, RoutedEventArgs e) => _callManager.ToggleScreenShareCameraPip();
+    private void OnPipRightClicked(object sender, MouseButtonEventArgs e)
+    {
+        _callManager.CycleScreenSharePipCorner();
+        e.Handled = true;
+    }
+    private void OnAnnotateClicked(object sender, RoutedEventArgs e) => _callManager.ToggleScreenAnnotate();
     private void OnMicClicked(object sender, RoutedEventArgs e) => _callManager.ToggleMicMute();
     private void OnStopClicked(object sender, RoutedEventArgs e) => _callManager.StopScreenShare();
 }

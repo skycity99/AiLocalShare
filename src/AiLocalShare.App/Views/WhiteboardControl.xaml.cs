@@ -44,6 +44,7 @@ public partial class WhiteboardControl : WpfUserControl
         EraseCut,
         EraseWhole,
         Marquee,
+        MosaicRegion,
         TransformMove,
         TransformResize,
         TransformRotate
@@ -538,6 +539,16 @@ public partial class WhiteboardControl : WpfUserControl
             return;
         }
 
+        if (_vm.ActiveTool == WhiteboardTool.Mosaic)
+        {
+            _mode = InteractionMode.MosaicRegion;
+            Surface.IsMosaicMarquee = true;
+            Surface.MarqueeWorldRect = new Rect(worldPt, worldPt);
+            Surface.CaptureMouse();
+            Surface.Redraw();
+            return;
+        }
+
         if (_vm.IsAnyShapeTool)
         {
             _mode = InteractionMode.DrawShape;
@@ -763,7 +774,7 @@ public partial class WhiteboardControl : WpfUserControl
             return;
         }
 
-        if (_mode == InteractionMode.Marquee)
+        if (_mode is InteractionMode.Marquee or InteractionMode.MosaicRegion)
         {
             double x = Math.Min(_dragStartWorld.X, worldPt.X);
             double y = Math.Min(_dragStartWorld.Y, worldPt.Y);
@@ -835,6 +846,42 @@ public partial class WhiteboardControl : WpfUserControl
         if (mode == InteractionMode.EraseCut)
         {
             CommitRealGeometricCutBatch();
+            return;
+        }
+
+        if (mode == InteractionMode.MosaicRegion && Surface.MarqueeWorldRect is { } mosaicRect)
+        {
+            Surface.MarqueeWorldRect = null;
+            Surface.IsMosaicMarquee = false;
+            Surface.Redraw();
+
+            if (mosaicRect.Width >= 8 && mosaicRect.Height >= 8)
+            {
+                int blockSize = (int)Math.Round(_vm.MosaicBlockSize);
+                var result = Surface.CaptureMosaicRegionPng(mosaicRect, blockSize);
+                if (result is { } res)
+                {
+                    string assetId = Guid.NewGuid().ToString("N");
+                    _ = _vm.TransmitImageAssetAsync(assetId, res.PngBytes, res.PixelWidth, res.PixelHeight);
+
+                    var imgEl = new WhiteboardElement
+                    {
+                        AuthorDeviceId = _vm.LocalDeviceId,
+                        Kind = WhiteboardElementKind.Image,
+                        ZIndex = _vm.Document.AllocateNextZIndex(),
+                        X = mosaicRect.X,
+                        Y = mosaicRect.Y,
+                        Width = mosaicRect.Width,
+                        Height = mosaicRect.Height,
+                        NaturalWidth = res.PixelWidth,
+                        NaturalHeight = res.PixelHeight,
+                        ImageAssetId = assetId,
+                        Opacity = 1.0
+                    };
+                    _vm.CommitAndBroadcast([imgEl]);
+                    _vm.StatusMessage = $"已套用區域馬賽克 ({blockSize}px)";
+                }
+            }
             return;
         }
 
@@ -1442,6 +1489,30 @@ public partial class WhiteboardControl : WpfUserControl
         }
     }
 
+    private void OnMosaicToolClicked(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        if (_vm.IsMosaicTool)
+        {
+            _vm.ShowMosaicSizePopup = !_vm.ShowMosaicSizePopup;
+        }
+        else
+        {
+            _vm.ActiveTool = WhiteboardTool.Mosaic;
+            _vm.ShowMosaicSizePopup = true;
+        }
+    }
+
+    private void OnMosaicPresetSizeClicked(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null || sender is not FrameworkElement fe || fe.Tag is not string raw) return;
+        if (double.TryParse(raw, out double size))
+        {
+            _vm.MosaicBlockSize = size;
+            _vm.ActiveTool = WhiteboardTool.Mosaic;
+        }
+    }
+
     private void OnEyedropperClicked(object sender, RoutedEventArgs e) => LaunchGlobalEyedropper();
 
     private void LaunchGlobalEyedropper()
@@ -1976,13 +2047,16 @@ public partial class WhiteboardControl : WpfUserControl
                 case Key.O: _vm.ActiveTool = WhiteboardTool.Ellipse; e.Handled = true; break;
                 case Key.T: _vm.ActiveTool = WhiteboardTool.Text; e.Handled = true; break;
                 case Key.I: LaunchGlobalEyedropper(); e.Handled = true; break;
+                case Key.M: _vm.ActiveTool = WhiteboardTool.Mosaic; e.Handled = true; break;
                 case Key.OemOpenBrackets:
-                    if (_vm.IsAnyEraserTool) _vm.EraserSize -= 4;
+                    if (_vm.IsMosaicTool) _vm.MosaicBlockSize -= 2;
+                    else if (_vm.IsAnyEraserTool) _vm.EraserSize -= 4;
                     else _vm.BrushSize -= 2;
                     e.Handled = true;
                     break;
                 case Key.OemCloseBrackets:
-                    if (_vm.IsAnyEraserTool) _vm.EraserSize += 4;
+                    if (_vm.IsMosaicTool) _vm.MosaicBlockSize += 2;
+                    else if (_vm.IsAnyEraserTool) _vm.EraserSize += 4;
                     else _vm.BrushSize += 2;
                     e.Handled = true;
                     break;

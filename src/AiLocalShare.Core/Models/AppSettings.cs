@@ -120,8 +120,20 @@ public sealed class AppSettings
     public bool MirrorLocalPreview { get; set; } = true;
     public bool PushToTalkEnabled { get; set; } = false;
     public bool ShareSystemAudioDefault { get; set; } = false;
+    public bool ScreenShareAutoSystemAudio { get; set; } = true;
+    public bool ScreenShareCameraPipEnabled { get; set; } = false;
+    public string ScreenShareCameraPipCorner { get; set; } = "BottomRight"; // BottomRight | BottomLeft | TopRight | TopLeft
+    public string ScreenShareCameraPipSize { get; set; } = "Medium"; // Small | Medium | Large
     public double SystemAudioVolume { get; set; } = 1.0;
     public double SpeakerVolume { get; set; } = 1.0;
+
+    // Screenshot Quick Editor
+    public string ScreenshotDefaultAction { get; set; } = "Ask"; // Ask | SendToChat | PasteToWhiteboard | Copy
+    public string CaptureEditorLastTool { get; set; } = "Rect";
+    public string CaptureEditorLastColorHex { get; set; } = "#EF4444";
+    public double CaptureEditorStrokeWidth { get; set; } = 4.0;
+    public double CaptureEditorMosaicSize { get; set; } = 14.0;
+    public double CaptureEditorFontSize { get; set; } = 20.0;
 
     // Emoji Picker Preferences
     public bool EmojiStayOpen { get; set; } = false;

@@ -39,6 +39,7 @@ public sealed class VideoCaptureSource : IDisposable
     public bool MirrorHorizontal { get; set; } = true;
     public int RotationDegrees { get; set; } = 0; // 0, 90, 180, 270
     public double BrightnessBoost { get; set; } = 0.0; // 0.0 .. 0.35
+    public volatile bool HighFrequencyKeepalive;
     public bool IsRunning => _captureTask is not null && !_captureTask.IsCompleted;
 
     public event Action<RawVideoFrame>? FrameCaptured;
@@ -297,7 +298,7 @@ public sealed class VideoCaptureSource : IDisposable
                 lastEmitTicks = start;
                 FrameCaptured?.Invoke(frame);
             }
-            else if (wgc.LastFrameData is { Length: > 0 } last && start - lastEmitTicks >= 600)
+            else if (wgc.LastFrameData is { Length: > 0 } last && start - lastEmitTicks >= (HighFrequencyKeepalive ? 66 : 600))
             {
                 // Keepalive emit when static so late keyframes / UI always receive the latest image
                 lastEmitTicks = start;

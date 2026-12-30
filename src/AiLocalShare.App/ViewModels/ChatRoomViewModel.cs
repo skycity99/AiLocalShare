@@ -35,6 +35,154 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
     public string PeerDeviceId => Peer.DeviceId;
 
     public ObservableCollection<ChatMessageViewModel> Messages { get; } = [];
+    public ObservableCollection<ChatMessageViewModel> PinnedMessages { get; } = [];
+    public ObservableCollection<ChatMessageViewModel> MediaImages { get; } = [];
+    public ObservableCollection<ChatMessageViewModel> MediaFiles { get; } = [];
+    public ObservableCollection<ChatLinkItem> MediaLinks { get; } = [];
+
+    // Reply / Edit compose state (#1)
+    private ChatMessageViewModel? _replyingToMessage;
+    public ChatMessageViewModel? ReplyingToMessage
+    {
+        get => _replyingToMessage;
+        set
+        {
+            if (SetProperty(ref _replyingToMessage, value))
+            {
+                if (value is not null) EditingMessage = null;
+                OnPropertyChanged(nameof(HasReplyDraft));
+                OnPropertyChanged(nameof(ComposeBannerVisible));
+                OnPropertyChanged(nameof(ComposeBannerHeader));
+                OnPropertyChanged(nameof(ComposeBannerPreview));
+            }
+        }
+    }
+
+    private ChatMessageViewModel? _editingMessage;
+    public ChatMessageViewModel? EditingMessage
+    {
+        get => _editingMessage;
+        set
+        {
+            if (SetProperty(ref _editingMessage, value))
+            {
+                if (value is not null) _replyingToMessage = null;
+                OnPropertyChanged(nameof(ReplyingToMessage));
+                OnPropertyChanged(nameof(HasReplyDraft));
+                OnPropertyChanged(nameof(IsEditingMessage));
+                OnPropertyChanged(nameof(ComposeBannerVisible));
+                OnPropertyChanged(nameof(ComposeBannerHeader));
+                OnPropertyChanged(nameof(ComposeBannerPreview));
+                OnPropertyChanged(nameof(SendButtonLabel));
+            }
+        }
+    }
+
+    public bool HasReplyDraft => ReplyingToMessage is not null;
+    public bool IsEditingMessage => EditingMessage is not null;
+    public bool ComposeBannerVisible => HasReplyDraft || IsEditingMessage;
+    public string ComposeBannerHeader => IsEditingMessage
+        ? "正在編輯訊息"
+        : ReplyingToMessage is not null
+            ? $"正在回覆 {(ReplyingToMessage.IsOutgoing ? _engine.Settings.DisplayName : Peer.EffectiveName)}"
+            : string.Empty;
+    public string ComposeBannerPreview => IsEditingMessage
+        ? (EditingMessage?.Text.Replace('\r', ' ').Replace('\n', ' ') ?? string.Empty)
+        : ReplyingToMessage is not null
+            ? (ReplyingToMessage.IsText
+                ? ReplyingToMessage.Text.Replace('\r', ' ').Replace('\n', ' ')
+                : ReplyingToMessage.FileTitle)
+            : string.Empty;
+    public string SendButtonLabel => IsEditingMessage ? "儲存" : LocalizationService.Instance["Chat.Send"];
+
+    // Pinned bar (#2) - supports cycling & dropdown list when multiple messages are pinned
+    private int _activePinnedIndex;
+    public bool HasPinnedMessages => PinnedMessages.Count > 0;
+    public bool HasMultiplePinnedMessages => PinnedMessages.Count > 1;
+    public ChatMessageViewModel? LatestPinnedMessage => PinnedMessages.Count == 0
+        ? null
+        : PinnedMessages[Math.Clamp(_activePinnedIndex, 0, PinnedMessages.Count - 1)];
+    public string PinnedBarSender => LatestPinnedMessage is null
+        ? string.Empty
+        : (LatestPinnedMessage.IsOutgoing ? _engine.Settings.DisplayName : Peer.EffectiveName);
+    public string PinnedBarText => LatestPinnedMessage is null
+        ? string.Empty
+        : LatestPinnedMessage.IsText
+            ? LatestPinnedMessage.Text.Replace('\r', ' ').Replace('\n', ' ').Trim()
+            : LatestPinnedMessage.FileTitle;
+    public string PinnedCountLabel => PinnedMessages.Count > 1
+        ? $"{Math.Clamp(_activePinnedIndex, 0, PinnedMessages.Count - 1) + 1}/{PinnedMessages.Count}"
+        : string.Empty;
+
+    private bool _isPinnedListOpen;
+    public bool IsPinnedListOpen
+    {
+        get => _isPinnedListOpen;
+        set => SetProperty(ref _isPinnedListOpen, value);
+    }
+
+    // Right Media/Files/Links Sidebar (#2)
+    private bool _isMediaSidebarOpen;
+    public bool IsMediaSidebarOpen
+    {
+        get => _isMediaSidebarOpen;
+        set
+        {
+            if (SetProperty(ref _isMediaSidebarOpen, value) && value)
+                RefreshMediaSidebar();
+        }
+    }
+
+    private string _mediaFilterTab = "Images"; // Images | Files | Links
+    public string MediaFilterTab
+    {
+        get => _mediaFilterTab;
+        set
+        {
+            if (SetProperty(ref _mediaFilterTab, value))
+            {
+                OnPropertyChanged(nameof(IsMediaImagesTab));
+                OnPropertyChanged(nameof(IsMediaFilesTab));
+                OnPropertyChanged(nameof(IsMediaLinksTab));
+            }
+        }
+    }
+    public bool IsMediaImagesTab => MediaFilterTab == "Images";
+    public bool IsMediaFilesTab => MediaFilterTab == "Files";
+    public bool IsMediaLinksTab => MediaFilterTab == "Links";
+
+    private string _mediaFileFilterText = string.Empty;
+    public string MediaFileFilterText
+    {
+        get => _mediaFileFilterText;
+        set
+        {
+            if (SetProperty(ref _mediaFileFilterText, value))
+                RefreshMediaSidebar();
+        }
+    }
+
+    // Voice recording state (#4)
+    private bool _isRecordingVoice;
+    public bool IsRecordingVoice
+    {
+        get => _isRecordingVoice;
+        set => SetProperty(ref _isRecordingVoice, value);
+    }
+
+    private string _voiceRecordElapsedText = "0:00";
+    public string VoiceRecordElapsedText
+    {
+        get => _voiceRecordElapsedText;
+        set => SetProperty(ref _voiceRecordElapsedText, value);
+    }
+
+    private double _voiceRecordLevel;
+    public double VoiceRecordLevel
+    {
+        get => _voiceRecordLevel;
+        set => SetProperty(ref _voiceRecordLevel, value);
+    }
 
     private string _draftText = string.Empty;
     public string DraftText
@@ -163,12 +311,22 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
     public ICommand PopOutWhiteboardCommand { get; }
     public ICommand StartVideoCallCommand { get; }
     public ICommand StartAudioCallCommand { get; }
+    public ICommand CancelComposeBannerCommand { get; }
+    public ICommand ToggleMediaSidebarCommand { get; }
+    public ICommand SelectMediaTabCommand { get; }
+    public ICommand QuickScreenshotCommand { get; }
+    public ICommand UnpinLatestCommand { get; }
+    public ICommand PrevPinnedCommand { get; }
+    public ICommand NextPinnedCommand { get; }
+    public ICommand TogglePinnedListCommand { get; }
+    public ICommand UnpinMessageCommand { get; }
 
     public WhiteboardViewModel GetOrCreateWhiteboard() =>
         _whiteboard ??= new WhiteboardViewModel(PeerDeviceId, Peer.EffectiveName, _engine);
 
     public event Action? ScrollToBottomRequested;
     public event Action? FocusComposeRequested;
+    public event Action<string>? JumpToMessageRequested;
 
     public ChatRoomViewModel(PeerViewModel peer, LanMessengerEngine engine, MainViewModel host)
     {
@@ -222,6 +380,39 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
         PopOutWhiteboardCommand = new RelayCommand(() => Host.OpenWhiteboardForPeer(PeerDeviceId));
         StartVideoCallCommand = new AsyncRelayCommand(() => StartCallAsync(true));
         StartAudioCallCommand = new AsyncRelayCommand(() => StartCallAsync(false));
+        CancelComposeBannerCommand = new RelayCommand(() =>
+        {
+            if (IsEditingMessage) DraftText = string.Empty;
+            EditingMessage = null;
+            ReplyingToMessage = null;
+        });
+        ToggleMediaSidebarCommand = new RelayCommand(() => IsMediaSidebarOpen = !IsMediaSidebarOpen);
+        SelectMediaTabCommand = new RelayCommand(p => { if (p is string t) MediaFilterTab = t; });
+        QuickScreenshotCommand = new AsyncRelayCommand(CaptureAndEditScreenshotAsync);
+        UnpinLatestCommand = new AsyncRelayCommand(async () =>
+        {
+            var latest = LatestPinnedMessage;
+            if (latest is not null)
+                await _engine.SetMessagePinnedAsync(PeerDeviceId, latest.Id, false);
+        });
+        PrevPinnedCommand = new RelayCommand(() =>
+        {
+            if (PinnedMessages.Count <= 1) return;
+            _activePinnedIndex = (_activePinnedIndex - 1 + PinnedMessages.Count) % PinnedMessages.Count;
+            NotifyPinnedBarProperties();
+        });
+        NextPinnedCommand = new RelayCommand(() =>
+        {
+            if (PinnedMessages.Count <= 1) return;
+            _activePinnedIndex = (_activePinnedIndex + 1) % PinnedMessages.Count;
+            NotifyPinnedBarProperties();
+        });
+        TogglePinnedListCommand = new RelayCommand(() => IsPinnedListOpen = !IsPinnedListOpen);
+        UnpinMessageCommand = new AsyncRelayCommand(async p =>
+        {
+            if (p is ChatMessageViewModel msg)
+                await _engine.SetMessagePinnedAsync(PeerDeviceId, msg.Id, false);
+        });
 
         _engine.WhiteboardOpReceived += OnEngineWhiteboardActivity;
         Host.CallManager.CallStateChanged += OnCallStateChanged;
@@ -282,7 +473,164 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
         }
 
         Peer.UpdateLastMessage(history.LastOrDefault());
+        RefreshPinnedMessages();
+        if (IsMediaSidebarOpen) RefreshMediaSidebar();
         ScrollToBottomRequested?.Invoke();
+    }
+
+    public void RefreshPinnedMessages()
+    {
+        string? prevActiveId = LatestPinnedMessage?.Id;
+        PinnedMessages.Clear();
+        foreach (var m in Messages.Where(x => x.IsPinned).OrderByDescending(x => x.Model.PinnedUtc ?? x.Model.TimestampUtc))
+            PinnedMessages.Add(m);
+
+        if (PinnedMessages.Count == 0)
+        {
+            _activePinnedIndex = 0;
+            IsPinnedListOpen = false;
+        }
+        else if (prevActiveId is not null)
+        {
+            int found = PinnedMessages.ToList().FindIndex(x => x.Id == prevActiveId);
+            _activePinnedIndex = found >= 0 ? found : 0;
+        }
+        else
+        {
+            _activePinnedIndex = 0;
+        }
+        NotifyPinnedBarProperties();
+    }
+
+    private void NotifyPinnedBarProperties()
+    {
+        OnPropertyChanged(nameof(HasPinnedMessages));
+        OnPropertyChanged(nameof(HasMultiplePinnedMessages));
+        OnPropertyChanged(nameof(LatestPinnedMessage));
+        OnPropertyChanged(nameof(PinnedBarSender));
+        OnPropertyChanged(nameof(PinnedBarText));
+        OnPropertyChanged(nameof(PinnedCountLabel));
+    }
+
+    public void RefreshMediaSidebar()
+    {
+        MediaImages.Clear();
+        MediaFiles.Clear();
+        MediaLinks.Clear();
+
+        string filter = MediaFileFilterText.Trim();
+        foreach (var vm in Messages.Reverse())
+        {
+            if (vm.IsRecalled) continue;
+            if (vm.Model.Kind == ChatMessageKind.Image && vm.IsTransferCompleted)
+                MediaImages.Add(vm);
+            else if (vm.Model.Kind == ChatMessageKind.File)
+            {
+                if (string.IsNullOrEmpty(filter) ||
+                    vm.FileTitle.Contains(filter, StringComparison.OrdinalIgnoreCase))
+                    MediaFiles.Add(vm);
+            }
+            else if (vm.Model.Kind == ChatMessageKind.Text)
+            {
+                foreach (string url in AiLocalShare.Core.Helpers.CodeBlockParser.ExtractUrls(vm.Text))
+                {
+                    if (Uri.TryCreate(url, UriKind.Absolute, out var uri))
+                    {
+                        MediaLinks.Add(new ChatLinkItem
+                        {
+                            Url = url,
+                            DisplayHost = uri.Host,
+                            TimestampText = vm.TimestampText,
+                            MessageId = vm.Id
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    public void BeginReply(ChatMessageViewModel msg)
+    {
+        if (msg.IsRecalled) return;
+        ReplyingToMessage = msg;
+        ActiveSubTab = RoomSubTab.Chat;
+        FocusComposeRequested?.Invoke();
+    }
+
+    public void BeginEdit(ChatMessageViewModel msg)
+    {
+        if (!msg.CanEdit) return;
+        EditingMessage = msg;
+        DraftText = msg.Text;
+        ActiveSubTab = RoomSubTab.Chat;
+        FocusComposeRequested?.Invoke();
+    }
+
+    public void ApplyMessageEdited(string msgId)
+    {
+        var vm = Messages.FirstOrDefault(m => m.Id == msgId);
+        vm?.RefreshFromModel();
+        if (vm?.IsPinned == true) RefreshPinnedMessages();
+        if (Messages.LastOrDefault()?.Id == msgId && vm is not null)
+            Peer.UpdateLastMessage(vm.Model);
+    }
+
+    public void ApplyMessagePinUpdated(string msgId)
+    {
+        var vm = Messages.FirstOrDefault(m => m.Id == msgId);
+        vm?.RefreshFromModel();
+        RefreshPinnedMessages();
+    }
+
+    public void JumpToMessage(string messageId)
+    {
+        ActiveSubTab = RoomSubTab.Chat;
+        JumpToMessageRequested?.Invoke(messageId);
+    }
+
+    private async Task CaptureAndEditScreenshotAsync()
+    {
+        try
+        {
+            var res = await Services.ScreenCaptureService.CaptureAsync(
+                regionMode: true,
+                countdownSeconds: 0,
+                hideAppWindows: _engine.Settings.CaptureHideWindow);
+            if (res is null) return;
+
+            var editor = new Views.CaptureQuickEditorWindow(
+                res.PngBytes,
+                res.PixelWidth,
+                res.PixelHeight,
+                canSendToChat: true,
+                canPasteWhiteboard: true,
+                defaultAction: _engine.Settings.ScreenshotDefaultAction,
+                settings: _engine.Settings,
+                saveSettings: () => _engine.SaveSettings());
+            if (editor.ShowDialog() == true)
+            {
+                switch (editor.SelectedAction)
+                {
+                    case Views.CaptureEditorAction.SendToChat:
+                        await HandlePastedImageBytesAsync(editor.ResultPngBytes);
+                        break;
+                    case Views.CaptureEditorAction.PasteToWhiteboard:
+                        GetOrCreateWhiteboard().InsertImageBytes(editor.ResultPngBytes, editor.ResultWidth, editor.ResultHeight);
+                        ActiveSubTab = RoomSubTab.Whiteboard;
+                        break;
+                    case Views.CaptureEditorAction.CopyToClipboard:
+                        StatusBanner = "已複製標註截圖到剪貼簿";
+                        break;
+                    case Views.CaptureEditorAction.SaveFile:
+                        StatusBanner = "已儲存標註截圖";
+                        break;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusBanner = $"截圖失敗：{ex.Message}";
+        }
     }
 
     public void AppendIncomingOrSentMessage(ChatMessage msg)
@@ -315,6 +663,8 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
                 vm.DateHeaderText = FormatDateHeader(localDate);
             }
             Messages.Add(vm);
+            if (IsMediaSidebarOpen && (msg.Kind is ChatMessageKind.Image or ChatMessageKind.File || msg.Text.Contains("http", StringComparison.OrdinalIgnoreCase)))
+                RefreshMediaSidebar();
             ScrollToBottomRequested?.Invoke();
         }
     }
@@ -335,6 +685,7 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
     {
         var vm = Messages.FirstOrDefault(m => m.Id == msgId);
         vm?.RefreshFromModel();
+        RefreshPinnedMessages();
         if (Messages.LastOrDefault()?.Id == msgId && vm is not null)
             Peer.UpdateLastMessage(vm.Model);
     }
@@ -404,6 +755,8 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
         vm.Model.BytesPerSecond = item.BytesPerSecond;
         vm.Model.TransferError = item.ErrorMessage;
         vm.RefreshFromModel();
+        if (IsMediaSidebarOpen && item.State == TransferState.Completed)
+            RefreshMediaSidebar();
     }
 
     public async Task ConnectAsync()
@@ -425,14 +778,26 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
         string text = DraftText.Trim();
         if (string.IsNullOrEmpty(text)) return;
 
+        var editing = EditingMessage;
+        var replyTo = ReplyingToMessage?.Model;
+
         DraftText = string.Empty;
+        EditingMessage = null;
+        ReplyingToMessage = null;
         _typingStopTimer.Stop();
         _isTypingSent = false;
         _ = _engine.SendTypingAsync(PeerDeviceId, false);
 
         try
         {
-            await _engine.SendTextAsync(PeerDeviceId, text);
+            if (editing is not null)
+            {
+                await _engine.EditMessageAsync(PeerDeviceId, editing.Id, text);
+            }
+            else
+            {
+                await _engine.SendTextAsync(PeerDeviceId, text, replyTo);
+            }
             StatusBanner = string.Empty;
         }
         catch (Exception ex)

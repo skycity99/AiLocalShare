@@ -59,6 +59,8 @@ public sealed class LanMessengerEngine : IDisposable
     public event Action<string, string>? MessageRecalled; // peerId, messageId
     public event Action<string, string>? MessageDeletedLocally; // peerId, messageId
     public event Action<string, string>? MessageReactionUpdated; // peerId, messageId
+    public event Action<string, string>? MessageEdited; // peerId, messageId
+    public event Action<string, string>? MessagePinUpdated; // peerId, messageId
     public event Action<string, bool>? PeerTypingChanged;
     public event Action<FileTransferItem>? TransferAdded;
     public event Action<FileTransferItem>? TransferUpdated;
@@ -75,6 +77,8 @@ public sealed class LanMessengerEngine : IDisposable
     public event Action<string, CallMediaStatePayload>? CallMediaStateReceived;
     public event Action<string, CallConfigUpdatePayload>? CallConfigUpdated;
     public event Action<string, CallKeyframeReqPayload>? CallKeyframeRequested;
+    public event Action<string, CallAnnotateOpPayload>? CallAnnotateOpReceived;
+    public event Action<string, CallAnnotateClearPayload>? CallAnnotateClearReceived;
     public event Action<string, GameInvitePayload>? GameInviteReceived;
     public event Action<string, GameAcceptPayload>? GameAccepted;
     public event Action<string, GameRejectPayload>? GameRejected;
@@ -474,12 +478,29 @@ public sealed class LanMessengerEngine : IDisposable
         _transfers.FailActiveTransfersForPeer(peerDeviceId, "Manually disconnected");
     }
 
-    public async Task<ChatMessage> SendTextAsync(string peerDeviceId, string text, CancellationToken ct = default)
+    public Task<ChatMessage> SendTextAsync(string peerDeviceId, string text, CancellationToken ct = default)
+        => SendTextAsync(peerDeviceId, text, replyTo: null, ct);
+
+    public async Task<ChatMessage> SendTextAsync(string peerDeviceId, string text, ChatMessage? replyTo, CancellationToken ct = default)
     {
         if (!_peers.TryGetValue(peerDeviceId, out var peer))
             throw new KeyNotFoundException($"Unknown peer: {peerDeviceId}");
 
         ClearManualDisconnectState(peer);
+
+        string? replySenderName = null;
+        string? replyPreview = null;
+        DateTime? replyTs = null;
+        ChatMessageKind? replyKind = null;
+        if (replyTo is not null)
+        {
+            replySenderName = replyTo.IsOutgoing
+                ? Settings.DisplayName
+                : peer.EffectiveName;
+            replyPreview = BuildReplyPreview(replyTo);
+            replyTs = replyTo.TimestampUtc;
+            replyKind = replyTo.Kind;
+        }
 
         var msg = new ChatMessage
         {
@@ -488,7 +509,12 @@ public sealed class LanMessengerEngine : IDisposable
             TimestampUtc = DateTime.UtcNow,
             Kind = ChatMessageKind.Text,
             Text = text,
-            DeliveryState = MessageDeliveryState.Sending
+            DeliveryState = MessageDeliveryState.Sending,
+            ReplyToMessageId = replyTo?.Id,
+            ReplyToSenderName = replySenderName,
+            ReplyToPreview = replyPreview,
+            ReplyToTimestampUtc = replyTs,
+            ReplyToKind = replyKind
         };
 
         AppendMessageToHistory(peer.DeviceId, msg);
@@ -508,7 +534,14 @@ public sealed class LanMessengerEngine : IDisposable
             {
                 MessageId = msg.Id,
                 Text = text,
-                TimestampUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                TimestampUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                ReplyToMessageId = msg.ReplyToMessageId,
+                ReplyToSenderName = msg.ReplyToSenderName,
+                ReplyToPreview = msg.ReplyToPreview,
+                ReplyToTimestampUnixMs = msg.ReplyToTimestampUtc.HasValue
+                    ? new DateTimeOffset(msg.ReplyToTimestampUtc.Value).ToUnixTimeMilliseconds()
+                    : null,
+                ReplyToKind = msg.ReplyToKind?.ToString()
             }, ct).ConfigureAwait(false);
 
             if (msg.DeliveryState == MessageDeliveryState.Sending)
@@ -526,6 +559,94 @@ public sealed class LanMessengerEngine : IDisposable
         }
 
         return msg;
+    }
+
+    private static string BuildReplyPreview(ChatMessage replyTo)
+    {
+        if (replyTo.IsRecalled) return string.Empty;
+        string raw = replyTo.Kind switch
+        {
+            ChatMessageKind.Image => string.IsNullOrWhiteSpace(replyTo.FileName) ? "[Image]" : $"[Image] {replyTo.FileName}",
+            ChatMessageKind.File => string.IsNullOrWhiteSpace(replyTo.FileName) ? "[File]" : $"[File] {replyTo.FileName}",
+            ChatMessageKind.Voice => replyTo.VoiceDurationSeconds.HasValue
+                ? $"[Voice] {TimeSpan.FromSeconds(replyTo.VoiceDurationSeconds.Value):m\\:ss}"
+                : "[Voice]",
+            _ => replyTo.Text.Replace('\r', ' ').Replace('\n', ' ').Trim()
+        };
+        return raw.Length > 220 ? raw[..220] + "…" : raw;
+    }
+
+    public async Task<bool> EditMessageAsync(string peerDeviceId, string messageId, string newText, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(newText))
+            return false;
+
+        var history = GetChatHistory(peerDeviceId);
+        ChatMessage? msg;
+        lock (history)
+            msg = history.FirstOrDefault(m => m.Id == messageId);
+
+        if (msg is null || !msg.IsOutgoing || msg.Kind != ChatMessageKind.Text || msg.IsRecalled)
+            return false;
+
+        DateTime editedUtc = DateTime.UtcNow;
+        long editedMs = new DateTimeOffset(editedUtc).ToUnixTimeMilliseconds();
+        msg.Text = newText;
+        msg.EditedUtc = editedUtc;
+        PersistMessageIfEnabled(msg);
+        _db.EnqueuePendingEdit(msg.Id, peerDeviceId, newText, editedUtc);
+        MessageEdited?.Invoke(peerDeviceId, msg.Id);
+
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is { IsAlive: true })
+        {
+            try
+            {
+                await session.SendControlAsync(FrameType.MessageEdit, new MessageEditPayload
+                {
+                    MessageId = msg.Id,
+                    NewText = newText,
+                    EditedUnixMs = editedMs
+                }, ct).ConfigureAwait(false);
+            }
+            catch { }
+        }
+        return true;
+    }
+
+    public async Task<bool> SetMessagePinnedAsync(string peerDeviceId, string messageId, bool isPinned, CancellationToken ct = default)
+    {
+        var history = GetChatHistory(peerDeviceId);
+        ChatMessage? msg;
+        lock (history)
+            msg = history.FirstOrDefault(m => m.Id == messageId);
+
+        if (msg is null || msg.IsRecalled)
+            return false;
+
+        DateTime pinnedUtc = DateTime.UtcNow;
+        long pinnedMs = new DateTimeOffset(pinnedUtc).ToUnixTimeMilliseconds();
+        msg.IsPinned = isPinned;
+        msg.PinnedUtc = pinnedUtc;
+        PersistMessageIfEnabled(msg);
+        _db.EnqueuePendingPin(msg.Id, peerDeviceId, isPinned, pinnedUtc);
+        MessagePinUpdated?.Invoke(peerDeviceId, msg.Id);
+
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is { IsAlive: true })
+        {
+            try
+            {
+                await session.SendControlAsync(FrameType.MessagePin, new MessagePinPayload
+                {
+                    MessageId = msg.Id,
+                    IsPinned = isPinned,
+                    PinnedUnixMs = pinnedMs
+                }, ct).ConfigureAwait(false);
+            }
+            catch { }
+        }
+        return true;
     }
 
     public async Task<ChatMessage?> ResendFailedTextMessageAsync(string peerDeviceId, string messageId, CancellationToken ct = default)
@@ -564,7 +685,14 @@ public sealed class LanMessengerEngine : IDisposable
             {
                 MessageId = msg.Id,
                 Text = msg.Text,
-                TimestampUnixMs = new DateTimeOffset(msg.TimestampUtc).ToUnixTimeMilliseconds()
+                TimestampUnixMs = new DateTimeOffset(msg.TimestampUtc).ToUnixTimeMilliseconds(),
+                ReplyToMessageId = msg.ReplyToMessageId,
+                ReplyToSenderName = msg.ReplyToSenderName,
+                ReplyToPreview = msg.ReplyToPreview,
+                ReplyToTimestampUnixMs = msg.ReplyToTimestampUtc.HasValue
+                    ? new DateTimeOffset(msg.ReplyToTimestampUtc.Value).ToUnixTimeMilliseconds()
+                    : null,
+                ReplyToKind = msg.ReplyToKind?.ToString()
             }, ct).ConfigureAwait(false);
 
             if (msg.DeliveryState == MessageDeliveryState.Sending)
@@ -643,6 +771,9 @@ public sealed class LanMessengerEngine : IDisposable
     {
         msg.IsRecalled = true;
         msg.RecalledUtc = recalledUtc;
+        msg.IsPinned = false;
+        msg.PinnedUtc = null;
+        msg.EditedUtc = null;
         msg.Text = string.Empty;
         msg.FileName = null;
         msg.RelativePath = null;
@@ -748,6 +879,46 @@ public sealed class LanMessengerEngine : IDisposable
                     ReactorDeviceId = reactorDeviceId,
                     Emoji = string.IsNullOrWhiteSpace(emoji) ? null : emoji,
                     UpdatedUnixMs = new DateTimeOffset(updatedUtc).ToUnixTimeMilliseconds()
+                }).ConfigureAwait(false);
+            }
+        }
+        catch { }
+    }
+
+    private async Task FlushPendingEditsAsync(PeerSession session)
+    {
+        if (!session.IsAlive) return;
+        try
+        {
+            var pending = _db.GetPendingEdits(session.RemoteDeviceId);
+            foreach (var (messageId, newText, editedUtc) in pending)
+            {
+                if (!session.IsAlive) break;
+                await session.SendControlAsync(FrameType.MessageEdit, new MessageEditPayload
+                {
+                    MessageId = messageId,
+                    NewText = newText,
+                    EditedUnixMs = new DateTimeOffset(editedUtc).ToUnixTimeMilliseconds()
+                }).ConfigureAwait(false);
+            }
+        }
+        catch { }
+    }
+
+    private async Task FlushPendingPinsAsync(PeerSession session)
+    {
+        if (!session.IsAlive) return;
+        try
+        {
+            var pending = _db.GetPendingPins(session.RemoteDeviceId);
+            foreach (var (messageId, isPinned, pinnedUtc) in pending)
+            {
+                if (!session.IsAlive) break;
+                await session.SendControlAsync(FrameType.MessagePin, new MessagePinPayload
+                {
+                    MessageId = messageId,
+                    IsPinned = isPinned,
+                    PinnedUnixMs = new DateTimeOffset(pinnedUtc).ToUnixTimeMilliseconds()
                 }).ConfigureAwait(false);
             }
         }
@@ -882,7 +1053,52 @@ public sealed class LanMessengerEngine : IDisposable
         return targetPeer;
     }
 
+    public async Task<FileTransferItem> SendVoiceMessageAsync(
+        string peerDeviceId,
+        string m4aFilePath,
+        double durationSeconds,
+        string waveformJson,
+        CancellationToken ct = default)
+    {
+        if (!_peers.TryGetValue(peerDeviceId, out var peer))
+            throw new KeyNotFoundException($"Unknown peer: {peerDeviceId}");
+
+        var fi = new FileInfo(m4aFilePath);
+        if (!fi.Exists || fi.Length == 0)
+            throw new FileNotFoundException("Voice message file not found or empty.", m4aFilePath);
+
+        ClearManualDisconnectState(peer);
+        var session = await _connManager.EnsureConnectedAsync(peer, ct).ConfigureAwait(false);
+        if (!session.IsAlive)
+            session = await _connManager.EnsureConnectedAsync(peer, ct).ConfigureAwait(false);
+        var actualPeer = ResolveAndMergePeer(peer, session);
+        _autoReconnectPeers[actualPeer.DeviceId] = 1;
+
+        var entry = new OutgoingFileEntry(
+            SourceFullPath: m4aFilePath,
+            FileName: fi.Name,
+            RelativePath: fi.Name,
+            RootFolderName: null,
+            FileSize: fi.Length,
+            IsImage: false,
+            IsVoiceMessage: true,
+            VoiceDurationSeconds: durationSeconds,
+            VoiceWaveformJson: waveformJson);
+
+        return await _transfers.SendFileEntryAsync(session, entry, null, ct).ConfigureAwait(false);
+    }
+
     public Task CancelTransferAsync(string transferId) => _transfers.CancelTransferAsync(transferId);
+
+    public Task PauseTransferAsync(string transferId) => _transfers.PauseTransferAsync(transferId);
+
+    public Task<bool> ResumeTransferAsync(string transferId, string? peerDeviceId = null)
+    {
+        PeerSession? session = !string.IsNullOrWhiteSpace(peerDeviceId)
+            ? _connManager.GetActiveSession(peerDeviceId)
+            : null;
+        return _transfers.ResumeTransferAsync(transferId, session);
+    }
 
     public Task ApproveIncomingTransferAsync(string transferId, bool accept) =>
         _transfers.ApproveIncomingAsync(transferId, accept);
@@ -1018,6 +1234,8 @@ public sealed class LanMessengerEngine : IDisposable
         PeerUpdated?.Invoke(peer);
         _ = Task.Run(() => FlushPendingRecallsAsync(session));
         _ = Task.Run(() => FlushPendingReactionsAsync(session));
+        _ = Task.Run(() => FlushPendingEditsAsync(session));
+        _ = Task.Run(() => FlushPendingPinsAsync(session));
     }
 
     private void MergeMatchingManualPeer(PeerInfo realPeer)
@@ -1111,7 +1329,16 @@ public sealed class LanMessengerEngine : IDisposable
                         TimestampUtc = DateTimeOffset.FromUnixTimeMilliseconds(txt.TimestampUnixMs).UtcDateTime,
                         Kind = ChatMessageKind.Text,
                         Text = txt.Text,
-                        DeliveryState = MessageDeliveryState.Delivered
+                        DeliveryState = MessageDeliveryState.Delivered,
+                        ReplyToMessageId = txt.ReplyToMessageId,
+                        ReplyToSenderName = txt.ReplyToSenderName,
+                        ReplyToPreview = txt.ReplyToPreview,
+                        ReplyToTimestampUtc = txt.ReplyToTimestampUnixMs.HasValue
+                            ? DateTimeOffset.FromUnixTimeMilliseconds(txt.ReplyToTimestampUnixMs.Value).UtcDateTime
+                            : null,
+                        ReplyToKind = string.IsNullOrWhiteSpace(txt.ReplyToKind)
+                            ? null
+                            : Enum.TryParse<ChatMessageKind>(txt.ReplyToKind, out var rk) ? rk : null
                     };
 
                     AppendMessageToHistory(session.RemoteDeviceId, msg);
@@ -1249,6 +1476,86 @@ public sealed class LanMessengerEngine : IDisposable
                     }
                     break;
                 }
+                case FrameType.MessageEdit:
+                {
+                    var edit = FrameCodec.DeserializeJson<MessageEditPayload>(payload);
+                    if (edit is null || string.IsNullOrWhiteSpace(edit.MessageId)) return;
+
+                    long editedMs = edit.EditedUnixMs > 0
+                        ? edit.EditedUnixMs
+                        : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    DateTime editedUtc = DateTimeOffset.FromUnixTimeMilliseconds(editedMs).UtcDateTime;
+
+                    var list = GetChatHistory(session.RemoteDeviceId);
+                    ChatMessage? found;
+                    lock (list)
+                        found = list.FirstOrDefault(m => m.Id == edit.MessageId);
+
+                    if (found is not null && !found.IsOutgoing && !found.IsRecalled && found.Kind == ChatMessageKind.Text)
+                    {
+                        if (!found.EditedUtc.HasValue || editedUtc >= found.EditedUtc.Value)
+                        {
+                            found.Text = edit.NewText;
+                            found.EditedUtc = editedUtc;
+                            PersistMessageIfEnabled(found);
+                            MessageEdited?.Invoke(session.RemoteDeviceId, found.Id);
+                        }
+                    }
+
+                    await session.SendControlAsync(FrameType.MessageEditAck, new MessageEditAckPayload
+                    {
+                        MessageId = edit.MessageId,
+                        EditedUnixMs = editedMs
+                    }).ConfigureAwait(false);
+                    break;
+                }
+                case FrameType.MessageEditAck:
+                {
+                    var ack = FrameCodec.DeserializeJson<MessageEditAckPayload>(payload);
+                    if (ack is not null && !string.IsNullOrWhiteSpace(ack.MessageId))
+                        _db.RemovePendingEdit(ack.MessageId, ack.EditedUnixMs);
+                    break;
+                }
+                case FrameType.MessagePin:
+                {
+                    var pin = FrameCodec.DeserializeJson<MessagePinPayload>(payload);
+                    if (pin is null || string.IsNullOrWhiteSpace(pin.MessageId)) return;
+
+                    long pinnedMs = pin.PinnedUnixMs > 0
+                        ? pin.PinnedUnixMs
+                        : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    DateTime pinnedUtc = DateTimeOffset.FromUnixTimeMilliseconds(pinnedMs).UtcDateTime;
+
+                    var list = GetChatHistory(session.RemoteDeviceId);
+                    ChatMessage? found;
+                    lock (list)
+                        found = list.FirstOrDefault(m => m.Id == pin.MessageId);
+
+                    if (found is not null && !found.IsRecalled)
+                    {
+                        if (!found.PinnedUtc.HasValue || pinnedUtc >= found.PinnedUtc.Value)
+                        {
+                            found.IsPinned = pin.IsPinned;
+                            found.PinnedUtc = pinnedUtc;
+                            PersistMessageIfEnabled(found);
+                            MessagePinUpdated?.Invoke(session.RemoteDeviceId, found.Id);
+                        }
+                    }
+
+                    await session.SendControlAsync(FrameType.MessagePinAck, new MessagePinAckPayload
+                    {
+                        MessageId = pin.MessageId,
+                        PinnedUnixMs = pinnedMs
+                    }).ConfigureAwait(false);
+                    break;
+                }
+                case FrameType.MessagePinAck:
+                {
+                    var ack = FrameCodec.DeserializeJson<MessagePinAckPayload>(payload);
+                    if (ack is not null && !string.IsNullOrWhiteSpace(ack.MessageId))
+                        _db.RemovePendingPin(ack.MessageId, ack.PinnedUnixMs);
+                    break;
+                }
                 case FrameType.FileOffer:
                 case FrameType.FileAccept:
                 case FrameType.FileReject:
@@ -1256,6 +1563,8 @@ public sealed class LanMessengerEngine : IDisposable
                 case FrameType.FileDone:
                 case FrameType.FileDoneAck:
                 case FrameType.FileCancel:
+                case FrameType.FilePause:
+                case FrameType.FileResume:
                     await _transfers.HandleFrameAsync(session, type, payload).ConfigureAwait(false);
                     break;
                 case FrameType.WhiteboardOp:
@@ -1364,6 +1673,20 @@ public sealed class LanMessengerEngine : IDisposable
                         CallKeyframeRequested?.Invoke(session.RemoteDeviceId, req);
                     break;
                 }
+                case FrameType.CallAnnotateOp:
+                {
+                    var op = FrameCodec.DeserializeJson<CallAnnotateOpPayload>(payload);
+                    if (op is not null)
+                        CallAnnotateOpReceived?.Invoke(session.RemoteDeviceId, op);
+                    break;
+                }
+                case FrameType.CallAnnotateClear:
+                {
+                    var clr = FrameCodec.DeserializeJson<CallAnnotateClearPayload>(payload);
+                    if (clr is not null)
+                        CallAnnotateClearReceived?.Invoke(session.RemoteDeviceId, clr);
+                    break;
+                }
                 case FrameType.GameInvite:
                 {
                     var invite = FrameCodec.DeserializeJson<GameInvitePayload>(payload);
@@ -1443,8 +1766,12 @@ public sealed class LanMessengerEngine : IDisposable
             PeerDeviceId = item.PeerDeviceId,
             IsOutgoing = item.IsOutgoing,
             TimestampUtc = item.CreatedUtc,
-            Kind = item.IsImage ? ChatMessageKind.Image : ChatMessageKind.File,
-            Text = item.RootFolderName is not null ? $"[{item.RootFolderName}] {item.RelativePath}" : item.FileName,
+            Kind = item.IsVoiceMessage
+                ? ChatMessageKind.Voice
+                : (item.IsImage ? ChatMessageKind.Image : ChatMessageKind.File),
+            Text = item.IsVoiceMessage
+                ? (item.VoiceDurationSeconds.HasValue ? $"[Voice] {TimeSpan.FromSeconds(item.VoiceDurationSeconds.Value):m\\:ss}" : "[Voice]")
+                : (item.RootFolderName is not null ? $"[{item.RootFolderName}] {item.RelativePath}" : item.FileName),
             TransferId = item.TransferId,
             BatchId = item.BatchId,
             FileName = item.FileName,
@@ -1453,7 +1780,9 @@ public sealed class LanMessengerEngine : IDisposable
             FileSize = item.TotalBytes,
             LocalFilePath = item.LocalPath,
             TransferState = item.State,
-            ProgressPercent = item.TotalBytes > 0 ? item.TransferredBytes * 100.0 / item.TotalBytes : 100
+            ProgressPercent = item.TotalBytes > 0 ? item.TransferredBytes * 100.0 / item.TotalBytes : 100,
+            VoiceDurationSeconds = item.VoiceDurationSeconds,
+            VoiceWaveformJson = item.VoiceWaveformJson
         };
 
         AppendMessageToHistory(item.PeerDeviceId, msg);
@@ -1480,7 +1809,7 @@ public sealed class LanMessengerEngine : IDisposable
             msg.ProgressPercent = item.TotalBytes > 0 ? item.TransferredBytes * 100.0 / item.TotalBytes : 100;
             msg.BytesPerSecond = item.BytesPerSecond;
             msg.TransferError = item.ErrorMessage;
-            if (item.State is TransferState.Completed or TransferState.Failed or TransferState.Cancelled)
+            if (item.State is TransferState.Completed or TransferState.Failed or TransferState.Cancelled or TransferState.Paused)
             {
                 PersistMessageIfEnabled(msg);
                 _db.UpsertTransfer(item);
@@ -1798,6 +2127,26 @@ public sealed class LanMessengerEngine : IDisposable
         _ = Task.Run(async () =>
         {
             try { await session.SendControlAsync(FrameType.CallKeyframeReq, new CallKeyframeReqPayload { CallId = callId }).ConfigureAwait(false); } catch { }
+        });
+    }
+
+    public void SendCallAnnotateOp(string peerDeviceId, CallAnnotateOpPayload op)
+    {
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is null || !session.IsAlive) return;
+        _ = Task.Run(async () =>
+        {
+            try { await session.SendControlAsync(FrameType.CallAnnotateOp, op).ConfigureAwait(false); } catch { }
+        });
+    }
+
+    public void SendCallAnnotateClear(string peerDeviceId, string callId)
+    {
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is null || !session.IsAlive) return;
+        _ = Task.Run(async () =>
+        {
+            try { await session.SendControlAsync(FrameType.CallAnnotateClear, new CallAnnotateClearPayload { CallId = callId }).ConfigureAwait(false); } catch { }
         });
     }
 

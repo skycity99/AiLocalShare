@@ -69,6 +69,12 @@
   "Diagnostics.RudpBound": "已绑定 (Port {0})",
   "Diagnostics.ClearLogs": "清除",
   "Diagnostics.CopyLogs": "复制全部",
+  "Capture.EditorTitle": "截图快速标注与马赛克",
+  "Capture.Cancel": "取消",
+  "Capture.SavePng": "另存 PNG",
+  "Capture.CopyClipboard": "复制",
+  "Capture.PasteWhiteboard": "贴到白板",
+  "Capture.SendToChat": "发送至对话",
   "Diagnostics.LogsCopied": "已复制诊断日志到剪贴板",
 
   "Settings.Title": "系统设置（自动保存并在下次重启保留）",

@@ -57,6 +57,9 @@ internal static class Program
         await RunTestAsync("31. [Games-Tetris] 10/16/20 Widths, 7-Bag Seed, Garbage Rise/Holes, AI & SQLite Scores", TestTetrisEngineAiAndScores);
         await RunTestAsync("32. [Games-PvP] Encrypted Game Invite/Accept/Start/Sync/Attack/Event/Leave Roundtrip", TestGamePvpSignalingAndAttackAsync);
         await RunTestAsync("33. [Games-Advanced] Dynamic Drought RNG, Smart Shift Conservation, AI Hint, Debuffs & Wide Rules", TestTetrisAdvancedMechanics);
+        await RunTestAsync("33. [Reply+Edit+Pin] Reply Snapshot, Edit Sync, Pin LWW & SQLite Persistence", TestReplyEditPinSyncAndPersistenceAsync);
+        await RunTestAsync("34. [CodeBlock+Links] Fenced Code Parser, Long-Message Fold & URL Extraction", TestCodeBlockParserAndUrls);
+        await RunTestAsync("35. [Annotate+Pause] CallAnnotateOp & Transfer Pause/Resume Frames", TestClipboardAnnotateAndPauseRoundtripAsync);
 
         Console.WriteLine();
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
@@ -2413,6 +2416,175 @@ internal static class Program
             engineB.SendGameLeave(engineA.Settings.DeviceId, new GameLeavePayload { MatchId = matchId, Reason = "Done" });
             var rxLeave = await leaveTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert(rxLeave.Reason == "Done", "GameLeave payload mismatch");
+        }
+        finally
+        {
+            SqliteDatabaseStoreCleanup(dirA);
+            SqliteDatabaseStoreCleanup(dirB);
+        }
+    }
+
+    private static async Task TestReplyEditPinSyncAndPersistenceAsync()
+    {
+        string dirA = Path.Combine(Path.GetTempPath(), "ails_test_repA_" + Guid.NewGuid().ToString("N"));
+        string dirB = Path.Combine(Path.GetTempPath(), "ails_test_repB_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var svcA = new SettingsService(dirA);
+            var sA = svcA.Load();
+            sA.DisplayName = "Alice";
+            sA.DiscoveryPort = 0; sA.TcpListenPort = 0; sA.UdpTransportPort = 0; sA.MediaUdpPort = 0; sA.MediaTcpPort = 0;
+            sA.EnableEncryption = true; sA.EnableDebugLog = false; sA.SaveChatHistory = true;
+            svcA.Save(sA);
+
+            var svcB = new SettingsService(dirB);
+            var sB = svcB.Load();
+            sB.DisplayName = "Bob";
+            sB.DiscoveryPort = 0; sB.TcpListenPort = 0; sB.UdpTransportPort = 0; sB.MediaUdpPort = 0; sB.MediaTcpPort = 0;
+            sB.EnableEncryption = true; sB.EnableDebugLog = false; sB.SaveChatHistory = true;
+            svcB.Save(sB);
+
+            using var engineA = new LanMessengerEngine(svcA);
+            using var engineB = new LanMessengerEngine(svcB);
+            engineA.Start();
+            engineB.Start();
+
+            var msgReceivedTcs = new TaskCompletionSource<ChatMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var replyReceivedTcs = new TaskCompletionSource<ChatMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var editedTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var pinnedTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            int rxCount = 0;
+            engineB.MessageReceived += m =>
+            {
+                if (Interlocked.Increment(ref rxCount) == 1) msgReceivedTcs.TrySetResult(m);
+                else replyReceivedTcs.TrySetResult(m);
+            };
+            engineB.MessageEdited += (_, id) => editedTcs.TrySetResult(id);
+            engineB.MessagePinUpdated += (_, id) => pinnedTcs.TrySetResult(id);
+
+            var manualB = engineA.AddManualPeer("127.0.0.1", engineB.BoundTcpPort, engineB.BoundUdpTransportPort);
+            var connectedB = await engineA.ConnectPeerAsync(manualB.DeviceId);
+
+            var orig = await engineA.SendTextAsync(connectedB.DeviceId, "Original message text");
+            var rxOrig = await msgReceivedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(rxOrig.Id == orig.Id, "Original message delivered");
+
+            // Reply with snapshot
+            var reply = await engineA.SendTextAsync(connectedB.DeviceId, "This is my reply", orig);
+            var rxReply = await replyReceivedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(rxReply.ReplyToMessageId == orig.Id, "ReplyToMessageId synced");
+            Assert(rxReply.ReplyToSenderName == "Alice", "ReplyToSenderName synced");
+            Assert(rxReply.ReplyToPreview == "Original message text", "ReplyToPreview synced");
+
+            // Edit original message
+            Assert(await engineA.EditMessageAsync(connectedB.DeviceId, orig.Id, "Edited message text"), "Edit succeeded");
+            var editedId = await editedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(editedId == orig.Id, "Edit synced to B");
+            var bOrigAfterEdit = engineB.GetChatHistory(engineA.Settings.DeviceId).First(m => m.Id == orig.Id);
+            Assert(bOrigAfterEdit.Text == "Edited message text" && bOrigAfterEdit.EditedUtc.HasValue, "B updated text and EditedUtc");
+
+            // Pin message
+            Assert(await engineA.SetMessagePinnedAsync(connectedB.DeviceId, orig.Id, true), "Pin succeeded");
+            var pinnedId = await pinnedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(pinnedId == orig.Id, "Pin synced to B");
+            Assert(engineB.GetChatHistory(engineA.Settings.DeviceId).First(m => m.Id == orig.Id).IsPinned, "B marked message pinned");
+
+            // Verify SQLite persistence reload
+            using var reloadStore = new SqliteDatabaseStore(dirB);
+            var loaded = reloadStore.LoadMessages(engineA.Settings.DeviceId);
+            var reloadedOrig = loaded.First(m => m.Id == orig.Id);
+            var reloadedReply = loaded.First(m => m.Id == reply.Id);
+            Assert(reloadedOrig.Text == "Edited message text" && reloadedOrig.IsPinned && reloadedOrig.EditedUtc.HasValue, "SQLite preserved edit and pin");
+            Assert(reloadedReply.ReplyToMessageId == orig.Id && reloadedReply.ReplyToPreview == "Original message text", "SQLite preserved reply snapshot");
+        }
+        finally
+        {
+            SqliteDatabaseStoreCleanup(dirA);
+            SqliteDatabaseStoreCleanup(dirB);
+        }
+    }
+
+    private static void TestCodeBlockParserAndUrls()
+    {
+        string md = "Intro text\n```csharp\nvar x = 42;\nConsole.WriteLine(x);\n```\nCheck https://example.com/docs.";
+        Assert(AiLocalShare.Core.Helpers.CodeBlockParser.ContainsCodeBlock(md), "Detects fenced code block");
+        var segments = AiLocalShare.Core.Helpers.CodeBlockParser.Parse(md);
+        Assert(segments.Count == 3, $"Expected 3 segments, got {segments.Count}");
+        Assert(!segments[0].IsCodeBlock && segments[0].Text == "Intro text", "Leading text segment");
+        Assert(segments[1].IsCodeBlock && segments[1].Language == "csharp" && segments[1].Text.Contains("var x = 42;"), "Code block segment");
+        Assert(!segments[2].IsCodeBlock && segments[2].Text.Contains("https://example.com/docs"), "Trailing text segment");
+
+        var urls = AiLocalShare.Core.Helpers.CodeBlockParser.ExtractUrls(md);
+        Assert(urls.Count == 1 && urls[0] == "https://example.com/docs", "Extracted URL cleanly without trailing period");
+
+        string longText = string.Join("\n", Enumerable.Range(1, 30).Select(i => $"Line {i}"));
+        Assert(AiLocalShare.Core.Helpers.CodeBlockParser.IsLongMessage(longText), "Detects long message (>18 lines)");
+        string preview = AiLocalShare.Core.Helpers.CodeBlockParser.BuildCollapsedPreview(longText, maxLines: 5);
+        Assert(preview.EndsWith("…") && preview.Length < longText.Length, "Collapsed preview truncates with ellipsis");
+    }
+
+    private static async Task TestClipboardAnnotateAndPauseRoundtripAsync()
+    {
+        string dirA = Path.Combine(Path.GetTempPath(), "ails_test_capA_" + Guid.NewGuid().ToString("N"));
+        string dirB = Path.Combine(Path.GetTempPath(), "ails_test_capB_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var svcA = new SettingsService(dirA);
+            var sA = svcA.Load();
+            sA.DisplayName = "PeerA";
+            sA.DiscoveryPort = 0; sA.TcpListenPort = 0; sA.UdpTransportPort = 0; sA.MediaUdpPort = 0; sA.MediaTcpPort = 0;
+            sA.EnableEncryption = true; sA.EnableDebugLog = false;
+            svcA.Save(sA);
+
+            var svcB = new SettingsService(dirB);
+            var sB = svcB.Load();
+            sB.DisplayName = "PeerB";
+            sB.DiscoveryPort = 0; sB.TcpListenPort = 0; sB.UdpTransportPort = 0; sB.MediaUdpPort = 0; sB.MediaTcpPort = 0;
+            sB.EnableEncryption = true; sB.EnableDebugLog = false;
+            svcB.Save(sB);
+
+            using var engineA = new LanMessengerEngine(svcA);
+            using var engineB = new LanMessengerEngine(svcB);
+            engineA.Start();
+            engineB.Start();
+
+            var annotTcs = new TaskCompletionSource<CallAnnotateOpPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var clrTcs = new TaskCompletionSource<CallAnnotateClearPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+            engineB.CallAnnotateOpReceived += (_, p) => annotTcs.TrySetResult(p);
+            engineB.CallAnnotateClearReceived += (_, p) => clrTcs.TrySetResult(p);
+
+            var manualB = engineA.AddManualPeer("127.0.0.1", engineB.BoundTcpPort, engineB.BoundUdpTransportPort);
+            var connectedB = await engineA.ConnectPeerAsync(manualB.DeviceId);
+
+            // CallAnnotateOp & Clear roundtrip
+            engineA.SendCallAnnotateOp(connectedB.DeviceId, new CallAnnotateOpPayload
+            {
+                CallId = "call-99",
+                OpType = "Stroke",
+                Kind = "Arrow",
+                ColorHex = "#EF4444",
+                PointsXy = [0.1, 0.2, 0.8, 0.9]
+            });
+            var rxAnnot = await annotTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(rxAnnot.CallId == "call-99" && rxAnnot.Kind == "Arrow" && rxAnnot.PointsXy?.Count == 4, "CallAnnotateOp mismatch");
+
+            engineA.SendCallAnnotateClear(connectedB.DeviceId, "call-99");
+            var rxClr = await clrTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(rxClr.CallId == "call-99", "CallAnnotateClear mismatch");
+
+            // Frame codec roundtrip for FilePause / FileResume
+            var pauseBytes = FrameCodec.SerializeFrame(FrameType.FilePause, FrameFlags.None,
+                FrameCodec.SerializeJson(new FilePausePayload { TransferId = "tid-1", Reason = "Paused" }));
+            using var ms = new MemoryStream(pauseBytes);
+            var f = await FrameCodec.ReadFrameAsync(ms, CancellationToken.None);
+            Assert(f is { Type: FrameType.FilePause }, "FilePause frame roundtrip ok");
+
+            var resumeBytes = FrameCodec.SerializeFrame(FrameType.FileResume, FrameFlags.None,
+                FrameCodec.SerializeJson(new FileResumePayload { TransferId = "tid-1", ResumeOffset = 1024 }));
+            using var ms2 = new MemoryStream(resumeBytes);
+            var f2 = await FrameCodec.ReadFrameAsync(ms2, CancellationToken.None);
+            var rp = FrameCodec.DeserializeJson<FileResumePayload>(f2!.Payload);
+            Assert(f2.Type == FrameType.FileResume && rp?.ResumeOffset == 1024, "FileResume frame roundtrip ok");
         }
         finally
         {

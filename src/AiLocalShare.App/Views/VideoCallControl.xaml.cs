@@ -90,7 +90,11 @@ public partial class VideoCallControl : System.Windows.Controls.UserControl
         UnsubscribeCallFeedback();
         _subscribedCallMgr = mgr;
         if (_subscribedCallMgr is not null)
+        {
             _subscribedCallMgr.CallFeedbackRaised += OnCallFeedbackRaised;
+            _subscribedCallMgr.RemoteAnnotateOpReceived += OnRemoteAnnotateOp;
+            _subscribedCallMgr.RemoteAnnotateClearReceived += OnRemoteAnnotateClear;
+        }
     }
 
     private void UnsubscribeCallFeedback()
@@ -98,8 +102,55 @@ public partial class VideoCallControl : System.Windows.Controls.UserControl
         if (_subscribedCallMgr is not null)
         {
             _subscribedCallMgr.CallFeedbackRaised -= OnCallFeedbackRaised;
+            _subscribedCallMgr.RemoteAnnotateOpReceived -= OnRemoteAnnotateOp;
+            _subscribedCallMgr.RemoteAnnotateClearReceived -= OnRemoteAnnotateClear;
             _subscribedCallMgr = null;
         }
+    }
+
+    private System.Windows.Shapes.Ellipse? _remoteAnnotateLaser;
+
+    private void OnRemoteAnnotateOp(AiLocalShare.Core.Network.CallAnnotateOpPayload op)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            double w = RemoteAnnotationCanvas.ActualWidth;
+            double h = RemoteAnnotationCanvas.ActualHeight;
+            if (w <= 1 || h <= 1) return;
+
+            if (op.OpType == "Cursor")
+            {
+                if (_remoteAnnotateLaser is null || !RemoteAnnotationCanvas.Children.Contains(_remoteAnnotateLaser))
+                {
+                    _remoteAnnotateLaser = new System.Windows.Shapes.Ellipse
+                    {
+                        Width = 14, Height = 14,
+                        Fill = new WpfBrush(WpfColor.FromArgb(220, 239, 68, 68)),
+                        Stroke = System.Windows.Media.Brushes.White,
+                        StrokeThickness = 2,
+                        IsHitTestVisible = false
+                    };
+                    RemoteAnnotationCanvas.Children.Add(_remoteAnnotateLaser);
+                }
+                _remoteAnnotateLaser.Visibility = op.CursorVisible ? Visibility.Visible : Visibility.Collapsed;
+                Canvas.SetLeft(_remoteAnnotateLaser, op.CursorX * w - 7);
+                Canvas.SetTop(_remoteAnnotateLaser, op.CursorY * h - 7);
+                return;
+            }
+
+            var el = ScreenAnnotationRenderer.CreateElement(op, w, h);
+            if (el is not null)
+                RemoteAnnotationCanvas.Children.Add(el);
+        });
+    }
+
+    private void OnRemoteAnnotateClear(AiLocalShare.Core.Network.CallAnnotateClearPayload clr)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            RemoteAnnotationCanvas.Children.Clear();
+            _remoteAnnotateLaser = null;
+        });
     }
 
     private void OnCallFeedbackRaised(string message, string? folderPath)

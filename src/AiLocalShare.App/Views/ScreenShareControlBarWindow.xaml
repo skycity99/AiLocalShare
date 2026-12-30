@@ -67,6 +67,31 @@
                 </Viewbox>
             </Button>
 
+            <!-- Camera PiP Toggle (Right-click to cycle corner) -->
+            <Button x:Name="PipBtn"
+                    Content="📷"
+                    Foreground="White" Background="#26FFFFFF" BorderThickness="0"
+                    Width="32" Height="30" FontSize="13" Cursor="Hand" Margin="0,0,6,0"
+                    ToolTip="鏡頭小窗 PiP（左鍵開關，右鍵切換角落）"
+                    Click="OnPipClicked"
+                    MouseRightButtonUp="OnPipRightClicked">
+                <Button.Resources>
+                    <Style TargetType="Border"><Setter Property="CornerRadius" Value="15"/></Style>
+                </Button.Resources>
+            </Button>
+
+            <!-- Live Screen Annotation Toggle -->
+            <Button x:Name="AnnotateBtn"
+                    Content="✎"
+                    Foreground="White" Background="#26FFFFFF" BorderThickness="0"
+                    Width="32" Height="30" FontSize="13" Cursor="Hand" Margin="0,0,6,0"
+                    ToolTip="即時螢幕畫筆標註"
+                    Click="OnAnnotateClicked">
+                <Button.Resources>
+                    <Style TargetType="Border"><Setter Property="CornerRadius" Value="15"/></Style>
+                </Button.Resources>
+            </Button>
+
             <!-- Mic Toggle -->
             <Button x:Name="MicBtn"
                     Foreground="White" Background="#26FFFFFF" BorderThickness="0"

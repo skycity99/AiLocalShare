@@ -69,6 +69,12 @@
   "Diagnostics.RudpBound": "Bound (Port {0})",
   "Diagnostics.ClearLogs": "Clear",
   "Diagnostics.CopyLogs": "Copy All",
+  "Capture.EditorTitle": "Quick Screenshot Markup & Mosaic",
+  "Capture.Cancel": "Cancel",
+  "Capture.SavePng": "Save PNG",
+  "Capture.CopyClipboard": "Copy",
+  "Capture.PasteWhiteboard": "Paste to Board",
+  "Capture.SendToChat": "Send to Chat",
   "Diagnostics.LogsCopied": "Diagnostic logs copied to clipboard",
 
   "Settings.Title": "System Settings (Auto-saved across restarts)",

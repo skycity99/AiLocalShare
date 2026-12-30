@@ -14,11 +14,18 @@ public sealed class FileTransferManager : IDisposable
         public required string SourcePath { get; init; }
         public required PeerSession Session { get; init; }
         public required CancellationTokenSource Cts { get; init; }
+        public volatile bool PauseRequested;
         public TaskCompletionSource<FileAcceptPayload?> OfferResponseTcs { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<FileDoneAckPayload> DoneAckTcs { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
+
+    private sealed record PausedTransferState(
+        FileTransferItem Item,
+        string? SourcePath,
+        string? TempPartPath,
+        PeerSession LastSession);
 
     private sealed class IncomingContext : IDisposable
     {
@@ -39,6 +46,7 @@ public sealed class FileTransferManager : IDisposable
     private readonly Action<string, string> _log;
     private readonly ConcurrentDictionary<string, OutgoingContext> _outgoing = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, IncomingContext> _incoming = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, PausedTransferState> _paused = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, FileTransferItem> _pendingManualApprovals = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, (PeerSession Session, FileOfferPayload Offer)> _pendingOffers = new(StringComparer.OrdinalIgnoreCase);
     private readonly Timer _stallWatchdogTimer;
@@ -54,14 +62,23 @@ public sealed class FileTransferManager : IDisposable
         _stallWatchdogTimer = new Timer(_ => CheckStalledIncomingTransfers(), null, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(3));
     }
 
-    public async Task<FileTransferItem> SendFileEntryAsync(
+    public Task<FileTransferItem> SendFileEntryAsync(
         PeerSession session,
         OutgoingFileEntry entry,
         string? batchId,
         CancellationToken ct = default)
+        => SendFileEntryInternalAsync(session, entry, batchId, null, null, ct);
+
+    private async Task<FileTransferItem> SendFileEntryInternalAsync(
+        PeerSession session,
+        OutgoingFileEntry entry,
+        string? batchId,
+        string? existingTransferId,
+        FileTransferItem? existingItem,
+        CancellationToken ct)
     {
-        string transferId = Guid.NewGuid().ToString("N");
-        var item = new FileTransferItem
+        string transferId = existingTransferId ?? Guid.NewGuid().ToString("N");
+        var item = existingItem ?? new FileTransferItem
         {
             TransferId = transferId,
             BatchId = batchId,
@@ -74,8 +91,19 @@ public sealed class FileTransferManager : IDisposable
             TotalBytes = entry.FileSize,
             LocalPath = entry.SourceFullPath,
             State = TransferState.Negotiating,
-            IsImage = entry.IsImage
+            IsImage = entry.IsImage,
+            IsVoiceMessage = entry.IsVoiceMessage,
+            VoiceDurationSeconds = entry.VoiceDurationSeconds,
+            VoiceWaveformJson = entry.VoiceWaveformJson
         };
+        if (existingItem is not null)
+        {
+            item.State = TransferState.Negotiating;
+            item.ErrorMessage = null;
+            item.BytesPerSecond = 0;
+            item.EtaSeconds = 0;
+            TransferUpdated?.Invoke(item);
+        }
 
         var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var ctx = new OutgoingContext
@@ -87,7 +115,8 @@ public sealed class FileTransferManager : IDisposable
         };
 
         _outgoing[transferId] = ctx;
-        TransferAdded?.Invoke(item);
+        if (existingItem is null)
+            TransferAdded?.Invoke(item);
 
         _ = Task.Run(() => ExecuteOutgoingAsync(ctx));
         return item;
@@ -129,6 +158,9 @@ public sealed class FileTransferManager : IDisposable
                 RootFolderName = item.RootFolderName,
                 FileSize = item.TotalBytes,
                 IsImage = item.IsImage,
+                IsVoiceMessage = item.IsVoiceMessage,
+                VoiceDurationSeconds = item.VoiceDurationSeconds,
+                VoiceWaveformJson = item.VoiceWaveformJson,
                 ChunkSize = chunkSize
             };
 
@@ -265,6 +297,16 @@ public sealed class FileTransferManager : IDisposable
             TransferUpdated?.Invoke(item);
             _log("XFER", $"Send failed for {item.FileName}: Peer disconnected");
         }
+        catch (OperationCanceledException) when (ctx.PauseRequested)
+        {
+            item.State = TransferState.Paused;
+            item.BytesPerSecond = 0;
+            item.EtaSeconds = 0;
+            item.ErrorMessage = null;
+            _paused[item.TransferId] = new PausedTransferState(item, ctx.SourcePath, null, ctx.Session);
+            TransferUpdated?.Invoke(item);
+            _log("XFER", $"Paused outgoing transfer {item.FileName} at {item.TransferredBytes}/{item.TotalBytes} bytes");
+        }
         catch (OperationCanceledException)
         {
             item.State = TransferState.Cancelled;
@@ -286,10 +328,117 @@ public sealed class FileTransferManager : IDisposable
         }
     }
 
-    public async Task CancelTransferAsync(string transferId)
+    public async Task PauseTransferAsync(string transferId)
     {
         if (_outgoing.TryGetValue(transferId, out var outCtx))
         {
+            outCtx.PauseRequested = true;
+            outCtx.Cts.Cancel();
+            try
+            {
+                await outCtx.Session.SendControlAsync(FrameType.FilePause, new FilePausePayload { TransferId = transferId }).ConfigureAwait(false);
+            }
+            catch { }
+            return;
+        }
+
+        if (_incoming.TryRemove(transferId, out var inCtx))
+        {
+            try { await inCtx.Stream.FlushAsync().ConfigureAwait(false); } catch { }
+            inCtx.Dispose();
+            inCtx.Item.State = TransferState.Paused;
+            inCtx.Item.BytesPerSecond = 0;
+            inCtx.Item.EtaSeconds = 0;
+            inCtx.Item.ErrorMessage = null;
+            _paused[transferId] = new PausedTransferState(inCtx.Item, null, inCtx.TempPartPath, inCtx.Session);
+            TransferUpdated?.Invoke(inCtx.Item);
+            try
+            {
+                await inCtx.Session.SendControlAsync(FrameType.FilePause, new FilePausePayload { TransferId = transferId }).ConfigureAwait(false);
+            }
+            catch { }
+            _log("XFER", $"Paused incoming transfer {inCtx.Item.FileName} at {inCtx.Item.TransferredBytes}/{inCtx.Item.TotalBytes} bytes");
+        }
+    }
+
+    public async Task<bool> ResumeTransferAsync(string transferId, PeerSession? currentSession = null)
+    {
+        if (!_paused.TryRemove(transferId, out var state))
+            return false;
+
+        var session = currentSession ?? state.LastSession;
+        if (!session.IsAlive)
+        {
+            _paused[transferId] = state;
+            return false;
+        }
+
+        if (state.Item.IsOutgoing && !string.IsNullOrWhiteSpace(state.SourcePath) && File.Exists(state.SourcePath))
+        {
+            var fi = new FileInfo(state.SourcePath);
+            var entry = new OutgoingFileEntry(
+                state.SourcePath,
+                state.Item.FileName,
+                state.Item.RelativePath,
+                state.Item.RootFolderName,
+                fi.Length,
+                state.Item.IsImage,
+                state.Item.IsVoiceMessage,
+                state.Item.VoiceDurationSeconds,
+                state.Item.VoiceWaveformJson);
+            await SendFileEntryInternalAsync(session, entry, state.Item.BatchId, transferId, state.Item, CancellationToken.None).ConfigureAwait(false);
+            return true;
+        }
+
+        if (!state.Item.IsOutgoing)
+        {
+            long offset = 0;
+            if (!string.IsNullOrWhiteSpace(state.TempPartPath) && File.Exists(state.TempPartPath))
+                offset = new FileInfo(state.TempPartPath).Length;
+
+            state.Item.TransferredBytes = offset;
+            state.Item.State = TransferState.Negotiating;
+            state.Item.ErrorMessage = null;
+            TransferUpdated?.Invoke(state.Item);
+            try
+            {
+                await session.SendControlAsync(FrameType.FileResume, new FileResumePayload
+                {
+                    TransferId = transferId,
+                    ResumeOffset = offset
+                }).ConfigureAwait(false);
+                return true;
+            }
+            catch
+            {
+                state.Item.State = TransferState.Paused;
+                _paused[transferId] = state;
+                TransferUpdated?.Invoke(state.Item);
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    public async Task CancelTransferAsync(string transferId)
+    {
+        _paused.TryRemove(transferId, out var pausedState);
+        if (pausedState is not null)
+        {
+            pausedState.Item.State = TransferState.Cancelled;
+            pausedState.Item.ErrorMessage = "Cancelled";
+            TransferUpdated?.Invoke(pausedState.Item);
+            try
+            {
+                await pausedState.LastSession.SendControlAsync(FrameType.FileCancel, new FileCancelPayload { TransferId = transferId }).ConfigureAwait(false);
+            }
+            catch { }
+        }
+
+        if (_outgoing.TryGetValue(transferId, out var outCtx))
+        {
+            outCtx.PauseRequested = false;
             outCtx.Cts.Cancel();
             try
             {
@@ -364,13 +513,52 @@ public sealed class FileTransferManager : IDisposable
                     outCtx.DoneAckTcs.TrySetResult(ack);
                 break;
             }
+            case FrameType.FilePause:
+            {
+                var pause = FrameCodec.DeserializeJson<FilePausePayload>(payload);
+                if (pause is not null)
+                {
+                    if (_outgoing.TryGetValue(pause.TransferId, out var outCtx))
+                    {
+                        outCtx.PauseRequested = true;
+                        outCtx.Cts.Cancel();
+                    }
+                    if (_incoming.TryRemove(pause.TransferId, out var inCtx))
+                    {
+                        try { await inCtx.Stream.FlushAsync().ConfigureAwait(false); } catch { }
+                        inCtx.Dispose();
+                        inCtx.Item.State = TransferState.Paused;
+                        inCtx.Item.BytesPerSecond = 0;
+                        inCtx.Item.EtaSeconds = 0;
+                        _paused[pause.TransferId] = new PausedTransferState(inCtx.Item, null, inCtx.TempPartPath, inCtx.Session);
+                        TransferUpdated?.Invoke(inCtx.Item);
+                    }
+                }
+                break;
+            }
+            case FrameType.FileResume:
+            {
+                var resume = FrameCodec.DeserializeJson<FileResumePayload>(payload);
+                if (resume is not null)
+                    await ResumeTransferAsync(resume.TransferId, session).ConfigureAwait(false);
+                break;
+            }
             case FrameType.FileCancel:
             {
                 var cancel = FrameCodec.DeserializeJson<FileCancelPayload>(payload);
                 if (cancel is not null)
                 {
+                    if (_paused.TryRemove(cancel.TransferId, out var pState))
+                    {
+                        pState.Item.State = TransferState.Cancelled;
+                        pState.Item.ErrorMessage = cancel.Reason;
+                        TransferUpdated?.Invoke(pState.Item);
+                    }
                     if (_outgoing.TryGetValue(cancel.TransferId, out var outCtx))
+                    {
+                        outCtx.PauseRequested = false;
                         outCtx.Cts.Cancel();
+                    }
                     if (_incoming.TryRemove(cancel.TransferId, out var inCtx))
                     {
                         inCtx.Item.State = TransferState.Cancelled;
@@ -420,7 +608,10 @@ public sealed class FileTransferManager : IDisposable
                 TotalBytes = offer.FileSize,
                 LocalPath = targetPath,
                 State = TransferState.Negotiating,
-                IsImage = offer.IsImage
+                IsImage = offer.IsImage,
+                IsVoiceMessage = offer.IsVoiceMessage,
+                VoiceDurationSeconds = offer.VoiceDurationSeconds,
+                VoiceWaveformJson = offer.VoiceWaveformJson
             };
 
             _pendingOffers[offer.TransferId] = (session, offer);
@@ -476,7 +667,10 @@ public sealed class FileTransferManager : IDisposable
             TransferredBytes = resumeOffset,
             LocalPath = finalPath,
             State = TransferState.Transferring,
-            IsImage = offer.IsImage
+            IsImage = offer.IsImage,
+            IsVoiceMessage = offer.IsVoiceMessage,
+            VoiceDurationSeconds = offer.VoiceDurationSeconds,
+            VoiceWaveformJson = offer.VoiceWaveformJson
         };
 
         var ctx = new IncomingContext
@@ -491,8 +685,12 @@ public sealed class FileTransferManager : IDisposable
             LastReportedPercent = offer.FileSize > 0 ? resumeOffset * 100.0 / offer.FileSize : 0
         };
 
+        bool isResume = _paused.TryRemove(offer.TransferId, out _);
         _incoming[offer.TransferId] = ctx;
-        TransferAdded?.Invoke(item);
+        if (isResume)
+            TransferUpdated?.Invoke(item);
+        else
+            TransferAdded?.Invoke(item);
 
         await session.SendControlAsync(FrameType.FileAccept, new FileAcceptPayload
         {
@@ -639,5 +837,6 @@ public sealed class FileTransferManager : IDisposable
         foreach (var kv in _incoming)
             kv.Value.Dispose();
         _incoming.Clear();
+        _paused.Clear();
     }
 }

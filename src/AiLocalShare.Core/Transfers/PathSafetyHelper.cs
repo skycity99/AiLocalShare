@@ -8,7 +8,10 @@ public sealed record OutgoingFileEntry(
     string RelativePath,
     string? RootFolderName,
     long FileSize,
-    bool IsImage);
+    bool IsImage,
+    bool IsVoiceMessage = false,
+    double? VoiceDurationSeconds = null,
+    string? VoiceWaveformJson = null);
 
 public static class PathSafetyHelper
 {

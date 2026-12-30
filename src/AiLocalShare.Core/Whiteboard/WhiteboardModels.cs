@@ -20,7 +20,8 @@ public enum WhiteboardTool
     Ellipse,
     Callout,
     Text,
-    Eyedropper
+    Eyedropper,
+    Mosaic
 }
 
 public enum WhiteboardBrushStyle
