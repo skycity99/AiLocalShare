@@ -57,9 +57,9 @@ internal static class Program
         await RunTestAsync("31. [Games-Tetris] 10/16/20 Widths, 7-Bag Seed, Garbage Rise/Holes, AI & SQLite Scores", TestTetrisEngineAiAndScores);
         await RunTestAsync("32. [Games-PvP] Encrypted Game Invite/Accept/Start/Sync/Attack/Event/Leave Roundtrip", TestGamePvpSignalingAndAttackAsync);
         await RunTestAsync("33. [Games-Advanced] Dynamic Drought RNG, Smart Shift Conservation, AI Hint, Debuffs & Wide Rules", TestTetrisAdvancedMechanics);
-        await RunTestAsync("33. [Reply+Edit+Pin] Reply Snapshot, Edit Sync, Pin LWW & SQLite Persistence", TestReplyEditPinSyncAndPersistenceAsync);
-        await RunTestAsync("34. [CodeBlock+Links] Fenced Code Parser, Long-Message Fold & URL Extraction", TestCodeBlockParserAndUrls);
-        await RunTestAsync("35. [Annotate+Pause] CallAnnotateOp & Transfer Pause/Resume Frames", TestClipboardAnnotateAndPauseRoundtripAsync);
+        await RunTestAsync("34. [Reply+Edit+Pin] Reply Snapshot, Edit Sync, Pin LWW & SQLite Persistence", TestReplyEditPinSyncAndPersistenceAsync);
+        await RunTestAsync("35. [CodeBlock+Links] Fenced Code Parser, Long-Message Fold & URL Extraction", TestCodeBlockParserAndUrls);
+        await RunTestAsync("36. [Annotate+Pause] CallAnnotateOp & Transfer Pause/Resume Frames", TestAnnotateAndPauseRoundtripAsync);
 
         Console.WriteLine();
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
@@ -2523,7 +2523,7 @@ internal static class Program
         Assert(preview.EndsWith("…") && preview.Length < longText.Length, "Collapsed preview truncates with ellipsis");
     }
 
-    private static async Task TestClipboardAnnotateAndPauseRoundtripAsync()
+    private static async Task TestAnnotateAndPauseRoundtripAsync()
     {
         string dirA = Path.Combine(Path.GetTempPath(), "ails_test_capA_" + Guid.NewGuid().ToString("N"));
         string dirB = Path.Combine(Path.GetTempPath(), "ails_test_capB_" + Guid.NewGuid().ToString("N"));

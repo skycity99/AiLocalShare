@@ -110,13 +110,28 @@ public partial class VideoCallControl : System.Windows.Controls.UserControl
 
     private System.Windows.Shapes.Ellipse? _remoteAnnotateLaser;
 
+    private Rect GetRemoteVideoContentRect()
+    {
+        double cw = RemoteAnnotationCanvas.ActualWidth;
+        double ch = RemoteAnnotationCanvas.ActualHeight;
+        if (cw <= 1 || ch <= 1) return Rect.Empty;
+        if (RemoteVideoImage.Stretch == Stretch.UniformToFill ||
+            CallMgr?.RemoteVideoBitmap is not { PixelWidth: > 0, PixelHeight: > 0 } bmp)
+            return new Rect(0, 0, cw, ch);
+
+        double srcAspect = (double)bmp.PixelWidth / bmp.PixelHeight;
+        double dstAspect = cw / ch;
+        double rw = srcAspect > dstAspect ? cw : ch * srcAspect;
+        double rh = srcAspect > dstAspect ? cw / srcAspect : ch;
+        return new Rect((cw - rw) * 0.5, (ch - rh) * 0.5, rw, rh);
+    }
+
     private void OnRemoteAnnotateOp(AiLocalShare.Core.Network.CallAnnotateOpPayload op)
     {
         Dispatcher.BeginInvoke(() =>
         {
-            double w = RemoteAnnotationCanvas.ActualWidth;
-            double h = RemoteAnnotationCanvas.ActualHeight;
-            if (w <= 1 || h <= 1) return;
+            var rect = GetRemoteVideoContentRect();
+            if (rect.Width <= 1 || rect.Height <= 1) return;
 
             if (op.OpType == "Cursor")
             {
@@ -133,14 +148,26 @@ public partial class VideoCallControl : System.Windows.Controls.UserControl
                     RemoteAnnotationCanvas.Children.Add(_remoteAnnotateLaser);
                 }
                 _remoteAnnotateLaser.Visibility = op.CursorVisible ? Visibility.Visible : Visibility.Collapsed;
-                Canvas.SetLeft(_remoteAnnotateLaser, op.CursorX * w - 7);
-                Canvas.SetTop(_remoteAnnotateLaser, op.CursorY * h - 7);
+                Canvas.SetLeft(_remoteAnnotateLaser, rect.X + op.CursorX * rect.Width - 7);
+                Canvas.SetTop(_remoteAnnotateLaser, rect.Y + op.CursorY * rect.Height - 7);
                 return;
             }
 
-            var el = ScreenAnnotationRenderer.CreateElement(op, w, h);
+            var el = ScreenAnnotationRenderer.CreateElement(op, rect.Width, rect.Height);
             if (el is not null)
+            {
+                if (Math.Abs(rect.X) > 0.5 || Math.Abs(rect.Y) > 0.5)
+                    el.RenderTransform = new TranslateTransform(rect.X, rect.Y);
                 RemoteAnnotationCanvas.Children.Add(el);
+                while (RemoteAnnotationCanvas.Children.Count > 200)
+                {
+                    var oldest = RemoteAnnotationCanvas.Children[0];
+                    if (ReferenceEquals(oldest, _remoteAnnotateLaser) && RemoteAnnotationCanvas.Children.Count > 1)
+                        RemoteAnnotationCanvas.Children.RemoveAt(1);
+                    else
+                        RemoteAnnotationCanvas.Children.RemoveAt(0);
+                }
+            }
         });
     }
 

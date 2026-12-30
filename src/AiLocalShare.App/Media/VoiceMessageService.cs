@@ -178,6 +178,7 @@ public sealed class VoiceMessageService : IDisposable
             client.Start();
             long maxBytes = MaxDurationSeconds * (long)SampleRate * BytesPerSampleFrame;
             long written = 0;
+            byte[] reusableBuf = new byte[ChunkBytes * 4];
 
             while (!ct.IsCancellationRequested && written < maxBytes)
             {
@@ -194,20 +195,24 @@ public sealed class VoiceMessageService : IDisposable
                     if (hr < 0) break;
 
                     int byteCount = (int)(numFrames * BytesPerSampleFrame);
-                    byte[] temp = new byte[byteCount];
-                    if ((bufFlags & 2) == 0 && pData != IntPtr.Zero)
-                        Marshal.Copy(pData, temp, 0, byteCount);
+                    if (reusableBuf.Length < byteCount)
+                        reusableBuf = new byte[byteCount];
+
+                    if ((bufFlags & 2) != 0 || pData == IntPtr.Zero)
+                        Array.Clear(reusableBuf, 0, byteCount);
+                    else
+                        Marshal.Copy(pData, reusableBuf, 0, byteCount);
 
                     capClient.ReleaseBuffer(numFrames);
 
                     lock (_lock)
                     {
                         if (!IsRecording) break;
-                        output.Write(temp, 0, byteCount);
+                        output.Write(reusableBuf, 0, byteCount);
                     }
                     written += byteCount;
 
-                    float rms = ComputeRms(temp);
+                    float rms = ComputeRms(reusableBuf, byteCount);
                     CurrentLevel = rms;
                     LevelChanged?.Invoke(rms);
 
@@ -298,6 +303,7 @@ public sealed class VoiceMessageService : IDisposable
                 {
                     try
                     {
+                        bool hasBuffer = false;
                         if (MfNative.MFCreateMemoryBuffer((uint)count, out var buf) >= 0 && buf is not null)
                         {
                             try
@@ -308,16 +314,21 @@ public sealed class VoiceMessageService : IDisposable
                                     {
                                         Marshal.Copy(pcmBytes, offset, pData, count);
                                         buf.SetCurrentLength((uint)count);
+                                        hasBuffer = true;
                                     }
                                     finally { buf.Unlock(); }
                                 }
-                                sample.AddBuffer(buf);
+                                if (hasBuffer)
+                                    sample.AddBuffer(buf);
                             }
                             finally { Marshal.ReleaseComObject(buf); }
                         }
-                        sample.SetSampleTime(pts100Ns);
-                        sample.SetSampleDuration(dur100Ns);
-                        writer.WriteSample(audioStreamIdx, sample);
+                        if (hasBuffer)
+                        {
+                            sample.SetSampleTime(pts100Ns);
+                            sample.SetSampleDuration(dur100Ns);
+                            writer.WriteSample(audioStreamIdx, sample);
+                        }
                     }
                     finally { Marshal.ReleaseComObject(sample); }
                 }
@@ -341,12 +352,12 @@ public sealed class VoiceMessageService : IDisposable
         }
     });
 
-    private static float ComputeRms(byte[] pcm16)
+    private static float ComputeRms(byte[] pcm16, int length)
     {
-        int samples = pcm16.Length / 2;
+        int samples = length / 2;
         if (samples == 0) return 0;
         double sum = 0;
-        for (int i = 0; i < pcm16.Length - 1; i += 4)
+        for (int i = 0; i < length - 1; i += 4)
         {
             short s = BitConverter.ToInt16(pcm16, i);
             double norm = s / 32768.0;

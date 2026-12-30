@@ -144,6 +144,7 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(IsMediaImagesTab));
                 OnPropertyChanged(nameof(IsMediaFilesTab));
                 OnPropertyChanged(nameof(IsMediaLinksTab));
+                CommandManager.InvalidateRequerySuggested();
             }
         }
     }
@@ -314,6 +315,8 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
     public ICommand CancelComposeBannerCommand { get; }
     public ICommand ToggleMediaSidebarCommand { get; }
     public ICommand SelectMediaTabCommand { get; }
+    public ICommand ClearCurrentMediaTabCommand { get; }
+    public ICommand RemoveMediaItemCommand { get; }
     public ICommand QuickScreenshotCommand { get; }
     public ICommand UnpinLatestCommand { get; }
     public ICommand PrevPinnedCommand { get; }
@@ -388,6 +391,8 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
         });
         ToggleMediaSidebarCommand = new RelayCommand(() => IsMediaSidebarOpen = !IsMediaSidebarOpen);
         SelectMediaTabCommand = new RelayCommand(p => { if (p is string t) MediaFilterTab = t; });
+        ClearCurrentMediaTabCommand = new RelayCommand(ClearCurrentMediaTab, CanClearCurrentMediaTab);
+        RemoveMediaItemCommand = new RelayCommand(p => RemoveMediaItem(p));
         QuickScreenshotCommand = new AsyncRelayCommand(CaptureAndEditScreenshotAsync);
         UnpinLatestCommand = new AsyncRelayCommand(async () =>
         {
@@ -549,6 +554,121 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
         }
     }
 
+    private bool CanClearCurrentMediaTab() => MediaFilterTab switch
+    {
+        "Images" => MediaImages.Count > 0,
+        "Files" => MediaFiles.Count > 0,
+        "Links" => MediaLinks.Count > 0,
+        _ => false
+    };
+
+    private void ClearCurrentMediaTab()
+    {
+        var loc = LocalizationService.Instance;
+        if (MediaFilterTab == "Links")
+        {
+            var msgIds = MediaLinks.Select(l => l.MessageId).Distinct(StringComparer.Ordinal).ToList();
+            if (msgIds.Count == 0) return;
+
+            var res = AiLocalShare.App.Views.ConfirmDeleteDialog.Show(
+                null,
+                loc["Media.ClearLinksTitle"],
+                loc.Format("Media.ClearLinksMessage", MediaLinks.Count, msgIds.Count),
+                confirmText: loc["ClearDialog.Clear"],
+                warningText: loc["Media.LinksDeleteWarning"]);
+            if (!res.Confirmed) return;
+
+            foreach (string id in msgIds)
+                _engine.DeleteMessageLocally(PeerDeviceId, id);
+
+            RefreshMediaSidebar();
+            StatusBanner = loc.Format("Media.ClearedStatus", msgIds.Count);
+            CommandManager.InvalidateRequerySuggested();
+            return;
+        }
+
+        var items = MediaFilterTab == "Images" ? MediaImages.ToList() : MediaFiles.ToList();
+        if (items.Count == 0) return;
+
+        string titleKey = MediaFilterTab == "Images" ? "Media.ClearImagesTitle" : "Media.ClearFilesTitle";
+        string msgKey = MediaFilterTab == "Images" ? "Media.ClearImagesMessage" : "Media.ClearFilesMessage";
+        var existingFiles = AiLocalShare.App.Views.ConfirmDeleteDialog.GetExistingFilePaths(items.Select(m => m.LocalFilePath));
+
+        var result = AiLocalShare.App.Views.ConfirmDeleteDialog.Show(
+            null,
+            loc[titleKey],
+            loc.Format(msgKey, items.Count),
+            confirmText: loc["ClearDialog.Clear"],
+            warningText: loc["Media.LocalMessageWarning"],
+            deletableLocalFileCount: existingFiles.Count);
+
+        if (!result.Confirmed) return;
+
+        foreach (var item in items)
+            _engine.DeleteMessageLocally(PeerDeviceId, item.Id);
+
+        RefreshMediaSidebar();
+        if (result.DeleteLocalFiles && existingFiles.Count > 0)
+        {
+            var (deleted, failed) = AiLocalShare.App.Views.ConfirmDeleteDialog.TryDeleteFiles(existingFiles);
+            StatusBanner = failed > 0
+                ? loc.Format("ClearDialog.DeletedWithErrors", deleted, failed)
+                : loc.Format("ClearDialog.RemovedWithFiles", items.Count, deleted);
+        }
+        else
+        {
+            StatusBanner = loc.Format("Media.ClearedStatus", items.Count);
+        }
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    public void RemoveMediaItem(object? parameter)
+    {
+        var loc = LocalizationService.Instance;
+        if (parameter is ChatLinkItem link)
+        {
+            var res = AiLocalShare.App.Views.ConfirmDeleteDialog.Show(
+                null,
+                loc["Media.RemoveLinkTitle"],
+                loc.Format("Media.RemoveLinkMessage", link.DisplayHost),
+                confirmText: loc["ClearDialog.Delete"],
+                warningText: loc["Media.LinksDeleteWarning"]);
+            if (!res.Confirmed) return;
+
+            _engine.DeleteMessageLocally(PeerDeviceId, link.MessageId);
+            RefreshMediaSidebar();
+            CommandManager.InvalidateRequerySuggested();
+            return;
+        }
+
+        if (parameter is not ChatMessageViewModel msg)
+            return;
+
+        var existingFiles = AiLocalShare.App.Views.ConfirmDeleteDialog.GetExistingFilePaths([msg.LocalFilePath]);
+        string displayName = !string.IsNullOrWhiteSpace(msg.FileTitle) ? msg.FileTitle : loc["Media.ItemFallback"];
+        var result = AiLocalShare.App.Views.ConfirmDeleteDialog.Show(
+            null,
+            loc["Media.RemoveItemTitle"],
+            loc.Format("Media.RemoveItemMessage", displayName),
+            confirmText: loc["ClearDialog.Delete"],
+            warningText: loc["Media.LocalMessageWarning"],
+            deletableLocalFileCount: existingFiles.Count);
+
+        if (!result.Confirmed) return;
+
+        _engine.DeleteMessageLocally(PeerDeviceId, msg.Id);
+        RefreshMediaSidebar();
+
+        if (result.DeleteLocalFiles && existingFiles.Count > 0)
+        {
+            var (deleted, failed) = AiLocalShare.App.Views.ConfirmDeleteDialog.TryDeleteFiles(existingFiles);
+            StatusBanner = failed > 0
+                ? loc.Format("ClearDialog.DeletedWithErrors", deleted, failed)
+                : loc.Format("ClearDialog.RemovedWithFiles", 1, deleted);
+        }
+        CommandManager.InvalidateRequerySuggested();
+    }
+
     public void BeginReply(ChatMessageViewModel msg)
     {
         if (msg.IsRecalled) return;
@@ -686,6 +806,7 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
         var vm = Messages.FirstOrDefault(m => m.Id == msgId);
         vm?.RefreshFromModel();
         RefreshPinnedMessages();
+        if (IsMediaSidebarOpen) RefreshMediaSidebar();
         if (Messages.LastOrDefault()?.Id == msgId && vm is not null)
             Peer.UpdateLastMessage(vm.Model);
     }
@@ -734,6 +855,8 @@ public sealed class ChatRoomViewModel : ObservableObject, IDisposable
         }
 
         Peer.UpdateLastMessage(Messages.LastOrDefault()?.Model);
+        RefreshPinnedMessages();
+        if (IsMediaSidebarOpen) RefreshMediaSidebar();
     }
 
     public void EditAndResendMessage(ChatMessageViewModel msg)

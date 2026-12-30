@@ -177,9 +177,14 @@ public partial class CaptureQuickEditorWindow : Window
             _fontSize = Math.Clamp(_settings.CaptureEditorFontSize, 12, 64);
         }
 
-        ApplyColorHex(_activeColorHex, saveRecent: false);
+        ApplyColorHex(_activeColorHex, saveRecent: false, persistNow: false, rebuildSwatches: false);
         BuildCuratedSwatches();
         RebuildRecentSwatches();
+        ColorPickerPopup.Closed += (_, _) =>
+        {
+            BuildCuratedSwatches();
+            if (_settings is not null) _saveSettings?.Invoke();
+        };
         HighlightActiveToolButton();
         SyncContextSlider();
         UpdateUndoRedoButtons();
@@ -282,7 +287,7 @@ public partial class CaptureQuickEditorWindow : Window
         return btn;
     }
 
-    private void ApplyColorHex(string rawHex, bool saveRecent)
+    private void ApplyColorHex(string rawHex, bool saveRecent, bool persistNow = true, bool rebuildSwatches = true)
     {
         WpfColor color;
         try { color = (WpfColor)WpfColorConverter.ConvertFromString(rawHex.Trim()); }
@@ -318,9 +323,11 @@ public partial class CaptureQuickEditorWindow : Window
                     _settings.RecentWhiteboardColors.RemoveAt(_settings.RecentWhiteboardColors.Count - 1);
                 RebuildRecentSwatches();
             }
-            _saveSettings?.Invoke();
+            if (persistNow)
+                _saveSettings?.Invoke();
         }
-        BuildCuratedSwatches();
+        if (rebuildSwatches)
+            BuildCuratedSwatches();
     }
 
     private void OnRgbSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -329,7 +336,8 @@ public partial class CaptureQuickEditorWindow : Window
         byte r = (byte)Math.Round(ColorRSlider.Value);
         byte g = (byte)Math.Round(ColorGSlider.Value);
         byte b = (byte)Math.Round(ColorBSlider.Value);
-        ApplyColorHex($"#{r:X2}{g:X2}{b:X2}", saveRecent: false);
+        // Never hit disk or rebuild 18 Button trees on every slider tick (persisted on Popup.Closed)!
+        ApplyColorHex($"#{r:X2}{g:X2}{b:X2}", saveRecent: false, persistNow: false, rebuildSwatches: false);
     }
 
     private void OnHexInputCommit(object sender, RoutedEventArgs e)
@@ -666,14 +674,39 @@ public partial class CaptureQuickEditorWindow : Window
             double len = Math.Sqrt(dx * dx + dy * dy);
             if (len >= 6)
             {
-                var group = new System.Windows.Controls.Canvas { Width = _pixelWidth, Height = _pixelHeight, IsHitTestVisible = true };
-                group.Children.Add(line);
                 double angle = Math.Atan2(pt.Y - _startPt.Y, pt.X - _startPt.X);
                 double headLen = Math.Max(12, _strokeWidth * 3.4);
                 var p1 = new WpfPoint(pt.X - headLen * Math.Cos(angle - Math.PI / 6), pt.Y - headLen * Math.Sin(angle - Math.PI / 6));
                 var p2 = new WpfPoint(pt.X - headLen * Math.Cos(angle + Math.PI / 6), pt.Y - headLen * Math.Sin(angle + Math.PI / 6));
-                var head = new Polygon { Fill = new WpfBrush(_activeColor), Points = [pt, p1, p2] };
+
+                // Use tight bounding box around the arrow so Select outline hugs the arrow (not the entire screenshot!)
+                double minX = Math.Min(Math.Min(_startPt.X, pt.X), Math.Min(p1.X, p2.X)) - _strokeWidth;
+                double minY = Math.Min(Math.Min(_startPt.Y, pt.Y), Math.Min(p1.Y, p2.Y)) - _strokeWidth;
+                double maxX = Math.Max(Math.Max(_startPt.X, pt.X), Math.Max(p1.X, p2.X)) + _strokeWidth;
+                double maxY = Math.Max(Math.Max(_startPt.Y, pt.Y), Math.Max(p1.Y, p2.Y)) + _strokeWidth;
+
+                var group = new System.Windows.Controls.Canvas
+                {
+                    Width = Math.Max(12, maxX - minX),
+                    Height = Math.Max(12, maxY - minY),
+                    IsHitTestVisible = true
+                };
+                line.X1 -= minX; line.Y1 -= minY;
+                line.X2 -= minX; line.Y2 -= minY;
+                var head = new Polygon
+                {
+                    Fill = new WpfBrush(_activeColor),
+                    Points =
+                    [
+                        new WpfPoint(pt.X - minX, pt.Y - minY),
+                        new WpfPoint(p1.X - minX, p1.Y - minY),
+                        new WpfPoint(p2.X - minX, p2.Y - minY)
+                    ]
+                };
+                group.Children.Add(line);
                 group.Children.Add(head);
+                Canvas.SetLeft(group, minX);
+                Canvas.SetTop(group, minY);
                 OverlayCanvas.Children.Add(group);
                 PushOp(new AddElementOp(group));
             }
@@ -730,11 +763,18 @@ public partial class CaptureQuickEditorWindow : Window
                 VerticalAlignment = System.Windows.VerticalAlignment.Center
             }
         };
+        badge.Tag = "CalloutBadge";
         Canvas.SetLeft(badge, pt.X - size / 2);
         Canvas.SetTop(badge, pt.Y - size / 2);
         OverlayCanvas.Children.Add(badge);
         PushOp(new AddElementOp(badge));
-        _nextCalloutNumber++;
+        SyncCalloutPreviewNumber();
+    }
+
+    private void SyncCalloutPreviewNumber()
+    {
+        int count = OverlayCanvas.Children.OfType<Border>().Count(b => Equals(b.Tag, "CalloutBadge"));
+        _nextCalloutNumber = count + 1;
         CalloutPreviewNum.Text = _nextCalloutNumber.ToString();
     }
 
@@ -754,8 +794,11 @@ public partial class CaptureQuickEditorWindow : Window
         };
         Canvas.SetLeft(tb, pt.X);
         Canvas.SetTop(tb, pt.Y);
+        bool textCommitted = false;
         tb.LostFocus += (_, _) =>
         {
+            if (textCommitted) return;
+            textCommitted = true;
             if (string.IsNullOrWhiteSpace(tb.Text))
             {
                 OverlayCanvas.Children.Remove(tb);
@@ -938,6 +981,7 @@ public partial class CaptureQuickEditorWindow : Window
         var op = _undoStack.Pop();
         op.Undo(OverlayCanvas);
         _redoStack.Push(op);
+        SyncCalloutPreviewNumber();
         UpdateUndoRedoButtons();
     }
 
@@ -948,6 +992,7 @@ public partial class CaptureQuickEditorWindow : Window
         var op = _redoStack.Pop();
         op.Redo(OverlayCanvas);
         _undoStack.Push(op);
+        SyncCalloutPreviewNumber();
         UpdateUndoRedoButtons();
     }
 
@@ -958,6 +1003,7 @@ public partial class CaptureQuickEditorWindow : Window
         if (items.Count == 0) return;
         OverlayCanvas.Children.Clear();
         PushOp(new ClearAllOp(items));
+        SyncCalloutPreviewNumber();
     }
 
     private void DeleteSelectedElement()

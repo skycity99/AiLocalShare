@@ -76,6 +76,11 @@ public partial class ChatRoomControl : WpfUserControl
     {
         InitializeComponent();
         DataContextChanged += OnDataContextChanged;
+        Unloaded += (_, _) =>
+        {
+            StopActiveVoicePlayback();
+            CancelActiveVoiceRecording();
+        };
         ChatEmojiPicker.EmojiPicked += async args =>
         {
             if (_boundRoom is null) return;
@@ -145,6 +150,8 @@ public partial class ChatRoomControl : WpfUserControl
     {
         if (_boundRoom is not null)
         {
+            StopActiveVoicePlayback();
+            CancelActiveVoiceRecording();
             _boundRoom.ScrollToBottomRequested -= ScrollToBottom;
             _boundRoom.FocusComposeRequested -= FocusComposeBox;
             _boundRoom.JumpToMessageRequested -= JumpToMessage;
@@ -619,6 +626,20 @@ public partial class ChatRoomControl : WpfUserControl
             _boundRoom.Host.OpenImagePreviewCommand.Execute(msg);
     }
 
+    private void OnRemoveMediaImageClicked(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (_boundRoom is not null && sender is FrameworkElement fe && fe.DataContext is ChatMessageViewModel msg)
+            _boundRoom.RemoveMediaItem(msg);
+    }
+
+    private void OnRemoveMediaFileClicked(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (_boundRoom is not null && sender is FrameworkElement fe && fe.DataContext is ChatMessageViewModel msg)
+            _boundRoom.RemoveMediaItem(msg);
+    }
+
     private void OnComposePreviewKeyDown(object sender, WpfKeyEventArgs e)
     {
         if (_boundRoom is null) return;
@@ -755,7 +776,9 @@ public partial class ChatRoomControl : WpfUserControl
 
     private void OnVoiceMaxDuration() => Dispatcher.BeginInvoke(() => OnVoiceStopSendClicked(this, new RoutedEventArgs()));
 
-    private void OnVoiceCancelClicked(object sender, RoutedEventArgs e)
+    private void OnVoiceCancelClicked(object sender, RoutedEventArgs e) => CancelActiveVoiceRecording();
+
+    private void CancelActiveVoiceRecording()
     {
         _voiceRecordTimer?.Stop();
         _voiceRecorder?.CancelRecording();

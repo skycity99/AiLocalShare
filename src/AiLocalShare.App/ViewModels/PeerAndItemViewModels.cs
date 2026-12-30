@@ -669,6 +669,25 @@ public sealed class TransferViewModel : ObservableObject
     public string SizeProgressText => $"{FormatHelpers.FormatBytes(Model.TransferredBytes)} / {FormatHelpers.FormatBytes(Model.TotalBytes)}";
     public double ProgressPercent => Model.TotalBytes > 0 ? Model.TransferredBytes * 100.0 / Model.TotalBytes : 100;
     public string SpeedText => Model.State == TransferState.Transferring ? FormatHelpers.FormatSpeed(Model.BytesPerSecond) : "";
+    public string TimeText => (Model.State == TransferState.Completed && Model.CompletedUtc.HasValue
+            ? Model.CompletedUtc.Value
+            : Model.CreatedUtc)
+        .ToLocalTime()
+        .ToString("yyyy/MM/dd HH:mm:ss");
+    public string TimeToolTip
+    {
+        get
+        {
+            var loc = LocalizationService.Instance;
+            string created = Model.CreatedUtc.ToLocalTime().ToString("yyyy/MM/dd HH:mm:ss");
+            if (Model.CompletedUtc.HasValue)
+            {
+                string completed = Model.CompletedUtc.Value.ToLocalTime().ToString("yyyy/MM/dd HH:mm:ss");
+                return $"{loc.Format("Transfers.CreatedTimeTip", created)}\n{loc.Format("Transfers.CompletedTimeTip", completed)}";
+            }
+            return loc.Format("Transfers.CreatedTimeTip", created);
+        }
+    }
     public string StateText => Model.State switch
     {
         TransferState.Queued => LocalizationService.Instance["Transfer.Queued"],
@@ -689,5 +708,6 @@ public sealed class TransferViewModel : ObservableObject
     public bool CanResume => Model.State == TransferState.Paused;
     public bool IsCompleted => Model.State == TransferState.Completed;
     public bool CanResend => Model.IsOutgoing && Model.State is TransferState.Failed or TransferState.Cancelled;
+    public bool CanRemove => !IsActiveOrPaused;
     public string LocalPath => Model.LocalPath;
 }

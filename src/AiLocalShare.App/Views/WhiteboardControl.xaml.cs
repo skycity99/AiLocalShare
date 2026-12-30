@@ -861,25 +861,31 @@ public partial class WhiteboardControl : WpfUserControl
                 var result = Surface.CaptureMosaicRegionPng(mosaicRect, blockSize);
                 if (result is { } res)
                 {
+                    var vm = _vm;
                     string assetId = Guid.NewGuid().ToString("N");
-                    _ = _vm.TransmitImageAssetAsync(assetId, res.PngBytes, res.PixelWidth, res.PixelHeight);
-
-                    var imgEl = new WhiteboardElement
+                    _ = Task.Run(async () =>
                     {
-                        AuthorDeviceId = _vm.LocalDeviceId,
-                        Kind = WhiteboardElementKind.Image,
-                        ZIndex = _vm.Document.AllocateNextZIndex(),
-                        X = mosaicRect.X,
-                        Y = mosaicRect.Y,
-                        Width = mosaicRect.Width,
-                        Height = mosaicRect.Height,
-                        NaturalWidth = res.PixelWidth,
-                        NaturalHeight = res.PixelHeight,
-                        ImageAssetId = assetId,
-                        Opacity = 1.0
-                    };
-                    _vm.CommitAndBroadcast([imgEl]);
-                    _vm.StatusMessage = $"已套用區域馬賽克 ({blockSize}px)";
+                        await vm.TransmitImageAssetAsync(assetId, res.PngBytes, res.PixelWidth, res.PixelHeight);
+                        await Dispatcher.InvokeAsync(() =>
+                        {
+                            var imgEl = new WhiteboardElement
+                            {
+                                AuthorDeviceId = vm.LocalDeviceId,
+                                Kind = WhiteboardElementKind.Image,
+                                ZIndex = vm.Document.AllocateNextZIndex(),
+                                X = mosaicRect.X,
+                                Y = mosaicRect.Y,
+                                Width = mosaicRect.Width,
+                                Height = mosaicRect.Height,
+                                NaturalWidth = res.PixelWidth,
+                                NaturalHeight = res.PixelHeight,
+                                ImageAssetId = assetId,
+                                Opacity = 1.0
+                            };
+                            vm.CommitAndBroadcast([imgEl]);
+                            vm.StatusMessage = $"已套用區域馬賽克 ({blockSize}px)";
+                        });
+                    });
                 }
             }
             return;

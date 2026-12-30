@@ -688,6 +688,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public ICommand OpenContainingFolderCommand { get; }
     public ICommand CancelTransferCommand { get; }
     public ICommand RetryTransferCommand { get; }
+    public ICommand RemoveTransferCommand { get; }
+    public ICommand ClearFinishedTransfersCommand { get; }
     public ICommand ApproveTransferCommand { get; }
     public ICommand RejectTransferCommand { get; }
     public ICommand ApplyAccentCommand { get; }
@@ -1146,6 +1148,73 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             if (!string.IsNullOrWhiteSpace(id))
                 await _engine.CancelTransferAsync(id);
         });
+
+        RemoveTransferCommand = new RelayCommand(p =>
+        {
+            if (p is not TransferViewModel t || !t.CanRemove)
+                return;
+
+            var loc = LocalizationService.Instance;
+            var existingFiles = ConfirmDeleteDialog.GetExistingFilePaths([t.LocalPath]);
+            var result = ConfirmDeleteDialog.Show(
+                WpfApp.Current?.MainWindow,
+                loc["Transfers.RemoveConfirmTitle"],
+                loc.Format("Transfers.RemoveConfirmMessage", t.FileDisplayName),
+                confirmText: loc["ClearDialog.Delete"],
+                deletableLocalFileCount: existingFiles.Count);
+
+            if (!result.Confirmed) return;
+
+            _engine.DeleteTransfer(t.TransferId);
+            Transfers.Remove(t);
+
+            if (result.DeleteLocalFiles && existingFiles.Count > 0)
+            {
+                var (deleted, failed) = ConfirmDeleteDialog.TryDeleteFiles(existingFiles);
+                StatusBanner = failed > 0
+                    ? loc.Format("ClearDialog.DeletedWithErrors", deleted, failed)
+                    : loc.Format("ClearDialog.RemovedWithFiles", 1, deleted);
+            }
+            else
+            {
+                StatusBanner = loc.Format("Transfers.RemovedSingleStatus", t.FileDisplayName);
+            }
+            CommandManager.InvalidateRequerySuggested();
+        });
+
+        ClearFinishedTransfersCommand = new RelayCommand(() =>
+        {
+            var targets = Transfers.Where(t => t.CanRemove).ToList();
+            if (targets.Count == 0) return;
+
+            var loc = LocalizationService.Instance;
+            var existingFiles = ConfirmDeleteDialog.GetExistingFilePaths(targets.Select(t => t.LocalPath));
+            var result = ConfirmDeleteDialog.Show(
+                WpfApp.Current?.MainWindow,
+                loc["Transfers.ClearConfirmTitle"],
+                loc.Format("Transfers.ClearConfirmMessage", targets.Count),
+                confirmText: loc["ClearDialog.Clear"],
+                deletableLocalFileCount: existingFiles.Count);
+
+            if (!result.Confirmed) return;
+
+            _engine.ClearFinishedTransfers();
+            foreach (var t in targets)
+                Transfers.Remove(t);
+
+            if (result.DeleteLocalFiles && existingFiles.Count > 0)
+            {
+                var (deleted, failed) = ConfirmDeleteDialog.TryDeleteFiles(existingFiles);
+                StatusBanner = failed > 0
+                    ? loc.Format("ClearDialog.DeletedWithErrors", deleted, failed)
+                    : loc.Format("ClearDialog.RemovedWithFiles", targets.Count, deleted);
+            }
+            else
+            {
+                StatusBanner = loc.Format("Transfers.ClearedStatus", targets.Count);
+            }
+            CommandManager.InvalidateRequerySuggested();
+        }, () => Transfers.Any(t => t.CanRemove));
 
         RetryTransferCommand = new AsyncRelayCommand(async p =>
         {

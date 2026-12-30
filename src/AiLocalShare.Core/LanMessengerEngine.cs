@@ -294,6 +294,10 @@ public sealed class LanMessengerEngine : IDisposable
 
     public List<FileTransferItem> GetRecentTransfers() => _db.LoadRecentTransfers();
 
+    public void DeleteTransfer(string transferId) => _db.DeleteTransfer(transferId);
+
+    public int ClearFinishedTransfers() => _db.DeleteFinishedTransfers();
+
     public List<ChatMessage> GetChatHistory(string peerDeviceId)
     {
         return _chatCache.GetOrAdd(peerDeviceId, id =>
@@ -731,6 +735,7 @@ public sealed class LanMessengerEngine : IDisposable
         DateTime recalledUtc = DateTime.UtcNow;
         ClearMessageForRecall(msg, recalledUtc);
         _db.DeleteReactionsForMessage(msg.Id);
+        _db.RemovePendingEditAndPin(msg.Id);
         PersistMessageIfEnabled(msg);
 
         _db.EnqueuePendingRecall(msg.Id, peerDeviceId, transferId, recalledUtc);

@@ -323,7 +323,8 @@ public sealed class FileTransferManager : IDisposable
         finally
         {
             ctx.Session.Disconnected -= OnSessionDisconnected;
-            _outgoing.TryRemove(item.TransferId, out _);
+            // Value-matched removal prevents a paused old task from deleting a newly-resumed OutgoingContext!
+            _outgoing.TryRemove(new KeyValuePair<string, OutgoingContext>(item.TransferId, ctx));
             ctx.Cts.Dispose();
         }
     }
@@ -804,6 +805,15 @@ public sealed class FileTransferManager : IDisposable
                 inCtx.Item.State = TransferState.Failed;
                 inCtx.Item.ErrorMessage = reason;
                 TransferUpdated?.Invoke(inCtx.Item);
+            }
+        }
+
+        foreach (var kv in _paused)
+        {
+            if (string.Equals(kv.Value.Item.PeerDeviceId, peerDeviceId, StringComparison.OrdinalIgnoreCase))
+            {
+                kv.Value.Item.ErrorMessage = reason;
+                TransferUpdated?.Invoke(kv.Value.Item);
             }
         }
     }

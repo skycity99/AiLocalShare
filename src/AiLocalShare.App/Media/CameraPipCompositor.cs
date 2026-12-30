@@ -54,55 +54,68 @@ public static class CameraPipCompositor
         byte[] src = cameraFrame.BgraData;
         int dstStride = sw * 4;
         int srcStride = cw * 4;
+        if (dst.Length < dstStride * sh || src.Length < srcStride * ch)
+            return;
+
+        // Precompute source X/Y lookup tables once per frame (zero inner-loop 64-bit divisions)
+        int[] sxLut = new int[pipW];
+        for (int x = 0; x < pipW; x++)
+        {
+            int sx = (int)((long)x * cw / pipW);
+            if (mirrorCamera) sx = cw - 1 - sx;
+            sxLut[x] = Math.Clamp(sx, 0, cw - 1);
+        }
+        int[] syLut = new int[pipH];
+        for (int y = 0; y < pipH; y++)
+            syLut[y] = Math.Clamp((int)((long)y * ch / pipH), 0, ch - 1);
+
         int rOuterSq = radius * radius;
+        int rBorderSq = (radius + borderPx) * (radius + borderPx);
 
         for (int y = -borderPx; y < pipH + borderPx; y++)
         {
             int py = dstY + y;
             if ((uint)py >= (uint)sh) continue;
 
+            int dyCorner = 0;
+            if (y < radius) dyCorner = radius - y;
+            else if (y >= pipH - radius) dyCorner = y - (pipH - radius - 1);
+
+            bool rowOutOfY = y < 0 || y >= pipH;
+            int srcRowBase = rowOutOfY ? 0 : syLut[y] * srcStride;
+            int dstRowBase = py * dstStride;
+
             for (int x = -borderPx; x < pipW + borderPx; x++)
             {
                 int px = dstX + x;
                 if ((uint)px >= (uint)sw) continue;
 
-                // Signed corner distance check for smooth rounded border
                 int dxCorner = 0;
-                int dyCorner = 0;
                 if (x < radius) dxCorner = radius - x;
                 else if (x >= pipW - radius) dxCorner = x - (pipW - radius - 1);
-                if (y < radius) dyCorner = radius - y;
-                else if (y >= pipH - radius) dyCorner = y - (pipH - radius - 1);
 
-                bool isBorder = x < 0 || y < 0 || x >= pipW || y >= pipH;
+                bool isBorder = rowOutOfY || x < 0 || x >= pipW;
                 if (dxCorner > 0 && dyCorner > 0)
                 {
                     int distSq = dxCorner * dxCorner + dyCorner * dyCorner;
-                    int rBorder = radius + borderPx;
-                    if (distSq > rBorder * rBorder)
+                    if (distSq > rBorderSq)
                         continue;
                     if (distSq > rOuterSq)
                         isBorder = true;
                 }
 
-                int dstIdx = py * dstStride + px * 4;
+                int dstIdx = dstRowBase + px * 4;
                 if (isBorder)
                 {
                     // Soft translucent white ring
-                    dst[dstIdx] = (byte)((dst[dstIdx] + 255 * 2) / 3);
-                    dst[dstIdx + 1] = (byte)((dst[dstIdx + 1] + 255 * 2) / 3);
-                    dst[dstIdx + 2] = (byte)((dst[dstIdx + 2] + 255 * 2) / 3);
+                    dst[dstIdx] = (byte)((dst[dstIdx] + 510) / 3);
+                    dst[dstIdx + 1] = (byte)((dst[dstIdx + 1] + 510) / 3);
+                    dst[dstIdx + 2] = (byte)((dst[dstIdx + 2] + 510) / 3);
                     dst[dstIdx + 3] = 255;
                     continue;
                 }
 
-                int sx = (int)((long)x * cw / pipW);
-                int sy = (int)((long)y * ch / pipH);
-                if (mirrorCamera) sx = cw - 1 - sx;
-                sx = Math.Clamp(sx, 0, cw - 1);
-                sy = Math.Clamp(sy, 0, ch - 1);
-
-                int srcIdx = sy * srcStride + sx * 4;
+                int srcIdx = srcRowBase + sxLut[x] * 4;
                 dst[dstIdx] = src[srcIdx];
                 dst[dstIdx + 1] = src[srcIdx + 1];
                 dst[dstIdx + 2] = src[srcIdx + 2];

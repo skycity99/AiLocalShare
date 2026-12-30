@@ -718,6 +718,24 @@ public sealed class SqliteDatabaseStore : IDisposable
         }
     }
 
+    public void RemovePendingEditAndPin(string messageId)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var tx = conn.BeginTransaction();
+            foreach (string table in new[] { "pending_edits", "pending_pins" })
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = $"DELETE FROM {table} WHERE message_id = $mid;";
+                cmd.Parameters.AddWithValue("$mid", messageId);
+                cmd.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
+    }
+
     public void UpdateMessageDelivery(string messageId, MessageDeliveryState state)
     {
         lock (_dbLock)
@@ -853,6 +871,14 @@ public sealed class SqliteDatabaseStore : IDisposable
                 c2.Parameters.AddWithValue("$peer", peerDeviceId);
                 c2.ExecuteNonQuery();
             }
+            foreach (string pendingTable in new[] { "pending_recalls", "pending_edits", "pending_pins" })
+            {
+                using var cp = conn.CreateCommand();
+                cp.Transaction = tx;
+                cp.CommandText = $"DELETE FROM {pendingTable} WHERE peer_device_id = $peer;";
+                cp.Parameters.AddWithValue("$peer", peerDeviceId);
+                cp.ExecuteNonQuery();
+            }
             using (var c3 = conn.CreateCommand())
             {
                 c3.Transaction = tx;
@@ -959,6 +985,32 @@ public sealed class SqliteDatabaseStore : IDisposable
                 });
             }
             return list;
+        }
+    }
+
+    public int DeleteTransfer(string transferId)
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM transfers WHERE transfer_id = $id;";
+            cmd.Parameters.AddWithValue("$id", transferId);
+            return cmd.ExecuteNonQuery();
+        }
+    }
+
+    public int DeleteFinishedTransfers()
+    {
+        lock (_dbLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                DELETE FROM transfers
+                WHERE state IN ('Completed', 'Failed', 'Cancelled');
+                """;
+            return cmd.ExecuteNonQuery();
         }
     }
 

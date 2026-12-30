@@ -24,7 +24,8 @@ public sealed class CallManagerService : ObservableObject, IDisposable
     private readonly VideoCaptureSource _capture;
     private readonly VideoCaptureSource _pipCameraCapture;
     private RawVideoFrame? _latestPipCameraFrame;
-    private byte[]? _pipCompositeBuffer;
+    private readonly byte[]?[] _pipCompositeBuffers = new byte[2][];
+    private int _pipBufIdx;
     private bool _loggedFirstPipFrame;
     private bool _loggedFirstPipComposite;
     private bool _wasSystemAudioEnabledBeforeShare;
@@ -824,24 +825,63 @@ public sealed class CallManagerService : ObservableObject, IDisposable
         BroadcastMediaState();
     }
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool GetWindowRect(nint hWnd, out NativeRect lpRect);
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct NativeRect { public int Left, Top, Right, Bottom; }
+
+    private DispatcherTimer? _annotateTrackTimer;
+
+    private static Rect ConvertPhysicalPixelsToWpfDip(double left, double top, double width, double height)
+    {
+        var mainWin = WpfApp.Current?.MainWindow;
+        var source = mainWin is not null ? PresentationSource.FromVisual(mainWin) : null;
+        if (source?.CompositionTarget is { } ct)
+        {
+            var m = ct.TransformFromDevice;
+            var p0 = m.Transform(new System.Windows.Point(left, top));
+            var p1 = m.Transform(new System.Windows.Point(left + width, top + height));
+            return new Rect(p0.X, p0.Y, Math.Max(100, p1.X - p0.X), Math.Max(100, p1.Y - p0.Y));
+        }
+        return new Rect(left, top, Math.Max(100, width), Math.Max(100, height));
+    }
+
+    private Rect ComputeShareTargetDipBounds(ScreenShareTarget? target)
+    {
+        if (target is { Kind: ScreenShareTargetKind.Monitor })
+            return ConvertPhysicalPixelsToWpfDip(target.Left, target.Top, target.Width, target.Height);
+        if (target is { Kind: ScreenShareTargetKind.Window } && target.Handle != 0 && GetWindowRect(target.Handle, out var r))
+            return ConvertPhysicalPixelsToWpfDip(r.Left, r.Top, Math.Max(100, r.Right - r.Left), Math.Max(100, r.Bottom - r.Top));
+        return SystemParameters.WorkArea;
+    }
+
     private void OpenScreenAnnotationOverlay()
     {
         WpfApp.Current?.Dispatcher.BeginInvoke(() =>
         {
             if (_annotationOverlay is not null || _activeCallId is null) return;
-            var target = ActiveShareTarget;
-            double left = target is { Kind: ScreenShareTargetKind.Monitor } ? target.Left : SystemParameters.WorkArea.Left;
-            double top = target is { Kind: ScreenShareTargetKind.Monitor } ? target.Top : SystemParameters.WorkArea.Top;
-            double width = target is { Kind: ScreenShareTargetKind.Monitor } ? target.Width : SystemParameters.WorkArea.Width;
-            double height = target is { Kind: ScreenShareTargetKind.Monitor } ? target.Height : SystemParameters.WorkArea.Height;
+            var bounds = ComputeShareTargetDipBounds(ActiveShareTarget);
 
             _annotationOverlay = new Views.ScreenAnnotationOverlayWindow(
-                _activeCallId, left, top, width, height,
+                _activeCallId, bounds.Left, bounds.Top, bounds.Width, bounds.Height,
                 EmitAnnotateOp,
                 EmitAnnotateClear,
                 () => CloseScreenAnnotationOverlay());
             _annotationOverlay.Show();
             IsScreenAnnotating = true;
+
+            if (ActiveShareTarget is { Kind: ScreenShareTargetKind.Window })
+            {
+                _annotateTrackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+                _annotateTrackTimer.Tick += (_, _) =>
+                {
+                    if (_annotationOverlay is null || ActiveShareTarget is not { Kind: ScreenShareTargetKind.Window } wt) return;
+                    var b = ComputeShareTargetDipBounds(wt);
+                    _annotationOverlay.UpdateBounds(b.Left, b.Top, b.Width, b.Height);
+                };
+                _annotateTrackTimer.Start();
+            }
         });
     }
 
@@ -850,6 +890,8 @@ public sealed class CallManagerService : ObservableObject, IDisposable
         IsScreenAnnotating = false;
         WpfApp.Current?.Dispatcher.BeginInvoke(() =>
         {
+            _annotateTrackTimer?.Stop();
+            _annotateTrackTimer = null;
             try { _annotationOverlay?.Close(); } catch { }
             _annotationOverlay = null;
         });
@@ -1406,15 +1448,21 @@ public sealed class CallManagerService : ObservableObject, IDisposable
                 var pip = Volatile.Read(ref _latestPipCameraFrame);
                 if (pip is not null)
                 {
-                    if (_pipCompositeBuffer is null || _pipCompositeBuffer.Length != frame.BgraData.Length)
-                        _pipCompositeBuffer = new byte[frame.BgraData.Length];
-                    Buffer.BlockCopy(frame.BgraData, 0, _pipCompositeBuffer, 0, frame.BgraData.Length);
+                    int slot = _pipBufIdx & 1;
+                    _pipBufIdx++;
+                    var buf = _pipCompositeBuffers[slot];
+                    if (buf is null || buf.Length != frame.BgraData.Length)
+                    {
+                        buf = new byte[frame.BgraData.Length];
+                        _pipCompositeBuffers[slot] = buf;
+                    }
+                    Buffer.BlockCopy(frame.BgraData, 0, buf, 0, frame.BgraData.Length);
 
                     var composited = new RawVideoFrame
                     {
                         Width = frame.Width,
                         Height = frame.Height,
-                        BgraData = _pipCompositeBuffer,
+                        BgraData = buf,
                         TimestampMs = frame.TimestampMs
                     };
 

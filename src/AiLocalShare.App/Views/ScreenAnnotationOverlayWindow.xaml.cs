@@ -100,16 +100,8 @@ public static class ScreenAnnotationRenderer
 
 public partial class ScreenAnnotationOverlayWindow : Window
 {
-    private const int GwlExStyle = -20;
-    private const int WsExTransparent = 0x00000020;
-    private const int WsExLayered = 0x00080000;
+    private const int MaxAnnotationElements = 200;
     private const uint WdaExcludeFromCapture = 0x00000011;
-
-    [DllImport("user32.dll")]
-    private static extern int GetWindowLong(IntPtr hwnd, int index);
-
-    [DllImport("user32.dll")]
-    private static extern int SetWindowLong(IntPtr hwnd, int index, int newStyle);
 
     [DllImport("user32.dll")]
     private static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint dwAffinity);
@@ -122,6 +114,9 @@ public partial class ScreenAnnotationOverlayWindow : Window
     private string _tool = "Pen"; // PassThrough | Pen | Highlighter | Arrow | Rect | Laser
     private string _colorHex = "#EF4444";
     private bool _isDrawing;
+    private bool _draggingToolbar;
+    private WpfPoint _toolbarDragStart;
+    private readonly TranslateTransform _toolbarTransform = new();
     private readonly List<double> _currentPointsXy = [];
     private UIElement? _activePreview;
     private Ellipse? _localLaser;
@@ -153,6 +148,9 @@ public partial class ScreenAnnotationOverlayWindow : Window
             {
                 try { SetWindowDisplayAffinity(hwnd, WdaExcludeFromCapture); } catch { }
             }
+            AnnotateToolbar.RenderTransform = _toolbarTransform;
+            AnnotateToolbar.MouseMove += OnToolbarMouseMove;
+            AnnotateToolbar.MouseLeftButtonUp += OnToolbarMouseUp;
             UpdateClickThrough();
         };
     }
@@ -183,8 +181,26 @@ public partial class ScreenAnnotationOverlayWindow : Window
 
             var el = ScreenAnnotationRenderer.CreateElement(op, ActualWidth, ActualHeight);
             if (el is not null)
-                AnnotationCanvas.Children.Add(el);
+                AddAnnotationElementCapped(el);
         });
+    }
+
+    private void AddAnnotationElementCapped(UIElement el)
+    {
+        AnnotationCanvas.Children.Add(el);
+        while (AnnotationCanvas.Children.Count > MaxAnnotationElements)
+        {
+            var oldest = AnnotationCanvas.Children[0];
+            if (ReferenceEquals(oldest, _remoteLaser) || ReferenceEquals(oldest, _localLaser))
+            {
+                if (AnnotationCanvas.Children.Count <= 1) break;
+                AnnotationCanvas.Children.RemoveAt(1);
+            }
+            else
+            {
+                AnnotationCanvas.Children.RemoveAt(0);
+            }
+        }
     }
 
     public void ClearAllLocal()
@@ -199,18 +215,14 @@ public partial class ScreenAnnotationOverlayWindow : Window
 
     private void UpdateClickThrough()
     {
-        var hwnd = new WindowInteropHelper(this).Handle;
-        if (hwnd == IntPtr.Zero) return;
-        int ex = GetWindowLong(hwnd, GwlExStyle);
+        // In WPF with AllowsTransparency="True", pixels with alpha=0 (null/Transparent background)
+        // natively pass clicks through to underlying apps while keeping AnnotateToolbar 100% clickable!
+        // Never set WS_EX_TRANSPARENT on the whole HWND, otherwise the toolbar itself becomes unclickable.
         bool passThrough = _tool == "PassThrough";
-        if (passThrough)
-            SetWindowLong(hwnd, GwlExStyle, ex | WsExLayered | WsExTransparent);
-        else
-            SetWindowLong(hwnd, GwlExStyle, ex & ~WsExTransparent);
         Cursor = passThrough ? System.Windows.Input.Cursors.Arrow : System.Windows.Input.Cursors.Cross;
         AnnotationCanvas.Background = passThrough
-            ? System.Windows.Media.Brushes.Transparent
-            : new WpfBrush(WpfColor.FromArgb(1, 0, 0, 0)); // Tiny alpha captures mouse reliably!
+            ? null
+            : new WpfBrush(WpfColor.FromArgb(1, 0, 0, 0));
     }
 
     private void EnsureRemoteLaser()
@@ -354,7 +366,7 @@ public partial class ScreenAnnotationOverlayWindow : Window
         };
         _activePreview = ScreenAnnotationRenderer.CreateElement(tempOp, w, h);
         if (_activePreview is not null)
-            AnnotationCanvas.Children.Add(_activePreview);
+            AddAnnotationElementCapped(_activePreview);
     }
 
     private void OnCanvasMouseUp(object sender, MouseButtonEventArgs e)
@@ -412,6 +424,25 @@ public partial class ScreenAnnotationOverlayWindow : Window
 
     private void OnToolbarDrag(object sender, MouseButtonEventArgs e)
     {
-        // Keep simple fixed top-center or allow dragging if needed
+        if (e.OriginalSource is System.Windows.Controls.Button) return;
+        _draggingToolbar = true;
+        _toolbarDragStart = e.GetPosition(this);
+        AnnotateToolbar.CaptureMouse();
+    }
+
+    private void OnToolbarMouseMove(object sender, WpfMouseEventArgs e)
+    {
+        if (!_draggingToolbar) return;
+        var cur = e.GetPosition(this);
+        _toolbarTransform.X += cur.X - _toolbarDragStart.X;
+        _toolbarTransform.Y += cur.Y - _toolbarDragStart.Y;
+        _toolbarDragStart = cur;
+    }
+
+    private void OnToolbarMouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_draggingToolbar) return;
+        _draggingToolbar = false;
+        AnnotateToolbar.ReleaseMouseCapture();
     }
 }
