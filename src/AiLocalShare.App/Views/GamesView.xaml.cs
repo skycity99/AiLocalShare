@@ -108,6 +108,8 @@ public partial class GamesView : WpfUserControl
         vm.SnakeKeySteerUsed += OnSnakeKeySteerUsed;
         Game2048Stage.LeftSnapshotProvider = vm.Get2048LeftSnapshot;
         Game2048Stage.RightSnapshotProvider = vm.Get2048RightSnapshot;
+        Game2048Stage.DirectionTriggered += On2048MouseDirection;
+        Game2048Stage.UndoRequested += On2048MouseUndo;
         GomokuStage.CellClicked += vm.HandleGomokuCellClick;
         SyncStageConfig(vm);
 
@@ -178,6 +180,8 @@ public partial class GamesView : WpfUserControl
         if (!_attached) return;
         _attached = false;
         GomokuStage.CellClicked -= vm.HandleGomokuCellClick;
+        Game2048Stage.DirectionTriggered -= On2048MouseDirection;
+        Game2048Stage.UndoRequested -= On2048MouseUndo;
         SnakeDx11Stage.Dx11Unavailable -= OnDx11Unavailable;
         SnakeDx11Stage.PointerHeadingChanged -= OnSnakePointerHeading;
         SnakeStage.PointerHeadingChanged -= OnSnakePointerHeading;
@@ -532,6 +536,9 @@ public partial class GamesView : WpfUserControl
         SnakeStage.TriggerPreviewVfx(tier);
         SnakeDx11Stage.TriggerPreviewVfx(tier);
     }
+
+    private void On2048MouseDirection(Core.Games.MoveDir2048 dir) => _vm?.TryMove2048(dir);
+    private void On2048MouseUndo() => _vm?.TryUndo2048();
 
     private void On2048Merge(bool isLeft, Core.Games.Game2048MergeEvent ev, int sz)
     {

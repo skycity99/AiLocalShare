@@ -681,12 +681,33 @@ public sealed partial class GamesViewModel
             };
             if (m.HasValue)
             {
-                _g2048Engine.TryMove(m.Value);
+                TryMove2048(m.Value);
                 return true;
             }
-            if (key == Key.Z && !_isPvp && _g2048Engine.TryUndo()) { Game2048BoardPopVisual?.Invoke(true); return true; }
+            if (key == Key.Z && TryUndo2048()) return true;
         }
         return false;
+    }
+
+    public bool TryMove2048(MoveDir2048 dir)
+    {
+        if (_activeGameKind != GameKind.Game2048 || _g2048Engine is null
+            || SessionState != GameSessionState.Playing || IsPaused || EnableLocalAiPlay)
+            return false;
+        return _g2048Engine.TryMove(dir);
+    }
+
+    public bool TryUndo2048()
+    {
+        if (_activeGameKind != GameKind.Game2048 || _g2048Engine is null
+            || SessionState != GameSessionState.Playing || IsPaused || EnableLocalAiPlay || _isPvp)
+            return false;
+        if (!_g2048Engine.TryUndo()) return false;
+        _g2048HintMoves = -1;
+        _cached2048Left = _g2048Engine.CreateSnapshot();
+        Game2048BoardPopVisual?.Invoke(true);
+        StageConfigChanged?.Invoke();
+        return true;
     }
 
     public void SetLocalPointerHeading(double headingRad)

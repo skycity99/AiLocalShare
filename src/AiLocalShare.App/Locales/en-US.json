@@ -516,11 +516,17 @@
   "Games.EnableAutoPlay": "Enable AI Auto-Play",
   "Games.AutoPlayBtn": "🤖 Auto",
   "Games.StartSolo": "Start Game (Solo / VS AI)",
-  "Games.PvpTitle": "LAN 2-Player Battle",
+  "Games.PvpTitle": "LAN 2-Player Battle (1v1)",
+  "Games.PvpMultiTitle": "LAN Multiplayer (2–4P)",
   "Games.PvpHint": "Pick an online peer to send an invite. Both sides share the same piece seed.",
+  "Games.PvpMultiHint": "Check up to 3 online peers (fill empty slots with AI) for a 2–4P live match with a shared seed.",
+  "Games.GomokuPvpHint": "Select 1 online peer to send a 1v1 Gomoku invite (2-player only).",
+  "Games.Game2048PvpHint": "Select 1 online peer to send a 1v1 2048 race invite with ice attacks (2-player only).",
+  "Games.SnakePvpHint": "Check up to 3 online peers (fill empty slots with AI) for a 2–4P live arena battle.",
   "Games.ChallengePeer": "Send Challenge",
   "Games.LanMultiHint": "Check up to 3 players (fill empty slots with AI), max 4 players",
   "Games.CreateRoom": "Create Room & Invite",
+  "Games.Send1v1Invite": "Send 1v1 Invite",
   "Games.RoomWaitingTitle": "Multiplayer Room Lobby",
   "Games.RoomStartMatch": "Start Match",
   "Games.RoomFillAi": "+ AI",
@@ -631,5 +637,5 @@
   "Games.WinRankBadge": "👑 #{0} WIN!",
   "Games.BoardSize2048Label": "Board Size",
   "Games.SnakeControlsHint": "Controls: ↑↓←→ / W A S D Turn | Grab 💥 Ram to blast & shorten rivals! | H Hint | Esc Leave",
-  "Games.Game2048ControlsHint": "Controls: ↑↓←→ / W A S D Slide & Merge | Z Undo (Solo/AI) | H Hint | Esc Leave"
+  "Games.Game2048ControlsHint": "Controls: ↑↓←→ / W A S D or Mouse Swipe / Edge Arrows | Z / Right-Click Undo (Solo/AI) | H Hint | Esc Leave"
 }

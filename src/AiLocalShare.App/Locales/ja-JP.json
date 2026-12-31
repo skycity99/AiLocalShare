@@ -516,11 +516,17 @@
   "Games.EnableAutoPlay": "AI 自動プレイを有効化",
   "Games.AutoPlayBtn": "🤖 自動",
   "Games.StartSolo": "ゲーム開始（ソロ / VS AI）",
-  "Games.PvpTitle": "LAN 2人対戦",
+  "Games.PvpTitle": "LAN 2人対戦（1v1）",
+  "Games.PvpMultiTitle": "LAN マルチ対戦（2–4人）",
   "Games.PvpHint": "オンライン端末を選んで招待を送信。双方同じミノ順で対戦します。",
+  "Games.PvpMultiHint": "最大3人のオンライン相手を選択（空き枠はAI補充）、最大4人でリアルタイム対戦します。",
+  "Games.GomokuPvpHint": "オンライン相手を1人選んで 1v1 五目並べに招待します（2人専用）。",
+  "Games.Game2048PvpHint": "オンライン相手を1人選んで 1v1 2048 氷攻撃バトルに招待します（2人専用）。",
+  "Games.SnakePvpHint": "最大3人のオンライン相手を選択（空き枠はAI補充）、最大4人でリアルタイム乱戦します。",
   "Games.ChallengePeer": "対戦を申し込む",
   "Games.LanMultiHint": "最大3人まで選択可能（空き枠はAI補充、最大4人）",
   "Games.CreateRoom": "ルーム作成・招待",
+  "Games.Send1v1Invite": "1v1 対戦を招待",
   "Games.RoomWaitingTitle": "マルチ対戦ロビー",
   "Games.RoomStartMatch": "対戦開始",
   "Games.RoomFillAi": "AI補充",
@@ -631,5 +637,5 @@
   "Games.WinRankBadge": "👑 #{0} WIN!",
   "Games.BoardSize2048Label": "盤面サイズ",
   "Games.SnakeControlsHint": "操作：↑↓←→ / W A S D 移動｜💥ラム取得で相手を弾き飛ばし尻尾を短縮！｜H ヒント｜Esc 退出",
-  "Games.Game2048ControlsHint": "操作：↑↓←→ / W A S D スライド合成｜Z 待った（ソロ/AI）｜H ヒント｜Esc 退出"
+  "Games.Game2048ControlsHint": "操作：↑↓←→ / W A S D・マウスドラッグ／外周矢印クリック｜Z / 右クリック 待った（ソロ/AI）｜H ヒント｜Esc 退出"
 }

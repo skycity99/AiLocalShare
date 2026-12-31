@@ -180,6 +180,9 @@ public sealed partial class GamesViewModel
                 OnPropertyChanged(nameof(IsMultiAiGameSelected));
                 OnPropertyChanged(nameof(IsMultiPeerCapable));
                 OnPropertyChanged(nameof(SelectedGameModeBadge));
+                OnPropertyChanged(nameof(PvpPanelTitle));
+                OnPropertyChanged(nameof(PvpPanelHint));
+                OnPropertyChanged(nameof(InviteActionButtonText));
                 OnPropertyChanged(nameof(IsFallingGameSelected));
                 OnPropertyChanged(nameof(ShowGarbageModeInLobby));
                 OnPropertyChanged(nameof(ShowAttackTargetInLobby));
@@ -211,6 +214,15 @@ public sealed partial class GamesViewModel
     public bool IsMultiAiGameSelected => SelectedGameKind is GameKind.Tetris or GameKind.Puyo or GameKind.Columns;
     public bool IsMultiPeerCapable => GameMultiplayerPolicy.SupportsMultiPeerRoom(SelectedGameKind);
     public string SelectedGameModeBadge => IsMultiPeerCapable ? "1P / VS AI / 2–4P LAN" : "1P / VS AI / 2P LAN";
+    public string PvpPanelTitle => LocalizationService.Instance[IsMultiPeerCapable ? "Games.PvpMultiTitle" : "Games.PvpTitle"];
+    public string PvpPanelHint => SelectedGameKind switch
+    {
+        GameKind.Gomoku => LocalizationService.Instance["Games.GomokuPvpHint"],
+        GameKind.Game2048 => LocalizationService.Instance["Games.Game2048PvpHint"],
+        GameKind.Snake => LocalizationService.Instance["Games.SnakePvpHint"],
+        _ => LocalizationService.Instance["Games.PvpMultiHint"]
+    };
+    public string InviteActionButtonText => LocalizationService.Instance[IsMultiPeerCapable ? "Games.CreateRoom" : "Games.Send1v1Invite"];
     public bool IsFallingGameSelected => SelectedGameKind != GameKind.Gomoku;
 
     public bool ShowTetrisStage => IsInMatch && _activeGameKind == GameKind.Tetris;

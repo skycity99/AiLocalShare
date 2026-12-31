@@ -1060,6 +1060,9 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(SnakeBoardPresets));
         OnPropertyChanged(nameof(OpponentTitle));
         OnPropertyChanged(nameof(SelectedGameDesc));
+        OnPropertyChanged(nameof(PvpPanelTitle));
+        OnPropertyChanged(nameof(PvpPanelHint));
+        OnPropertyChanged(nameof(InviteActionButtonText));
         OnPropertyChanged(nameof(ActiveControlsHint));
         OnPropertyChanged(nameof(ActiveControlsMini));
         UpdateRematchButtonLabel();

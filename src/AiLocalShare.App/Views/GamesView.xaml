@@ -594,13 +594,10 @@
                                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                                 CornerRadius="12" Padding="18" Margin="0,0,0,14">
                             <StackPanel>
-                                <TextBlock Text="{Binding [Games.PvpTitle], Source={x:Static loc:LocalizationService.Instance}}"
+                                <TextBlock Text="{Binding PvpPanelTitle}"
                                            FontSize="15" FontWeight="Bold" Margin="0,0,0,6"/>
-                                <TextBlock Text="{Binding [Games.PvpHint], Source={x:Static loc:LocalizationService.Instance}}"
+                                <TextBlock Text="{Binding PvpPanelHint}"
                                            FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,10"/>
-
-                                <TextBlock Text="{Binding [Games.LanMultiHint], Source={x:Static loc:LocalizationService.Instance}}"
-                                           FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,8"/>
 
                                 <!-- Online Peer List (Multi-select up to 3 peers) -->
                                 <ListBox ItemsSource="{Binding OnlinePeers}"
@@ -632,10 +629,10 @@
                                     </ListBox.ItemTemplate>
                                 </ListBox>
 
-                                <!-- 4-Slot Room Waiting Lobby -->
+                                <!-- 4-Slot Room Waiting Lobby (2-4P games only) -->
                                 <Border Background="{DynamicResource BgPrimaryBrush}" BorderBrush="{DynamicResource BorderBrush}"
                                         BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,0,0,10"
-                                        Visibility="{Binding IsWaitingInvite, Converter={StaticResource BoolToVis}}">
+                                        Visibility="{Binding IsRoomWaitingOverlay, Converter={StaticResource BoolToVis}}">
                                     <StackPanel>
                                         <Grid Margin="0,0,0,6">
                                             <TextBlock Text="{Binding [Games.RoomWaitingTitle], Source={x:Static loc:LocalizationService.Instance}}"
@@ -684,7 +681,7 @@
 
                                 <Button Style="{StaticResource PrimaryButtonStyle}"
                                         Command="{Binding InvitePeerCommand}"
-                                        Content="{Binding [Games.CreateRoom], Source={x:Static loc:LocalizationService.Instance}}"
+                                        Content="{Binding InviteActionButtonText}"
                                         Padding="14,8" FontWeight="SemiBold"
                                         Visibility="{Binding IsWaitingInvite, Converter={StaticResource InvBoolToVis}}"/>
                                 <Button Command="{Binding CancelInviteCommand}"

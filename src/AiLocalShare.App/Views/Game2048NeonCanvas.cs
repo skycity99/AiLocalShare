@@ -1,7 +1,9 @@
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Media;
 using AiLocalShare.Core.Games;
 using WpfColor = System.Windows.Media.Color;
+using WpfCursors = System.Windows.Input.Cursors;
 using WpfPen = System.Windows.Media.Pen;
 using WpfPoint = System.Windows.Point;
 
@@ -22,9 +24,172 @@ public sealed class Game2048NeonCanvas : NeonStageBase
     public Func<Game2048Snapshot?>? RightSnapshotProvider { get; set; }
     public MoveDir2048? AiHintDir { get; set; }
     public Game2048HintPlan? AiHintPlan { get; set; }
+    public event Action<MoveDir2048>? DirectionTriggered;
+    public event Action? UndoRequested;
 
     private double _hintFade;
     private Game2048HintPlan? _lastHintPlan;
+
+    // Mouse swipe + 4-edge clickable neon arrows state (coexists seamlessly with keyboard!)
+    private bool _isDragging;
+    private bool _swipeConsumed;
+    private WpfPoint _dragStart;
+    private MoveDir2048? _dragPreviewDir;
+    private double _dragPreviewProgress;
+    private MoveDir2048? _hoveredEdgeDir;
+    private MoveDir2048? _pressedEdgeDir;
+
+    protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
+    {
+        base.OnMouseLeftButtonDown(e);
+        Focus();
+        var pos = e.GetPosition(this);
+        _pressedEdgeDir = HitTestEdgeArrow(pos);
+        _isDragging = true;
+        _swipeConsumed = false;
+        _dragStart = pos;
+        _dragPreviewDir = null;
+        _dragPreviewProgress = 0;
+        CaptureMouse();
+        e.Handled = true;
+    }
+
+    protected override void OnMouseMove(System.Windows.Input.MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        var pos = e.GetPosition(this);
+        if (_isDragging)
+        {
+            if (_swipeConsumed) return;
+            double dx = pos.X - _dragStart.X;
+            double dy = pos.Y - _dragStart.Y;
+            double dist = Math.Sqrt(dx * dx + dy * dy);
+            double threshold = Math.Clamp(LeftCellSize * 0.36, 26.0, 44.0);
+            if (dist >= 10.0) _pressedEdgeDir = null;
+
+            if (dist >= threshold)
+            {
+                var dir = Math.Abs(dx) >= Math.Abs(dy)
+                    ? (dx >= 0 ? MoveDir2048.Right : MoveDir2048.Left)
+                    : (dy >= 0 ? MoveDir2048.Down : MoveDir2048.Up);
+                _swipeConsumed = true;
+                _dragPreviewDir = null;
+                _dragPreviewProgress = 0;
+                DirectionTriggered?.Invoke(dir);
+            }
+            else if (dist >= 8.0)
+            {
+                _dragPreviewDir = Math.Abs(dx) >= Math.Abs(dy)
+                    ? (dx >= 0 ? MoveDir2048.Right : MoveDir2048.Left)
+                    : (dy >= 0 ? MoveDir2048.Down : MoveDir2048.Up);
+                _dragPreviewProgress = Math.Clamp((dist - 8.0) / Math.Max(1.0, threshold - 8.0), 0.0, 1.0);
+            }
+            else
+            {
+                _dragPreviewDir = null;
+                _dragPreviewProgress = 0;
+            }
+            return;
+        }
+
+        _hoveredEdgeDir = HitTestEdgeArrow(pos);
+        Cursor = _hoveredEdgeDir.HasValue ? WpfCursors.Hand : WpfCursors.Arrow;
+    }
+
+    protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
+    {
+        base.OnMouseLeftButtonUp(e);
+        var pos = e.GetPosition(this);
+        if (_isDragging)
+        {
+            if (!_swipeConsumed && _pressedEdgeDir.HasValue && HitTestEdgeArrow(pos) == _pressedEdgeDir)
+                DirectionTriggered?.Invoke(_pressedEdgeDir.Value);
+            ResetPointerGesture();
+            if (IsMouseCaptured) ReleaseMouseCapture();
+            _hoveredEdgeDir = HitTestEdgeArrow(pos);
+            Cursor = _hoveredEdgeDir.HasValue ? WpfCursors.Hand : WpfCursors.Arrow;
+            e.Handled = true;
+        }
+    }
+
+    protected override void OnLostMouseCapture(System.Windows.Input.MouseEventArgs e)
+    {
+        base.OnLostMouseCapture(e);
+        ResetPointerGesture();
+    }
+
+    protected override void OnMouseLeave(System.Windows.Input.MouseEventArgs e)
+    {
+        base.OnMouseLeave(e);
+        if (!_isDragging)
+        {
+            _hoveredEdgeDir = null;
+            Cursor = WpfCursors.Arrow;
+        }
+    }
+
+    protected override void OnMouseRightButtonDown(MouseButtonEventArgs e)
+    {
+        base.OnMouseRightButtonDown(e);
+        Focus();
+        ResetPointerGesture();
+        if (IsMouseCaptured) ReleaseMouseCapture();
+        UndoRequested?.Invoke();
+        e.Handled = true;
+    }
+
+    private void ResetPointerGesture()
+    {
+        _isDragging = false;
+        _swipeConsumed = false;
+        _dragPreviewDir = null;
+        _dragPreviewProgress = 0;
+        _pressedEdgeDir = null;
+    }
+
+    private Rect GetEdgeArrowRect(Rect board, MoveDir2048 dir)
+    {
+        if (board.Width < 40 || board.Height < 40) return Rect.Empty;
+        double longSide = Math.Clamp(board.Width * 0.24, 46.0, 84.0);
+        const double thick = 22.0;
+        const double gap = 7.0;
+        double maxW = Math.Max(ActualWidth, board.Right + thick + gap + 4);
+        double maxH = Math.Max(ActualHeight, board.Bottom + thick + gap + 4);
+
+        return dir switch
+        {
+            MoveDir2048.Up => new Rect(
+                board.Left + (board.Width - longSide) * 0.5,
+                Math.Max(4.0, board.Top - thick - gap),
+                longSide, thick),
+            MoveDir2048.Down => new Rect(
+                board.Left + (board.Width - longSide) * 0.5,
+                Math.Min(maxH - thick - 4.0, board.Bottom + gap),
+                longSide, thick),
+            MoveDir2048.Left => new Rect(
+                Math.Max(4.0, board.Left - thick - gap),
+                board.Top + (board.Height - longSide) * 0.5,
+                thick, longSide),
+            _ => new Rect(
+                Math.Min(maxW - thick - 4.0, board.Right + gap),
+                board.Top + (board.Height - longSide) * 0.5,
+                thick, longSide)
+        };
+    }
+
+    private MoveDir2048? HitTestEdgeArrow(WpfPoint pos)
+    {
+        var left = LeftSnapshotProvider?.Invoke();
+        if (left is null || left.IsGameOver || LeftBoardRect.Width < 40) return null;
+        MoveDir2048[] dirs = [MoveDir2048.Up, MoveDir2048.Down, MoveDir2048.Left, MoveDir2048.Right];
+        foreach (var d in dirs)
+        {
+            var r = GetEdgeArrowRect(LeftBoardRect, d);
+            r.Inflate(4, 4);
+            if (r.Contains(pos)) return d;
+        }
+        return null;
+    }
 
     private sealed class BoardAnimState
     {
@@ -199,7 +364,14 @@ public sealed class Game2048NeonCanvas : NeonStageBase
             RightBoardRect = ComputeDualRect(w, h, right?.Size ?? sz, right?.Size ?? sz, false, out RightCellSize);
 
         if (left is not null)
+        {
             DrawSingleBoard(dc, left, LeftBoardRect, LeftCellSize, LeftTitle, $"MAX {left.MaxTile} | {left.Score:N0}", true, accentColor, LeftStatusOverlay, _leftPunch);
+            if (!left.IsGameOver)
+            {
+                DrawEdgeControlArrows(dc, LeftBoardRect, accentColor);
+                DrawSwipePreviewOverlay(dc, LeftBoardRect, accentColor);
+            }
+        }
         if (ShowOpponent && right is not null)
         {
             DrawSingleBoard(dc, right, RightBoardRect, RightCellSize, RightTitle, string.IsNullOrEmpty(RightBadge) ? $"{right.Score:N0}" : RightBadge, false, accentColor, RightStatusOverlay, _rightPunch);
@@ -242,12 +414,24 @@ public sealed class Game2048NeonCanvas : NeonStageBase
         double shake = isLeft ? LeftShake : RightShake;
         double sx = (shake > 0.2 ? (Rng.NextDouble() - 0.5) * shake * 1.4 : 0) + Math.Clamp(animState.RecoilX, -8, 8);
         double sy = (shake > 0.2 ? (Rng.NextDouble() - 0.5) * shake * 1.4 : 0) + Math.Clamp(animState.RecoilY, -8, 8);
+        double dragSkewX = 0, dragSkewY = 0;
+        if (isLeft && !snap.IsGameOver && _dragPreviewDir.HasValue && _dragPreviewProgress > 0.01)
+        {
+            double p = _dragPreviewProgress;
+            switch (_dragPreviewDir.Value)
+            {
+                case MoveDir2048.Left: sx -= 5.5 * p; dragSkewX = 2.4 * p; break;
+                case MoveDir2048.Right: sx += 5.5 * p; dragSkewX = -2.4 * p; break;
+                case MoveDir2048.Up: sy -= 5.5 * p; dragSkewY = 2.0 * p; break;
+                case MoveDir2048.Down: sy += 5.5 * p; dragSkewY = -2.0 * p; break;
+            }
+        }
         double bcx = rect.Left + rect.Width * 0.5;
         double bcy = rect.Top + rect.Height * 0.5;
 
         // 3D board banking inertia transform (Skew around center!)
         dc.PushTransform(new TranslateTransform(sx, sy));
-        dc.PushTransform(new SkewTransform(Math.Clamp(animState.SkewX, -4.0, 4.0), Math.Clamp(animState.SkewY, -3.2, 3.2), bcx, bcy));
+        dc.PushTransform(new SkewTransform(Math.Clamp(animState.SkewX + dragSkewX, -4.5, 4.5), Math.Clamp(animState.SkewY + dragSkewY, -3.8, 3.8), bcx, bcy));
 
         if (snap.MaxTile >= 2048) RainbowFrameTimer = Math.Max(RainbowFrameTimer, 0.2);
         DrawBoardFrame(dc, rect, title, badge, isLeft, accentColor);
@@ -898,6 +1082,91 @@ public sealed class Game2048NeonCanvas : NeonStageBase
         dc.Pop(); // scale
         if (Math.Abs(skewX) > 0.05 || Math.Abs(skewY) > 0.05) dc.Pop(); // skew
         dc.Pop(); // translate
+    }
+
+    private void DrawEdgeControlArrows(DrawingContext dc, Rect board, WpfColor accent)
+    {
+        MoveDir2048[] dirs = [MoveDir2048.Up, MoveDir2048.Down, MoveDir2048.Left, MoveDir2048.Right];
+        foreach (var d in dirs)
+        {
+            var r = GetEdgeArrowRect(board, d);
+            if (r.IsEmpty) continue;
+            bool isHot = _hoveredEdgeDir == d || _pressedEdgeDir == d || _dragPreviewDir == d;
+            double boost = _dragPreviewDir == d ? (0.45 + 0.55 * _dragPreviewProgress) : (isHot ? 1.0 : 0.0);
+
+            byte bgA = (byte)(68 + boost * 110);
+            byte bdA = (byte)(85 + boost * 165);
+            byte icA = (byte)(135 + boost * 120);
+            var fill = new SolidColorBrush(WpfColor.FromArgb(bgA, (byte)(10 + accent.R * 0.22 * boost), (byte)(16 + accent.G * 0.22 * boost), (byte)(36 + accent.B * 0.22 * boost)));
+            var pen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(bdA, accent.R, accent.G, accent.B)), isHot ? 1.8 : 1.0);
+            dc.DrawRoundedRectangle(fill, pen, r, 7, 7);
+
+            double cx = r.Left + r.Width * 0.5;
+            double cy = r.Top + r.Height * 0.5;
+            double sz = isHot ? 5.8 : 4.8;
+            var (ux, uy) = d switch
+            {
+                MoveDir2048.Up => (0.0, -1.0),
+                MoveDir2048.Down => (0.0, 1.0),
+                MoveDir2048.Left => (-1.0, 0.0),
+                _ => (1.0, 0.0)
+            };
+            double px = -uy, py = ux;
+            var tip = new WpfPoint(cx + ux * sz * 0.72, cy + uy * sz * 0.72);
+            var pL = new WpfPoint(cx - ux * sz * 0.58 + px * sz * 1.15, cy - uy * sz * 0.58 + py * sz * 1.15);
+            var pR = new WpfPoint(cx - ux * sz * 0.58 - px * sz * 1.15, cy - uy * sz * 0.58 - py * sz * 1.15);
+
+            var tri = new StreamGeometry();
+            using (var g = tri.Open())
+            {
+                g.BeginFigure(tip, true, true);
+                g.LineTo(pL, true, false);
+                g.LineTo(pR, true, false);
+            }
+            tri.Freeze();
+            var icCol = isHot ? Colors.White : accent;
+            dc.DrawGeometry(new SolidColorBrush(WpfColor.FromArgb(icA, icCol.R, icCol.G, icCol.B)), null, tri);
+        }
+    }
+
+    private void DrawSwipePreviewOverlay(DrawingContext dc, Rect board, WpfColor accent)
+    {
+        if (!_dragPreviewDir.HasValue || _dragPreviewProgress <= 0.02 || board.Width < 40) return;
+        double p = _dragPreviewProgress;
+        var (ux, uy) = _dragPreviewDir.Value switch
+        {
+            MoveDir2048.Up => (0.0, -1.0),
+            MoveDir2048.Down => (0.0, 1.0),
+            MoveDir2048.Left => (-1.0, 0.0),
+            _ => (1.0, 0.0)
+        };
+        double px = -uy, py = ux;
+        double cx = board.Left + board.Width * 0.5 + ux * (14.0 + 26.0 * p);
+        double cy = board.Top + board.Height * 0.5 + uy * (14.0 + 26.0 * p);
+        double sz = Math.Clamp(board.Width * 0.095, 22.0, 38.0) * (0.85 + 0.30 * p);
+
+        var pTip = new WpfPoint(cx + ux * sz * 0.65, cy + uy * sz * 0.65);
+        var pL = new WpfPoint(cx - ux * sz * 0.45 + px * sz * 0.85, cy - uy * sz * 0.45 + py * sz * 0.85);
+        var pR = new WpfPoint(cx - ux * sz * 0.45 - px * sz * 0.85, cy - uy * sz * 0.45 - py * sz * 0.85);
+        var chev = new StreamGeometry();
+        using (var g = chev.Open())
+        {
+            g.BeginFigure(pL, false, false);
+            g.LineTo(pTip, true, false);
+            g.LineTo(pR, true, false);
+        }
+        chev.Freeze();
+
+        byte glowA = (byte)(85 + p * 125);
+        byte coreA = (byte)(120 + p * 130);
+        dc.DrawGeometry(null, new WpfPen(new SolidColorBrush(WpfColor.FromArgb(glowA, accent.R, accent.G, accent.B)), 10.0)
+        {
+            LineJoin = PenLineJoin.Round, StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round
+        }, chev);
+        dc.DrawGeometry(null, new WpfPen(new SolidColorBrush(WpfColor.FromArgb(coreA, 255, 255, 255)), 3.6)
+        {
+            LineJoin = PenLineJoin.Round, StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round
+        }, chev);
     }
 
     private static WpfColor GetTileColor(int v) => v switch

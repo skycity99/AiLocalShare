@@ -516,11 +516,17 @@
   "Games.EnableAutoPlay": "啟用 AI 代打（自動操作自己）",
   "Games.AutoPlayBtn": "🤖 代打",
   "Games.StartSolo": "開始遊戲（單人 / VS AI）",
-  "Games.PvpTitle": "區網雙人對戰",
+  "Games.PvpTitle": "區網雙人對戰（1v1）",
+  "Games.PvpMultiTitle": "區網多人對戰（2–4 人）",
   "Games.PvpHint": "選擇在線裝置並發送邀請，雙方將以相同方塊序列即時對決。",
+  "Games.PvpMultiHint": "勾選最多 3 位在線玩家（不足可補 AI），最多 4 人以相同隨機序列即時對戰。",
+  "Games.GomokuPvpHint": "選擇 1 位在線對手發送 1v1 邀請，黑白交替即時對弈（僅支援雙人）。",
+  "Games.Game2048PvpHint": "選擇 1 位在線對手發送 1v1 邀請，同種子競速 2048 並互射冰磚攻擊（僅支援雙人）。",
+  "Games.SnakePvpHint": "勾選最多 3 位在線玩家（不足可補 AI），最多 4 人同場即時大亂鬥。",
   "Games.ChallengePeer": "發送對戰邀請",
   "Games.LanMultiHint": "勾選最多 3 位玩家（不足可補 AI），最多 4 人同樂",
   "Games.CreateRoom": "建立房間並邀請",
+  "Games.Send1v1Invite": "發送雙人對戰邀請",
   "Games.RoomWaitingTitle": "多人對戰等待室",
   "Games.RoomStartMatch": "開始多人對戰",
   "Games.RoomFillAi": "補 AI",
@@ -631,5 +637,5 @@
   "Games.WinRankBadge": "👑 #{0} WIN!",
   "Games.BoardSize2048Label": "棋盤大小",
   "Games.SnakeControlsHint": "操作說明：↑↓←→ / W A S D 轉向｜吃到💥衝角可把對手撞飛並撞短！｜H 提示｜Esc 離開",
-  "Games.Game2048ControlsHint": "操作說明：↑↓←→ / W A S D 滑動合併｜Z 悔棋（單人/AI）｜H 提示｜Esc 離開"
+  "Games.Game2048ControlsHint": "操作說明：↑↓←→ / W A S D 或滑鼠左鍵拖曳／點四邊箭頭滑動合併｜Z / 右鍵 悔棋（單人/AI）｜H 提示｜Esc 離開"
 }
