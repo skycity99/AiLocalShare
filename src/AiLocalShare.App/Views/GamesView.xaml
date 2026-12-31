@@ -28,8 +28,8 @@
                             Padding="12,6" FontSize="12"/>
                 </Grid>
 
-                <!-- 8-Game Selection Cards (2x4 Grid with custom Neon Vector Icons + Localized Titles + Mode Badges) -->
-                <UniformGrid Columns="4" Margin="-4,0,-4,12">
+                <!-- 9-Game Selection Cards (3x3 Grid with custom Neon Vector Icons + Localized Titles + Mode Badges) -->
+                <UniformGrid Columns="3" Margin="-4,0,-4,12">
                     <UniformGrid.Resources>
                         <Style x:Key="GameCardButtonStyle" TargetType="Button">
                             <Setter Property="Padding" Value="0"/>
@@ -424,6 +424,54 @@
                             </Grid>
                         </Border>
                     </Button>
+
+                    <!-- 9. Pinball Breakout -->
+                    <Button Style="{StaticResource GameCardButtonStyle}" Command="{Binding SelectGameCommand}" CommandParameter="PinballBreakout">
+                        <Border CornerRadius="12" Padding="11,10">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="Background" Value="{DynamicResource BgSecondaryBrush}"/>
+                                    <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+                                    <Setter Property="BorderThickness" Value="1"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsPinballSelected}" Value="True">
+                                            <Setter Property="BorderBrush" Value="#FF6B2B"/>
+                                            <Setter Property="BorderThickness" Value="2"/>
+                                            <Setter Property="Background" Value="#24FF6B2B"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Width="38" Height="38" CornerRadius="9" Background="#22FF6B2B" BorderBrush="#88FF6B2B" BorderThickness="1" Margin="0,0,10,0" VerticalAlignment="Center">
+                                    <Canvas Width="26" Height="26" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Rectangle Width="7" Height="3.5" RadiusX="1" RadiusY="1" Fill="#00E8FF" Canvas.Left="2" Canvas.Top="2.5"/>
+                                        <Rectangle Width="7" Height="3.5" RadiusX="1" RadiusY="1" Fill="#FF4AB5" Canvas.Left="10" Canvas.Top="2.5"/>
+                                        <Rectangle Width="6" Height="3.5" RadiusX="1" RadiusY="1" Fill="#FACC15" Canvas.Left="18" Canvas.Top="2.5"/>
+                                        <Ellipse Width="7" Height="7" Fill="#33FF6B2B" Stroke="#FACC15" StrokeThickness="1.3" Canvas.Left="15.5" Canvas.Top="9"/>
+                                        <Line X1="8" Y1="19" X2="14" Y2="11" Stroke="#88FF8C38" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                        <Ellipse Width="5.2" Height="5.2" Fill="#FF8C38" Stroke="White" StrokeThickness="0.9" Canvas.Left="11.5" Canvas.Top="8.5"/>
+                                        <Rectangle Width="15" Height="3.8" RadiusX="1.9" RadiusY="1.9" Fill="#00E8FF" Stroke="White" StrokeThickness="0.7" Canvas.Left="5.5" Canvas.Top="20.5"/>
+                                    </Canvas>
+                                </Border>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                    <DockPanel>
+                                        <Border DockPanel.Dock="Right" Background="#24F472B6" CornerRadius="4" Padding="4,1" Margin="4,0,0,0" VerticalAlignment="Center">
+                                            <TextBlock Text="1v1" FontSize="8.5" FontWeight="Bold" Foreground="#F9A8D4"/>
+                                        </Border>
+                                        <TextBlock Text="{Binding [Games.CardPinballTitle], Source={x:Static loc:LocalizationService.Instance}}"
+                                                   FontSize="12.5" FontWeight="Bold" Foreground="#FDBA74" TextTrimming="CharacterEllipsis"/>
+                                    </DockPanel>
+                                    <TextBlock Text="{Binding [Games.CardPinballSub], Source={x:Static loc:LocalizationService.Instance}}"
+                                               FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                    </Button>
                 </UniformGrid>
 
                 <!-- Selected Game Summary Card -->
@@ -562,6 +610,44 @@
                                                   Width="150" Padding="8,4"/>
                                     </StackPanel>
                                 </StackPanel>
+                            </StackPanel>
+
+                            <!-- Pinball Breakout (1v1 / 1vAI) Map, Orientation, HP & Power-Up Options -->
+                            <StackPanel Visibility="{Binding IsPinballSelected, Converter={StaticResource BoolToVis}}" Margin="0,0,0,12">
+                                <TextBlock Text="{Binding [Games.PinballMapLabel], Source={x:Static loc:LocalizationService.Instance}}"
+                                           FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,6"/>
+                                <ComboBox ItemsSource="{Binding PinballMapOptions}"
+                                          SelectedValuePath="Map"
+                                          SelectedValue="{Binding SelectedPinballMap, Mode=TwoWay}"
+                                          DisplayMemberPath="Label"
+                                          Margin="0,0,0,8" Padding="10,6"/>
+                                <TextBlock Text="{Binding [Games.PinballOrientLabel], Source={x:Static loc:LocalizationService.Instance}}"
+                                           FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,6"/>
+                                <ComboBox ItemsSource="{Binding PinballOrientationOptions}"
+                                          SelectedValuePath="Orientation"
+                                          SelectedValue="{Binding SelectedPinballOrientation, Mode=TwoWay}"
+                                          DisplayMemberPath="Label"
+                                          Margin="0,0,0,8" Padding="10,6"/>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                    <TextBlock Text="{Binding [Games.PinballHpLabel], Source={x:Static loc:LocalizationService.Instance}}"
+                                               FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    <ComboBox ItemsSource="{Binding PinballHpOptions}"
+                                              SelectedValuePath="Hp"
+                                              SelectedValue="{Binding SelectedPinballHp, Mode=TwoWay}"
+                                              DisplayMemberPath="Label"
+                                              Width="90" Padding="8,4" Margin="0,0,14,0"/>
+                                    <TextBlock Text="{Binding [Games.AiDifficulty], Source={x:Static loc:LocalizationService.Instance}}"
+                                               FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    <ComboBox ItemsSource="{Binding AiDifficultyOptions}"
+                                              SelectedValuePath="Difficulty"
+                                              SelectedValue="{Binding SelectedAiDifficulty, Mode=TwoWay}"
+                                              DisplayMemberPath="Label"
+                                              Width="128" Padding="8,4"/>
+                                </StackPanel>
+                                <CheckBox IsChecked="{Binding PinballExtendedPowerUps, Mode=TwoWay}"
+                                          Foreground="{DynamicResource TextPrimaryBrush}"
+                                          Content="{Binding [Games.PinballExtendedPowerUps], Source={x:Static loc:LocalizationService.Instance}}"
+                                          FontWeight="SemiBold"/>
                             </StackPanel>
 
                             <!-- Puyo Color Count -->
@@ -1395,6 +1481,19 @@
                             </ToggleButton.Template>
                         </ToggleButton>
 
+                        <!-- Dark Chess Live Board Scale Slider (55% - 100%, also supports Ctrl + Mouse Wheel) -->
+                        <Border Background="#1EFACC15" BorderBrush="#66FACC15" BorderThickness="1" CornerRadius="6" Padding="8,2" Margin="0,2,6,2" VerticalAlignment="Center"
+                                Visibility="{Binding ShowDarkChessStage, Converter={StaticResource BoolToVis}}">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding [Games.DarkChessScaleLabel], Source={x:Static loc:LocalizationService.Instance}}"
+                                           FontSize="11" Foreground="#FEF08A" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                <Slider Minimum="0.55" Maximum="1.00" Value="{Binding DarkChessBoardScale, Mode=TwoWay}"
+                                        Width="82" IsSnapToTickEnabled="True" TickFrequency="0.05" VerticalAlignment="Center"/>
+                                <TextBlock Text="{Binding DarkChessBoardScaleLabel}" FontSize="11" FontWeight="SemiBold"
+                                           Foreground="White" Width="36" TextAlignment="Right" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Border>
+
                         <!-- Snake Live Speed Slider + DX11 HLSL Toggle -->
                         <WrapPanel Orientation="Horizontal" Visibility="{Binding ShowSnakeTools, Converter={StaticResource BoolToVis}}" Margin="0,2,6,2" VerticalAlignment="Center">
                             <Border Background="#1E00E0FF" BorderBrush="#6600E0FF" BorderThickness="1" CornerRadius="6" Padding="8,2" Margin="0,0,4,0" VerticalAlignment="Center">
@@ -1762,6 +1861,29 @@
                                              Visibility="{Binding ShowReversiStage, Converter={StaticResource BoolToVis}}"/>
                     <views:DarkChessNeonCanvas x:Name="DarkChessStage" Focusable="True"
                                                Visibility="{Binding ShowDarkChessStage, Converter={StaticResource BoolToVis}}"/>
+                    <views:PinballBreakoutNeonCanvas x:Name="PinballStage" Focusable="True"
+                                                     Visibility="{Binding ShowPinballStage, Converter={StaticResource BoolToVis}}"/>
+
+                    <!-- High-Visibility 1v1 Rematch Prompt Banner (works across all 9 games & popped-out GameWindow!) -->
+                    <Border HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,64"
+                            Background="#EC0D142B" BorderBrush="#00E8FF" BorderThickness="2"
+                            CornerRadius="14" Padding="20,14" Cursor="Arrow"
+                            Visibility="{Binding ShowRematchBanner, Converter={StaticResource BoolToVis}}">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="⚡" FontSize="20" Foreground="#FACC15" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                            <TextBlock Text="{Binding RematchBannerTitle}" FontSize="15" FontWeight="Bold"
+                                       Foreground="#F8FAFC" VerticalAlignment="Center" Margin="0,0,16,0"/>
+                            <Button Style="{StaticResource PrimaryButtonStyle}"
+                                    Command="{Binding RematchCommand}"
+                                    Content="{Binding RematchButtonText}"
+                                    Padding="16,7" FontSize="13.5" FontWeight="Bold" Margin="0,0,8,0"
+                                    Visibility="{Binding IsRematchPromptFromOpponent, Converter={StaticResource BoolToVis}}"/>
+                            <Button Style="{StaticResource SecondaryButtonStyle}"
+                                    Command="{Binding LeaveMatchCommand}"
+                                    Content="{Binding [Games.LeaveMatch], Source={x:Static loc:LocalizationService.Instance}}"
+                                    Padding="12,7" FontSize="12.5"/>
+                        </StackPanel>
+                    </Border>
                 </Grid>
 
                 <!-- Pure Solo Side Card (Only shown when NOT PvP and AI is OFF) -->

@@ -83,6 +83,22 @@ public sealed partial class GamesViewModel
         set => SetProperty(ref _darkChessLocalMovesFirst, value);
     }
 
+    private double _darkChessBoardScale = 0.80;
+    public double DarkChessBoardScale
+    {
+        get => _darkChessBoardScale;
+        set
+        {
+            double clamped = Math.Clamp(Math.Round(value, 2), 0.55, 1.00);
+            if (SetProperty(ref _darkChessBoardScale, clamped))
+            {
+                OnPropertyChanged(nameof(DarkChessBoardScaleLabel));
+                StageConfigChanged?.Invoke();
+            }
+        }
+    }
+    public string DarkChessBoardScaleLabel => $"{(int)Math.Round(DarkChessBoardScale * 100)}%";
+
     public bool IsReversiSelected => SelectedGameKind == GameKind.Reversi;
     public bool IsDarkChessSelected => SelectedGameKind == GameKind.DarkChess;
     public bool ShowReversiStage => IsInMatch && _activeGameKind == GameKind.Reversi;

@@ -676,5 +676,20 @@
   "Games.WinRankBadge": "👑 #{0} WIN!",
   "Games.BoardSize2048Label": "Board Size",
   "Games.SnakeControlsHint": "Controls: ↑↓←→ / W A S D Turn | Grab 💥 Ram to blast & shorten rivals! | H Hint | Esc Leave",
-  "Games.Game2048ControlsHint": "Controls: ↑↓←→ / W A S D or Mouse Swipe / Edge Arrows | Z / Right-Click Undo (Solo/AI) | H Hint | Esc Leave"
+  "Games.Game2048ControlsHint": "Controls: ↑↓←→ / W A S D or Mouse Swipe / Edge Arrows | Z / Right-Click Undo (Solo/AI) | H Hint | Esc Leave",
+  "Games.CardPinballTitle": "Neon Pinball Breakout",
+  "Games.CardPinballSub": "3 Maps · Smash · 20-Ball Chaos",
+  "Games.PinballDesc": "1v1 Neon Pinball Breakout: 4-substep anti-tunneling physics, Vertical/Horizontal arenas, Perfect Smash hit-stop piercing fireballs, bumpers & 20-ball chaos storm!",
+  "Games.PinballPvpHint": "Select 1 online peer for 1v1 encrypted LAN play with host-authoritative 4-substep physics and smooth client interpolation.",
+  "Games.PinballControlsHint": "Controls: Mouse or ←→/A D (Vertical) / ↑↓/W S (Horizontal) Move Paddle | Left-Click / Space Perfect Smash & Release Magnet | Esc Leave",
+  "Games.PinballMapLabel": "Arena Map",
+  "Games.PinballMapMatrix": "Neon Matrix (Dense Grid + Flank Bumpers)",
+  "Games.PinballMapArena": "Pinball Arena (5-Bumper Diamond + Slingshots)",
+  "Games.PinballMapFortress": "Twin Fortress (Dual Armored Defense Walls)",
+  "Games.PinballOrientLabel": "Arena Orientation",
+  "Games.PinballOrientVertical": "Vertical (Top = Rival / Bottom = You)",
+  "Games.PinballOrientHorizontal": "Horizontal (Left = You / Right = Rival)",
+  "Games.PinballHpLabel": "Core HP",
+  "Games.PinballExtendedPowerUps": "Enable all 11 Chaos Power-Ups (20-Ball Storm / Twin Laser / Magnet / Vortex / Titan Ball)",
+  "Games.DarkChessScaleLabel": "Board Size"
 }

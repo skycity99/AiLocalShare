@@ -676,5 +676,20 @@
   "Games.WinRankBadge": "👑 #{0} WIN!",
   "Games.BoardSize2048Label": "棋盤大小",
   "Games.SnakeControlsHint": "操作說明：↑↓←→ / W A S D 轉向｜吃到💥衝角可把對手撞飛並撞短！｜H 提示｜Esc 離開",
-  "Games.Game2048ControlsHint": "操作說明：↑↓←→ / W A S D 或滑鼠左鍵拖曳／點四邊箭頭滑動合併｜Z / 右鍵 悔棋（單人/AI）｜H 提示｜Esc 離開"
+  "Games.Game2048ControlsHint": "操作說明：↑↓←→ / W A S D 或滑鼠左鍵拖曳／點四邊箭頭滑動合併｜Z / 右鍵 悔棋（單人/AI）｜H 提示｜Esc 離開",
+  "Games.CardPinballTitle": "霓虹打磚塊 · 彈珠台",
+  "Games.CardPinballSub": "3 地圖 · 重擊 · 20 球大亂撞",
+  "Games.PinballDesc": "雙人霓虹打磚塊彈珠台：4 子步長防穿透物理、上下／左右雙視角、Perfect Smash 頓幀穿透烈焰球、彈珠緩衝柱與最高 20 球大亂撞！",
+  "Games.PinballPvpHint": "選擇 1 位在線裝置發送 1v1 邀請，主機權威 4 子步長物理＋即時平滑同步（支援上下／左右視角）。",
+  "Games.PinballControlsHint": "操作說明：滑鼠移動或 ←→/A D（上下視角）、↑↓/W S（左右視角）操控擋板｜左鍵 / Space 發動重擊 Smash 與釋放磁吸球｜Esc 離開",
+  "Games.PinballMapLabel": "對戰地圖",
+  "Games.PinballMapMatrix": "霓虹矩陣（密集方陣＋側緩衝柱）",
+  "Games.PinballMapArena": "彈珠擂台（5 柱菱陣＋斜角彈跳板）",
+  "Games.PinballMapFortress": "雙牆堡壘（雙層裝甲防線攻防）",
+  "Games.PinballOrientLabel": "場地視角方向",
+  "Games.PinballOrientVertical": "上下對戰（上＝對手 / 下＝我）",
+  "Games.PinballOrientHorizontal": "左右對戰（左＝我 / 右＝對手）",
+  "Games.PinballHpLabel": "核心血量",
+  "Games.PinballExtendedPowerUps": "開啟 11 種狂熱道具（含 20 球超新星風暴 / 雙管雷射 / 磁吸 / 黑洞 / 巨球）",
+  "Games.DarkChessScaleLabel": "棋盤大小"
 }

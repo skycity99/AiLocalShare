@@ -71,6 +71,7 @@ internal static class Program
         await RunTestAsync("45. [Games-Snake360] FreeAngle360 Respawn Safety, Tail-Chop Sync, Knockback Shift, Invincible Bounce & Interp", TestSnakeFreeAngle360Mechanics);
         await RunTestAsync("46. [Games-Reversi] 6/8/10/12 Rules, Auto-Pass, Undo, 4-Tier Bitboard/TT AI, Endgame Solver & 1v1 LAN Sync", TestReversiEngineAiAndLanAsync);
         await RunTestAsync("47. [Games-DarkChess] 4x8 32-Piece Rules, Pawn-vs-General, Cannon Jump, Zero-Cheat 4-Tier AI & 1v1 LAN Sync", TestDarkChessEngineAiAndLanAsync);
+        await RunTestAsync("48. [Games-Pinball] 3 Maps, 4-Substep Physics, Cut/Smash/Shield, 11 Power-Ups (20-Ball Chaos), 4-Tier AI & 1v1 LAN", TestPinballBreakoutEngineAiAndLanAsync);
 
         Console.WriteLine();
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
@@ -4183,6 +4184,225 @@ internal static class Program
             sw.Restart();
             while (!sesA.IsEnded && sw.ElapsedMilliseconds < 4000) await Task.Delay(15);
             Assert(sesA.IsEnded && sesA.LocalWon == true, "DarkChess opponent leave must grant local win");
+        }
+        finally
+        {
+            sesA?.Dispose(); sesB?.Dispose(); engA?.Dispose(); engB?.Dispose();
+            SqliteDatabaseStoreCleanup(dirA); SqliteDatabaseStoreCleanup(dirB);
+        }
+    }
+
+    private static async Task TestPinballBreakoutEngineAiAndLanAsync()
+    {
+        // 1. Verify all 3 map layouts & both Vertical/Horizontal orientations
+        var mMatrix = new PinballBreakoutEngine(new PinballBreakoutConfig(PinballMapLayout.NeonMatrix, PinballOrientation.Vertical, 5, true, Seed: 101)).CreateSnapshot();
+        var mArena = new PinballBreakoutEngine(new PinballBreakoutConfig(PinballMapLayout.PinballArena, PinballOrientation.Horizontal, 7, true, Seed: 102)).CreateSnapshot();
+        var mFort = new PinballBreakoutEngine(new PinballBreakoutConfig(PinballMapLayout.TwinFortress, PinballOrientation.Vertical, 5, true, Seed: 103)).CreateSnapshot();
+        Assert(mMatrix.Bricks.Length == 42 && mMatrix.Bumpers.Length == 2 && mMatrix.BoostPads.Length == 2,
+            $"NeonMatrix expects 42 bricks + 2 turbo bumpers + 2 boost pads (got {mMatrix.Bricks.Length}/{mMatrix.Bumpers.Length}/{mMatrix.BoostPads.Length})");
+        Assert(mMatrix.Bricks.Any(b => b.Kind == PinballBrickKind.Bomb) && mMatrix.Bricks.Any(b => b.Kind == PinballBrickKind.Prism),
+            "NeonMatrix must include Bomb chain-blast bricks and Prism split bricks");
+        Assert(mArena.Bumpers.Length == 5 && mArena.Slingshots.Length == 4 && mArena.Portals.Length == 2 && mArena.Orientation == PinballOrientation.Horizontal && mArena.BottomPaddle.MaxHp == 7,
+            "PinballArena must spawn 5 bumpers (Turbo+Orbiting+Std), 4 slingshots, 2 linked warp portals and preserve Horizontal/7HP config");
+        Assert(mFort.Bricks.Length >= 34 && mFort.Bumpers.Length == 2 && mFort.Bricks.Any(b => b.Kind == PinballBrickKind.Moving),
+            "TwinFortress must spawn dual fortress walls, moving patrol bricks & 2 midfield turbo bumpers");
+
+        // 1b. Verify Turbo Bumper rocket-boost, Bomb chain explosion, Prism split, Portal warp & Orbiting motion!
+        var mechEng = new PinballBreakoutEngine(new PinballBreakoutConfig(PinballMapLayout.PinballArena, Seed: 150));
+        bool turboHit = false, portalWarped = false;
+        mechEng.EventOccurred += ev =>
+        {
+            if (ev.Kind == PinballEventKind.TurboBumperHit) turboHit = true;
+            if (ev.Kind == PinballEventKind.PortalWarp) portalWarped = true;
+        };
+        // Shoot directly into center Giant Turbo Bumper at (300, 450)
+        mechEng.SpawnBallForTest(x: 300, y: 510, vx: 0, vy: -420, owner: 0);
+        for (int i = 0; i < 12 && !turboHit; i++) mechEng.Tick(0.016);
+        var turboSnap = mechEng.CreateSnapshot();
+        Assert(turboHit && turboSnap.Balls.Length >= 1 && turboSnap.Balls[0].FlameTimer > 0.5 && Math.Abs(turboSnap.Balls[0].Vy) > 480,
+            "Turbo Bumper must rocket-boost ball away with flame trail");
+
+        // Shoot directly into Left Warp Portal at (54, 385)
+        mechEng.SpawnBallForTest(x: 110, y: 385, vx: -420, vy: -40, owner: 0);
+        for (int i = 0; i < 16 && !portalWarped; i++) mechEng.Tick(0.016);
+        var portalSnap = mechEng.CreateSnapshot();
+        Assert(portalWarped && portalSnap.Balls.Length >= 1 && portalSnap.Balls[0].X > 400,
+            $"Warp Portal must teleport ball across arena to linked partner portal (got x={portalSnap.Balls[0].X:0.0})");
+
+        // Shoot directly into a Bomb brick on NeonMatrix
+        var matEng = new PinballBreakoutEngine(new PinballBreakoutConfig(PinballMapLayout.NeonMatrix, Seed: 151));
+        bool bombBoom = false;
+        matEng.EventOccurred += ev =>
+        {
+            if (ev.Kind == PinballEventKind.BombExplosion) bombBoom = true;
+        };
+        var bombBrick = matEng.CreateSnapshot().Bricks.First(b => b.Kind == PinballBrickKind.Bomb);
+        int preBombBricks = matEng.CreateSnapshot().Bricks.Length;
+        matEng.SpawnBallForTest(x: bombBrick.X + bombBrick.Width * 0.5, y: bombBrick.Y + bombBrick.Height + 22, vx: 0, vy: -460, owner: 0);
+        for (int i = 0; i < 10 && !bombBoom; i++) matEng.Tick(0.016);
+        Assert(bombBoom && matEng.CreateSnapshot().Bricks.Length <= preBombBricks - 3,
+            "Bomb brick must trigger chain explosion destroying multiple neighboring bricks");
+
+        // Shoot directly from open midfield right into Left Prism brick at (24..70, 430..452), clear of the portal at (54, 385)!
+        var prismEng = new PinballBreakoutEngine(new PinballBreakoutConfig(PinballMapLayout.PinballArena, Seed: 152));
+        bool prismSplitDirect = false;
+        prismEng.EventOccurred += ev => { if (ev.Kind == PinballEventKind.PrismSplit) prismSplitDirect = true; };
+        var prismBrick = prismEng.CreateSnapshot().Bricks.First(b => b.Kind == PinballBrickKind.Prism);
+        prismEng.SpawnBallForTest(x: prismBrick.X + prismBrick.Width + 24, y: prismBrick.Y + prismBrick.Height * 0.5, vx: -460, vy: 20, owner: 0);
+        for (int i = 0; i < 10 && !prismSplitDirect; i++) prismEng.Tick(0.016);
+        Assert(prismSplitDirect && prismEng.CreateSnapshot().Balls.Length >= 2,
+            "Prism brick must split hitting ball into 2 balls immediately on impact");
+
+        // 2. 4-substep anti-tunneling + paddle cut angle (right edge cuts strongly right!)
+        var cutEng = new PinballBreakoutEngine(new PinballBreakoutConfig(PinballMapLayout.PinballArena, Seed: 202));
+        cutEng.SpawnBallForTest(x: 342, y: 818, vx: 0, vy: 880, owner: 1);
+        for (int i = 0; i < 6; i++) cutEng.Tick(0.016);
+        var cutSnap = cutEng.CreateSnapshot();
+        Assert(cutSnap.Balls.Length == 1 && cutSnap.Balls[0].Vy < -200 && cutSnap.Balls[0].Vx > 180,
+            $"4-substep must prevent 880u/s tunneling and cut sharply right (vx={cutSnap.Balls[0].Vx:0.0}, vy={cutSnap.Balls[0].Vy:0.0})");
+
+        // 2b. 120Hz fixed-step alpha interpolation produces monotonic sub-frame positions between physics ticks!
+        var interpEng = new PinballBreakoutEngine(new PinballBreakoutConfig(PinballMapLayout.PinballArena, Seed: 205));
+        interpEng.SpawnBallForTest(x: 300, y: 600, vx: 0, vy: -400, owner: 0);
+        interpEng.Tick(PinballBreakoutEngine.FixedStepSec * 1.25); // 1 step + 0.25 alpha
+        double y1 = interpEng.CreateInterpolatedSnapshot().Balls[0].Y;
+        interpEng.Tick(PinballBreakoutEngine.FixedStepSec * 0.50); // still 1 step, now 0.75 alpha!
+        double y2 = interpEng.CreateInterpolatedSnapshot().Balls[0].Y;
+        double yExact = interpEng.CreateSnapshot().Balls[0].Y;
+        Assert(y2 < y1 && yExact < y2,
+            $"Sub-frame alpha interpolation must smoothly advance between fixed steps (y1={y1:0.00}, y2={y2:0.00}, yExact={yExact:0.00})");
+
+        // 3. Perfect Smash triggers hit-stop + piercing fireball that goes straight through bricks!
+        var smashEng = new PinballBreakoutEngine(new PinballBreakoutConfig(PinballMapLayout.NeonMatrix, Seed: 303));
+        bool smashFired = false;
+        smashEng.EventOccurred += ev => { if (ev.Kind == PinballEventKind.PerfectSmash) smashFired = true; };
+        smashEng.SpawnBallForTest(x: 300, y: 822, vx: 0, vy: 520, owner: 1);
+        Assert(smashEng.TriggerSmash(0), "Player 0 triggers Smash window");
+        for (int i = 0; i < 5 && !smashFired; i++) smashEng.Tick(0.016);
+        Assert(smashFired && smashEng.HitStopTimer > 0, "Perfect Smash must trigger event and arcade hit-stop freeze");
+        // Advance past hit-stop and verify piercing fireball stays upward while smashing bricks
+        int bricksBefore = smashEng.CreateSnapshot().Bricks.Length;
+        for (int i = 0; i < 45; i++) smashEng.Tick(0.016);
+        var afterSmash = smashEng.CreateSnapshot();
+        Assert(afterSmash.Bricks.Length < bricksBefore, "Piercing Smash fireball must destroy bricks in its path");
+
+        // 4. Energy Shield blocks goal leak and preserves HP
+        var shieldEng = new PinballBreakoutEngine(new PinballBreakoutConfig(PinballMapLayout.PinballArena, Seed: 404));
+        bool shieldBlocked = false;
+        shieldEng.EventOccurred += ev => { if (ev.Kind == PinballEventKind.ShieldBlock) shieldBlocked = true; };
+        shieldEng.ApplyPowerUp(0, PinballPowerUpKind.EnergyShield);
+        shieldEng.SpawnBallForTest(x: 50, y: 870, vx: 0, vy: 620, owner: 1);
+        for (int i = 0; i < 8; i++) shieldEng.Tick(0.016);
+        var shieldSnap = shieldEng.CreateSnapshot();
+        Assert(shieldBlocked && shieldSnap.BottomPaddle.Hp == 5 && shieldSnap.Balls.Length == 1 && shieldSnap.Balls[0].Vy < 0,
+            "Energy Shield must bounce goal-bound ball back without losing HP");
+
+        // 5. Progressive Multi-Ball escalation (3 -> 5 -> 9 -> 12 -> 20) + ChaosStorm + Ball-vs-Ball elastic clash!
+        var chaosEng = new PinballBreakoutEngine(new PinballBreakoutConfig(PinballMapLayout.NeonMatrix, Seed: 505));
+        int clashCount = 0;
+        chaosEng.EventOccurred += ev => { if (ev.Kind == PinballEventKind.BallClash) clashCount++; };
+        chaosEng.SpawnBallForTest(x: 300, y: 450, vx: 180, vy: -420, owner: 0);
+        int[] expectedTiers = [3, 5, 9, 12, 20];
+        foreach (int target in expectedTiers)
+        {
+            chaosEng.ApplyPowerUp(0, PinballPowerUpKind.MultiBall);
+            int actual = chaosEng.CreateSnapshot().Balls.Length;
+            Assert(actual == target, $"MultiBall tier should escalate to {target} balls, got {actual}");
+        }
+        // Run 40 frames of 20-ball chaos & verify elastic ball-vs-ball clashes and zero NaN coordinates!
+        for (int i = 0; i < 40; i++) chaosEng.Tick(0.016);
+        var chaosSnap = chaosEng.CreateSnapshot();
+        Assert(clashCount > 0, $"20-ball Chaos Storm must trigger elastic Ball-vs-Ball clashes (got {clashCount})");
+        Assert(chaosSnap.Balls.All(b => !double.IsNaN(b.X) && !double.IsNaN(b.Y) && b.X >= 0 && b.X <= PinballBreakoutEngine.ArenaWidth),
+            "All 20 chaos balls must remain finite and bounded within arena");
+
+        // 6. Verify remaining power-ups (Expand, Shrink, BrickRegen, TwinLaser, MagnetCatch, GravityVortex, TitanBall, ChaosStorm)
+        var puEng = new PinballBreakoutEngine(new PinballBreakoutConfig(PinballMapLayout.PinballArena, Seed: 606));
+        puEng.SpawnBallForTest(x: 300, y: 450, vx: 150, vy: -420, owner: 0);
+        puEng.ApplyPowerUp(0, PinballPowerUpKind.ExpandPaddle);
+        puEng.ApplyPowerUp(0, PinballPowerUpKind.ShrinkOpponent);
+        puEng.ApplyPowerUp(0, PinballPowerUpKind.BrickRegen);
+        puEng.ApplyPowerUp(0, PinballPowerUpKind.TwinLaser);
+        puEng.ApplyPowerUp(0, PinballPowerUpKind.MagnetCatch);
+        puEng.ApplyPowerUp(0, PinballPowerUpKind.GravityVortex);
+        puEng.ApplyPowerUp(0, PinballPowerUpKind.TitanBall);
+        puEng.ApplyPowerUp(0, PinballPowerUpKind.ChaosStorm);
+        for (int i = 0; i < 15; i++) puEng.Tick(0.016);
+        var puSnap = puEng.CreateSnapshot();
+        Assert(puSnap.BottomPaddle.HalfWidth > PinballBreakoutEngine.BasePaddleHalfW * 1.3, "ExpandPaddle widens owner paddle");
+        Assert(puSnap.TopPaddle.HalfWidth < PinballBreakoutEngine.BasePaddleHalfW * 0.75, "ShrinkOpponent narrows rival paddle");
+        Assert(puSnap.Vortexes.Length >= 1, "GravityVortex spawns active vortex in rival half");
+        Assert(puSnap.Balls.Length >= 9 && puSnap.Balls.Any(b => b.Radius > PinballBreakoutEngine.BaseBallRadius * 1.4),
+            "ChaosStorm + TitanBall must spawn 9+ balls including enlarged golden Titan ball");
+
+        // 7. All 4 AI tiers update cleanly with bounded speeds
+        foreach (var diff in new[] { TetrisAiDifficulty.Easy, TetrisAiDifficulty.Medium, TetrisAiDifficulty.Hard, TetrisAiDifficulty.Master })
+        {
+            var aiEng = new PinballBreakoutEngine(new PinballBreakoutConfig(PinballMapLayout.TwinFortress, Seed: 707 + (int)diff));
+            var aiTop = new PinballBreakoutAiPlayer(diff, seed: 808);
+            for (int f = 0; f < 90; f++)
+            {
+                aiTop.Update(aiEng, 1, 0.016);
+                aiEng.Tick(0.016);
+            }
+            var s = aiEng.CreateSnapshot();
+            Assert(!double.IsNaN(s.TopPaddle.X) && s.TopPaddle.X >= s.TopPaddle.HalfWidth && s.TopPaddle.X <= PinballBreakoutEngine.ArenaWidth - s.TopPaddle.HalfWidth,
+                $"Pinball AI ({diff}) must stay smoothly bounded within arena");
+        }
+
+        // 8. Real 2-node encrypted 1v1 LAN Pinball sync + strict 1v1 guard + opponent leave win
+        string dirA = Path.Combine(Path.GetTempPath(), $"ails_pbA_{Guid.NewGuid():N}");
+        string dirB = Path.Combine(Path.GetTempPath(), $"ails_pbB_{Guid.NewGuid():N}");
+        LanMessengerEngine? engA = null, engB = null;
+        GameMatchSession? sesA = null, sesB = null;
+        try
+        {
+            var svcA = new SettingsService(dirA); var stA = svcA.Load();
+            stA.DisplayName = "PinA"; stA.DiscoveryPort = 0; stA.TcpListenPort = 0; stA.UdpTransportPort = 0; stA.MediaUdpPort = 0; stA.MediaTcpPort = 0; stA.EnableDebugLog = false; svcA.Save(stA);
+            var svcB = new SettingsService(dirB); var stB = svcB.Load();
+            stB.DisplayName = "PinB"; stB.DiscoveryPort = 0; stB.TcpListenPort = 0; stB.UdpTransportPort = 0; stB.MediaUdpPort = 0; stB.MediaTcpPort = 0; stB.EnableDebugLog = false; svcB.Save(stB);
+            engA = new LanMessengerEngine(svcA); engB = new LanMessengerEngine(svcB);
+            engA.Start(); engB.Start();
+            sesA = new GameMatchSession(engA); sesB = new GameMatchSession(engB);
+            var peerB = await engA.ConnectPeerAsync(engA.AddManualPeer("127.0.0.1", engB.BoundTcpPort, engB.BoundUdpTransportPort).DeviceId);
+
+            Assert(!GameMultiplayerPolicy.SupportsMultiPeerRoom(GameKind.PinballBreakout), "PinballBreakout must be strictly 1v1");
+            await sesA.CreateMatchAsHostAsync(GameKind.PinballBreakout, [(peerB.DeviceId, "PinB")]);
+            await sesA.StartRoomMatchAsHostAsync();
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            while (sesB.MatchId != sesA.MatchId && sw.ElapsedMilliseconds < 4000) await Task.Delay(15);
+            Assert(sesB.MatchId == sesA.MatchId && !sesA.IsMultiPeerRoom, "Pinball 1v1 LAN match started cleanly");
+
+            sesB.SendLocalEvent("PinballInput", 1, "{\"TargetX\":412.5,\"HasTargetX\":true,\"MoveDir\":0,\"Smash\":true}");
+            sw.Restart();
+            while (!sesA.ReceivedEvents.Any(e => e.EventType == "PinballInput") && sw.ElapsedMilliseconds < 4000) await Task.Delay(15);
+            Assert(sesA.ReceivedEvents.Any(e => e.EventType == "PinballInput" && e.Value == 1), "Host received Client PinballInput with Smash");
+
+            // 8b. Verify PinballWireCodec compact delta packet fits inside a single UDP MTU (< 600 bytes) & detects broken bricks locally!
+            var wireEng = new PinballBreakoutEngine(new PinballBreakoutConfig(PinballMapLayout.NeonMatrix, Seed: 909));
+            var initSnap = wireEng.CreateSnapshot();
+            string deltaJson = System.Text.Json.JsonSerializer.Serialize(PinballWireCodec.Encode(initSnap, includeBricks: false));
+            Assert(deltaJson.Length < 600, $"Compact Pinball delta frame must fit easily inside 1 UDP MTU (<600B), got {deltaJson.Length}B");
+            var bombB = initSnap.Bricks.First(b => b.Kind == PinballBrickKind.Bomb);
+            wireEng.SpawnBallForTest(bombB.X + bombB.Width * 0.5, bombB.Y + bombB.Height + 20, 0, -460, 0);
+            for (int f = 0; f < 10; f++) wireEng.Tick(0.016);
+            var afterSnap = wireEng.CreateSnapshot();
+            var decoded = PinballWireCodec.Decode(PinballWireCodec.Encode(afterSnap, includeBricks: true), initSnap, out var brokenList);
+            Assert(decoded.Bricks.Length == afterSnap.Bricks.Length && brokenList is { Count: >= 3 },
+                $"PinballWireCodec must accurately sync bricks & locally detect broken bricks (broken={brokenList?.Count ?? 0})");
+
+            // 8c. Verify 1v1 Rematch signal arrives cleanly on peer
+            bool rematchGot = false;
+            engB.GameRematchReceived += (_, _) => rematchGot = true;
+            engA.SendGameRematch(peerB.DeviceId, new GameRematchPayload { MatchId = sesA.MatchId, NewMatchId = Guid.NewGuid().ToString("N"), Seed = 4242, BoardWidth = 600, StartLevel = 1 });
+            sw.Restart();
+            while (!rematchGot && sw.ElapsedMilliseconds < 4000) await Task.Delay(15);
+            Assert(rematchGot, "Peer B must receive GameRematch notification immediately");
+
+            engB.SendGameLeave(engA.Settings.DeviceId, new GameLeavePayload { MatchId = sesA.MatchId, Reason = "Left" });
+            sw.Restart();
+            while (!sesA.IsEnded && sw.ElapsedMilliseconds < 4000) await Task.Delay(15);
+            Assert(sesA.IsEnded && sesA.LocalWon == true, "Pinball opponent leave must grant local win");
         }
         finally
         {

@@ -9,7 +9,8 @@ public enum GameKind
     Snake = 4,
     Game2048 = 5,
     Reversi = 6,
-    DarkChess = 7
+    DarkChess = 7,
+    PinballBreakout = 8
 }
 
 public static class GameKindHelper
@@ -23,6 +24,7 @@ public static class GameKindHelper
         "Game2048" or "2048" or "5" => GameKind.Game2048,
         "Reversi" or "Othello" or "6" => GameKind.Reversi,
         "DarkChess" or "Banqi" or "7" => GameKind.DarkChess,
+        "PinballBreakout" or "Pinball" or "Breakout" or "8" => GameKind.PinballBreakout,
         _ => GameKind.Tetris
     };
 
@@ -35,6 +37,7 @@ public static class GameKindHelper
         GameKind.Game2048 => "Game2048",
         GameKind.Reversi => "Reversi",
         GameKind.DarkChess => "DarkChess",
+        GameKind.PinballBreakout => "PinballBreakout",
         _ => "Tetris"
     };
 
@@ -47,6 +50,7 @@ public static class GameKindHelper
         GameKind.Game2048 => "Neon 2048",
         GameKind.Reversi => "Neon Reversi",
         GameKind.DarkChess => "Neon Dark Chess",
+        GameKind.PinballBreakout => "Neon Pinball Breakout",
         _ => "Neon Tetris"
     };
 }

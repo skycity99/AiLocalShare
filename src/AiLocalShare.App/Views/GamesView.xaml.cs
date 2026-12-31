@@ -11,6 +11,7 @@ public partial class GamesView : WpfUserControl
 {
     private GamesViewModel? _vm;
     private bool _attached;
+    private long _lastPinballBrickSfxTick;
 
     /// <summary>
     /// True when hosted inside the popped-out GameWindow; false for the main-window embedded instance.
@@ -116,6 +117,10 @@ public partial class GamesView : WpfUserControl
         DarkChessStage.SnapshotProvider = vm.GetDarkChessSnapshot;
         DarkChessStage.LegalMovesProvider = vm.GetDarkChessLegalMovesForCell;
         DarkChessStage.MoveRequested += vm.HandleDarkChessMoveRequest;
+        DarkChessStage.BoardScaleChanged += OnDarkChessBoardScaleChanged;
+        PinballStage.SnapshotProvider = vm.GetPinballSnapshot;
+        PinballStage.PointerTargetXChanged += vm.HandlePinballPointerTargetX;
+        PinballStage.PrimaryActionTriggered += vm.HandlePinballPrimaryAction;
         GomokuStage.CellClicked += vm.HandleGomokuCellClick;
         SyncStageConfig(vm);
 
@@ -178,11 +183,14 @@ public partial class GamesView : WpfUserControl
         vm.ReversiPreviewVfxVisual += OnReversiPreview;
         vm.DarkChessMoveVisual += OnDarkChessMove;
         vm.DarkChessPreviewVfxVisual += OnDarkChessPreview;
+        vm.PinballEventVisual += OnPinballEvent;
+        vm.PinballPreviewVfxVisual += OnPinballPreview;
 
         vm.StageConfigChanged += OnStageConfigChanged;
         vm.FocusStageRequested += OnFocusStageRequested;
         vm.VictoryCelebrationVisual += OnVictoryCelebration;
         vm.BoardKoShatterVisual += OnBoardKoShatter;
+        vm.RematchPromptVisual += OnRematchPrompt;
         vm.PropertyChanged += OnVmPropertyChanged;
     }
 
@@ -193,6 +201,11 @@ public partial class GamesView : WpfUserControl
         GomokuStage.CellClicked -= vm.HandleGomokuCellClick;
         ReversiStage.CellClicked -= vm.HandleReversiCellClick;
         DarkChessStage.MoveRequested -= vm.HandleDarkChessMoveRequest;
+        DarkChessStage.BoardScaleChanged -= OnDarkChessBoardScaleChanged;
+        PinballStage.PointerTargetXChanged -= vm.HandlePinballPointerTargetX;
+        PinballStage.PrimaryActionTriggered -= vm.HandlePinballPrimaryAction;
+        if (vm.PinballHardwareInputPoller == PinballStage.PollHardwareInput)
+            vm.PinballHardwareInputPoller = null;
         Game2048Stage.DirectionTriggered -= On2048MouseDirection;
         Game2048Stage.UndoRequested -= On2048MouseUndo;
         SnakeDx11Stage.Dx11Unavailable -= OnDx11Unavailable;
@@ -258,11 +271,14 @@ public partial class GamesView : WpfUserControl
         vm.ReversiPreviewVfxVisual -= OnReversiPreview;
         vm.DarkChessMoveVisual -= OnDarkChessMove;
         vm.DarkChessPreviewVfxVisual -= OnDarkChessPreview;
+        vm.PinballEventVisual -= OnPinballEvent;
+        vm.PinballPreviewVfxVisual -= OnPinballPreview;
 
         vm.StageConfigChanged -= OnStageConfigChanged;
         vm.FocusStageRequested -= OnFocusStageRequested;
         vm.VictoryCelebrationVisual -= OnVictoryCelebration;
         vm.BoardKoShatterVisual -= OnBoardKoShatter;
+        vm.RematchPromptVisual -= OnRematchPrompt;
         vm.PropertyChanged -= OnVmPropertyChanged;
     }
 
@@ -364,7 +380,18 @@ public partial class GamesView : WpfUserControl
             DarkChessStage.CanLocalMove = vm.DarkChessCanLocalMove;
             DarkChessStage.IsAiThinking = vm.DarkChessIsAiThinking;
             DarkChessStage.ShowThreatAlerts = vm.ShowGomokuThreatAlerts;
+            DarkChessStage.BoardScale = vm.DarkChessBoardScale;
             DarkChessStage.AiHintMove = vm.DarkChessHintMove;
+        }
+        else if (vm.ShowPinballStage)
+        {
+            SyncSharedBase(PinballStage, vm);
+            PinballStage.ShowOpponent = false;
+            PinballStage.LocalPlayerIndex = vm.PinballLocalPlayerIndex;
+            PinballStage.LocalPlayerName = vm.LocalTitle;
+            PinballStage.OpponentPlayerName = vm.OpponentTitle;
+            PinballStage.StatusOverlay = !string.IsNullOrEmpty(vm.CenterOverlayText) ? vm.CenterOverlayText : vm.LeftStatusOverlay;
+            vm.PinballHardwareInputPoller = PinballStage.PollHardwareInput;
         }
     }
 
@@ -401,6 +428,7 @@ public partial class GamesView : WpfUserControl
         else if (_vm.ShowColumnsStage) ColumnsStage.TriggerVictoryCelebration();
         else if (_vm.ShowSnakeWpfStage) SnakeStage.TriggerVictoryCelebration();
         else if (_vm.Show2048Stage) Game2048Stage.TriggerVictoryCelebration();
+        else if (_vm.ShowPinballStage) PinballStage.TriggerVictoryCelebration();
     }
 
     private void OnBoardKoShatter(int slot)
@@ -411,6 +439,11 @@ public partial class GamesView : WpfUserControl
         else if (_vm.ShowPuyoStage) PuyoStage.TriggerBoardKoShatter(slot);
         else if (_vm.ShowColumnsStage) ColumnsStage.TriggerBoardKoShatter(slot);
         else if (_vm.Show2048Stage) Game2048Stage.TriggerBoardKoShatter(slot);
+    }
+
+    private void OnRematchPrompt()
+    {
+        if (ShouldPlayAudio) GameSynthAudio.Instance.PlaySpecial();
     }
 
     private void OnGomokuStone(int x, int y, Core.Games.GomokuStone stone, int sz)
@@ -616,6 +649,76 @@ public partial class GamesView : WpfUserControl
     }
     private void OnDarkChessPreview(int tier) => DarkChessStage.TriggerPreviewVfx(tier);
 
+    private void OnDarkChessBoardScaleChanged(double scale)
+    {
+        if (_vm is not null) _vm.DarkChessBoardScale = scale;
+    }
+
+    private void OnPinballEvent(Core.Games.PinballEvent ev)
+    {
+        PinballStage.TriggerPinballEvent(ev);
+        if (!ShouldPlayAudio) return;
+        switch (ev.Kind)
+        {
+            case Core.Games.PinballEventKind.PaddleHit:
+                GameSynthAudio.Instance.PlayPinballPaddle(ev.Value > 0);
+                break;
+            case Core.Games.PinballEventKind.BrickBreak:
+            {
+                long nowMs = Environment.TickCount64;
+                if (nowMs - _lastPinballBrickSfxTick >= 28)
+                {
+                    _lastPinballBrickSfxTick = nowMs;
+                    GameSynthAudio.Instance.PlayClear(Math.Min(11, ev.Value), 1);
+                }
+                break;
+            }
+            case Core.Games.PinballEventKind.BumperHit:
+            case Core.Games.PinballEventKind.SlingshotHit:
+                GameSynthAudio.Instance.PlayPinballBumper(Math.Max(1, ev.Value));
+                break;
+            case Core.Games.PinballEventKind.TurboBumperHit:
+                GameSynthAudio.Instance.PlayPinballBumper(Math.Max(5, ev.Value + 4));
+                GameSynthAudio.Instance.PlayAttack();
+                break;
+            case Core.Games.PinballEventKind.BombExplosion:
+                GameSynthAudio.Instance.PlayPinballSmash();
+                break;
+            case Core.Games.PinballEventKind.PrismSplit:
+                GameSynthAudio.Instance.PlayPinballChaosSurge(ev.Value);
+                break;
+            case Core.Games.PinballEventKind.PortalWarp:
+                GameSynthAudio.Instance.PlaySpecial();
+                break;
+            case Core.Games.PinballEventKind.BoostPadHit:
+                GameSynthAudio.Instance.PlayPinballPaddle(boosted: true);
+                break;
+            case Core.Games.PinballEventKind.PerfectSmash:
+                GameSynthAudio.Instance.PlayPinballSmash();
+                break;
+            case Core.Games.PinballEventKind.ShieldBlock:
+                GameSynthAudio.Instance.PlayPinballShield();
+                break;
+            case Core.Games.PinballEventKind.LaserFire:
+                GameSynthAudio.Instance.PlayPinballLaser();
+                break;
+            case Core.Games.PinballEventKind.PowerUpCollect:
+                GameSynthAudio.Instance.PlayEat(3);
+                break;
+            case Core.Games.PinballEventKind.MultiBallSurge:
+                GameSynthAudio.Instance.PlayPinballChaosSurge(ev.Value);
+                break;
+            case Core.Games.PinballEventKind.GoalScored:
+                GameSynthAudio.Instance.PlayKo();
+                break;
+            case Core.Games.PinballEventKind.SuddenDeath:
+                GameSynthAudio.Instance.PlaySpecial();
+                break;
+        }
+    }
+
+    private void OnPinballPreview(int tier) => PinballStage.TriggerPreviewVfx(tier);
+
     private void OnVmPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (_vm is null) return;
@@ -643,6 +746,7 @@ public partial class GamesView : WpfUserControl
             Game2048Stage.ResetEffects();
             ReversiStage.ResetEffects();
             DarkChessStage.ResetEffects();
+            PinballStage.ResetEffects();
         }
         SyncStageConfig(_vm);
     }

@@ -257,6 +257,51 @@ public sealed class GameSynthAudio : IDisposable
         SpawnVoice(WaveKind.Sine, 160, 40, 0.45, 0.38, delaySec: 0.04);
     }
 
+    public void PlayPinballPaddle(bool boosted = false)
+    {
+        double f = boosted ? 520 : 340;
+        SpawnVoice(WaveKind.Triangle, f, f * 1.45, 0.075, 0.26, attackSec: 0.002);
+        SpawnVoice(WaveKind.Sine, f * 1.5, f * 1.85, 0.055, 0.16, attackSec: 0.002);
+    }
+
+    public void PlayPinballBumper(int combo = 1)
+    {
+        int idx = Math.Clamp(combo - 1, 0, Pentatonic.Length - 1);
+        double f = Pentatonic[idx];
+        SpawnVoice(WaveKind.Sine, f * 1.5, f * 2.0, 0.11, 0.30, attackSec: 0.002);
+        SpawnVoice(WaveKind.Triangle, f, f * 1.02, 0.14, 0.22, delaySec: 0.015);
+    }
+
+    public void PlayPinballSmash()
+    {
+        SpawnVoice(WaveKind.Sine, 150, 38, 0.34, 0.52, attackSec: 0.002);
+        SpawnVoice(WaveKind.Square, 420, 1280, 0.18, 0.20, attackSec: 0.002);
+        SpawnVoice(WaveKind.Noise, 0, 0, 0.16, 0.28, attackSec: 0.002);
+        SpawnVoice(WaveKind.Triangle, 880, 1760, 0.22, 0.24, delaySec: 0.03);
+    }
+
+    public void PlayPinballLaser()
+    {
+        SpawnVoice(WaveKind.Square, 1480, 380, 0.08, 0.14, attackSec: 0.002);
+    }
+
+    public void PlayPinballShield()
+    {
+        SpawnVoice(WaveKind.Sine, 440, 880, 0.16, 0.28);
+        SpawnVoice(WaveKind.Triangle, 660, 1320, 0.18, 0.22, delaySec: 0.025);
+    }
+
+    public void PlayPinballChaosSurge(int ballCount)
+    {
+        int notes = ballCount >= 12 ? 5 : 3;
+        for (int i = 0; i < notes; i++)
+        {
+            double f = Pentatonic[Math.Min(Pentatonic.Length - 1, i * 2 + 2)];
+            SpawnVoice(WaveKind.Triangle, f, f * 1.15, 0.22, 0.24, delaySec: i * 0.04);
+        }
+        SpawnVoice(WaveKind.Sine, 180, 62, 0.28, 0.34);
+    }
+
     private void MixLoop()
     {
         var buffers = new short[BufferCount][];

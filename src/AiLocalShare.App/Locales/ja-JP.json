@@ -676,5 +676,20 @@
   "Games.WinRankBadge": "👑 #{0} WIN!",
   "Games.BoardSize2048Label": "盤面サイズ",
   "Games.SnakeControlsHint": "操作：↑↓←→ / W A S D 移動｜💥ラム取得で相手を弾き飛ばし尻尾を短縮！｜H ヒント｜Esc 退出",
-  "Games.Game2048ControlsHint": "操作：↑↓←→ / W A S D・マウスドラッグ／外周矢印クリック｜Z / 右クリック 待った（ソロ/AI）｜H ヒント｜Esc 退出"
+  "Games.Game2048ControlsHint": "操作：↑↓←→ / W A S D・マウスドラッグ／外周矢印クリック｜Z / 右クリック 待った（ソロ/AI）｜H ヒント｜Esc 退出",
+  "Games.CardPinballTitle": "ネオンピンボール崩し",
+  "Games.CardPinballSub": "3マップ・スマッシュ・20球乱戦",
+  "Games.PinballDesc": "1v1 ネオンブロック崩し×ピンボール対戦：4サブステップ物理、縦／横デュアル視点、Perfect Smash ヒットストップ貫通炎球、バンパー＆最大20球カオス乱戦！",
+  "Games.PinballPvpHint": "オンライン端末を1台選んで 1v1 暗号化 LAN 対戦（ホスト権威物理＋クライアント平滑補間）。",
+  "Games.PinballControlsHint": "操作：マウスまたは ←→/A D（縦対戦）・↑↓/W S（横対戦）でパドル操作｜左クリック / Space でスマッシュ＆マグネット発射｜Esc 退出",
+  "Games.PinballMapLabel": "ステージ選択",
+  "Games.PinballMapMatrix": "ネオンマトリックス（密集ブロック＋両翼バンパー）",
+  "Games.PinballMapArena": "ピンボールアリーナ（5連バンパー＋スリングショット）",
+  "Games.PinballMapFortress": "ツインフォートレス（二重装甲要塞攻防）",
+  "Games.PinballOrientLabel": "対戦レイアウト",
+  "Games.PinballOrientVertical": "上下対戦（上＝相手 / 下＝自分）",
+  "Games.PinballOrientHorizontal": "左右対戦（左＝自分 / 右＝相手）",
+  "Games.PinballHpLabel": "コア耐久 HP",
+  "Games.PinballExtendedPowerUps": "全11種カオスアイテム有効（20球ストーム / ツインレーザー / マグネット / ブラックホール / 巨球）",
+  "Games.DarkChessScaleLabel": "盤面サイズ"
 }

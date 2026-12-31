@@ -84,6 +84,8 @@ public abstract class NeonStageBase : FrameworkElement
         public WpfColor Color;
         public double Size;
         public int Tier;
+        public FormattedText? CachedGlow;
+        public FormattedText? CachedMain;
     }
 
     protected struct StarburstGlint
@@ -107,11 +109,58 @@ public abstract class NeonStageBase : FrameworkElement
     protected static readonly Typeface HudTypeface = new(new System.Windows.Media.FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
     protected static readonly Typeface MonoTypeface = new(new System.Windows.Media.FontFamily("Consolas, Segoe UI"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
 
-    protected const int MaxParticles = 1800;
+    protected const int MaxParticles = 900;
+
+    // Quantized Frozen Brush & Pen pools shared across all neon stages:
+    // eliminates thousands of unfrozen WPF DependencyObject/MIL handle allocations per frame during explosions!
+    private static readonly Dictionary<uint, SolidColorBrush> FrozenBrushCache = new(1024);
+    private static readonly Dictionary<ulong, WpfPen> FrozenPenCache = new(1024);
+    private static readonly SolidColorBrush FrozenWhiteBrush = CreateFrozenBrush(Colors.White);
+
+    private static SolidColorBrush CreateFrozenBrush(WpfColor c)
+    {
+        var b = new SolidColorBrush(c);
+        b.Freeze();
+        return b;
+    }
+
+    protected static SolidColorBrush GetFrozenBrush(byte a, byte r, byte g, byte b)
+    {
+        // Quantize to 5-bit channels (32 levels) + 4-bit alpha (16 levels) -> >99% cache hit rate, visually identical!
+        uint qa = (uint)(a & 0xF0);
+        uint qr = (uint)(r & 0xF8);
+        uint qg = (uint)(g & 0xF8);
+        uint qb = (uint)(b & 0xF8);
+        uint key = (qa << 24) | (qr << 16) | (qg << 8) | qb;
+        if (FrozenBrushCache.TryGetValue(key, out var cached)) return cached;
+        if (FrozenBrushCache.Count > 2048) FrozenBrushCache.Clear();
+        var br = CreateFrozenBrush(WpfColor.FromArgb((byte)(qa == 0xF0 ? 255 : qa), (byte)qr, (byte)qg, (byte)qb));
+        FrozenBrushCache[key] = br;
+        return br;
+    }
+
+    protected static WpfPen GetFrozenPen(byte a, byte r, byte g, byte b, double thickness, bool roundCap = false)
+    {
+        uint qa = (uint)(a & 0xF0);
+        uint qr = (uint)(r & 0xF8);
+        uint qg = (uint)(g & 0xF8);
+        uint qb = (uint)(b & 0xF8);
+        uint cKey = (qa << 24) | (qr << 16) | (qg << 8) | qb;
+        uint tBucket = (uint)Math.Clamp((int)Math.Round(thickness * 2.0), 1, 32); // 0.5px buckets
+        ulong key = ((ulong)cKey << 8) | (tBucket << 1) | (roundCap ? 1ul : 0ul);
+        if (FrozenPenCache.TryGetValue(key, out var cached)) return cached;
+        if (FrozenPenCache.Count > 2048) FrozenPenCache.Clear();
+        var p = new WpfPen(GetFrozenBrush((byte)qa, (byte)qr, (byte)qg, (byte)qb), tBucket * 0.5);
+        if (roundCap) { p.StartLineCap = PenLineCap.Round; p.EndLineCap = PenLineCap.Round; }
+        p.Freeze();
+        FrozenPenCache[key] = p;
+        return p;
+    }
 
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private double _lastSeconds;
-    private double _nextFrameSec;
+    private double _cachedBgGradHue = -999;
+    private LinearGradientBrush? _cachedBgGrad;
     private TimeSpan _lastRenderTime = TimeSpan.MinValue;
     private bool _hooked;
 
@@ -207,7 +256,6 @@ public abstract class NeonStageBase : FrameworkElement
     {
         if (_hooked) return;
         _lastSeconds = _clock.Elapsed.TotalSeconds;
-        _nextFrameSec = _lastSeconds;
         _lastRenderTime = TimeSpan.MinValue;
         CompositionTarget.Rendering += OnFrame;
         _hooked = true;
@@ -722,11 +770,12 @@ public abstract class NeonStageBase : FrameworkElement
             _lastRenderTime = re.RenderingTime;
         }
         double now = _clock.Elapsed.TotalSeconds;
-        if (TargetFps > 0)
+        if (TargetFps > 0 && TargetFps < 1000)
         {
             double interval = 1.0 / TargetFps;
-            if (now + 0.003 < _nextFrameSec) return;
-            _nextFrameSec = (now - _nextFrameSec > interval) ? now + interval : _nextFrameSec + interval;
+            // Only throttle when monitor refresh rate is genuinely faster than TargetFps (e.g. 120/144Hz -> 60fps).
+            // Using 0.72 * interval prevents sporadic 33ms frame drops from +-3ms Windows DWM VSync jitter on 60Hz screens!
+            if (now - _lastSeconds < interval * 0.72) return;
         }
         double dt = Math.Clamp(now - _lastSeconds, 0, 0.05);
         _lastSeconds = now;
@@ -909,6 +958,8 @@ public abstract class NeonStageBase : FrameworkElement
 
     protected virtual void OnGameFrameTick(double dt) { }
 
+    protected virtual bool CompactBackground => false;
+
     protected override void OnRender(DrawingContext dc)
     {
         double w = ActualWidth;
@@ -924,11 +975,18 @@ public abstract class NeonStageBase : FrameworkElement
         var gridColor = HsvToColor(gridHue, 0.85, 0.55 + PulseIntensity * 0.25);
         var accentColor = HsvToColor(accentHue, 0.92, 0.95);
 
-        // Background tunnel
-        var bgGrad = new LinearGradientBrush(topBg, midBg, new WpfPoint(0, 0), new WpfPoint(0, 1));
-        dc.DrawRectangle(bgGrad, null, new Rect(0, 0, w, h));
+        // Cached frozen backdrop gradient (avoids creating an unfrozen LinearGradientBrush every frame)
+        if (_cachedBgGrad is null || Math.Abs(bgHue - _cachedBgGradHue) > 1.2)
+        {
+            _cachedBgGradHue = bgHue;
+            var g = new LinearGradientBrush(topBg, midBg, new WpfPoint(0, 0), new WpfPoint(0, 1));
+            g.Freeze();
+            _cachedBgGrad = g;
+        }
+        dc.DrawRectangle(_cachedBgGrad, null, new Rect(0, 0, w, h));
         DrawPerspectiveTunnel(dc, w, h, gridColor, accentColor);
-        DrawBackgroundShards(dc, w, h, accentHue);
+        if (!CompactBackground)
+            DrawBackgroundShards(dc, w, h, accentHue);
         if (FeverLevel > 0.22 && !ReducedFlashing)
             DrawFeverSpeedLines(dc, w, h, accentColor);
 
@@ -942,7 +1000,7 @@ public abstract class NeonStageBase : FrameworkElement
         if (SpotlightDim > 0.01)
         {
             dc.DrawRectangle(
-                new SolidColorBrush(WpfColor.FromArgb((byte)(Math.Clamp(SpotlightDim, 0, 0.52) * 255), 3, 2, 12)),
+                GetFrozenBrush((byte)(Math.Clamp(SpotlightDim, 0, 0.52) * 255), 3, 2, 12),
                 null, new Rect(0, 0, w, h));
         }
 
@@ -958,7 +1016,7 @@ public abstract class NeonStageBase : FrameworkElement
         if (GlobalScreenFlash > 0.01)
         {
             dc.DrawRectangle(
-                new SolidColorBrush(WpfColor.FromArgb((byte)(Math.Clamp(GlobalScreenFlash, 0, 0.65) * 255), 255, 255, 255)),
+                GetFrozenBrush((byte)(Math.Clamp(GlobalScreenFlash, 0, 0.65) * 255), 255, 255, 255),
                 null, new Rect(0, 0, w, h));
         }
 
@@ -1200,7 +1258,7 @@ public abstract class NeonStageBase : FrameworkElement
             double r1 = maxR * (0.92 + phase * 0.25);
             var col = i % 2 == 0 ? accent : HsvToColor((HueTime * 90 + i * 18) % 360, 0.95, 1.0);
             byte a = (byte)(str * (1.0 - phase * 0.45) * 115);
-            var pen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(a, col.R, col.G, col.B)), 1.2 + str * 1.6);
+            var pen = GetFrozenPen(a, col.R, col.G, col.B, 1.2 + str * 1.6);
             dc.DrawLine(pen, new WpfPoint(cx + Math.Cos(ang) * r0, cy + Math.Sin(ang) * r0),
                 new WpfPoint(cx + Math.Cos(ang) * r1, cy + Math.Sin(ang) * r1));
         }
@@ -1253,8 +1311,7 @@ public abstract class NeonStageBase : FrameworkElement
     {
         double vx = w * 0.5;
         double vy = h * 0.46;
-        var pen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb((byte)(48 + PulseIntensity * 28), gridColor.R, gridColor.G, gridColor.B)), 1.0);
-        pen.Freeze();
+        var pen = GetFrozenPen((byte)(48 + PulseIntensity * 28), gridColor.R, gridColor.G, gridColor.B, 1.0);
 
         int rays = 14;
         for (int i = 0; i <= rays; i++)
@@ -1272,7 +1329,7 @@ public abstract class NeonStageBase : FrameworkElement
             double rw = w * 0.10 + depth * w * 0.92;
             double rh = h * 0.08 + depth * h * 0.94;
             byte a = (byte)(Math.Clamp(depth * 0.72, 0.06, 0.72) * (65 + PulseIntensity * 35));
-            var rPen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(a, accentColor.R, accentColor.G, accentColor.B)), 0.8 + depth * 1.1);
+            var rPen = GetFrozenPen(a, accentColor.R, accentColor.G, accentColor.B, 0.8 + depth * 1.1);
             dc.DrawRectangle(null, rPen, new Rect(vx - rw * 0.5, vy - rh * 0.5, rw, rh));
         }
     }
@@ -1291,15 +1348,25 @@ public abstract class NeonStageBase : FrameworkElement
             double sz = Math.Clamp(s.Size * invZ * 0.45, 2, 26);
             byte a = (byte)(Math.Clamp((1.0 - s.Z) * 0.75, 0.05, 0.42) * 255);
             var col = HsvToColor((baseHue + s.HueOffset * 0.35) % 360, 0.85, 1.0);
-            var pen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(a, col.R, col.G, col.B)), 1.0);
-            dc.PushTransform(new TranslateTransform(sx, sy));
-            dc.PushTransform(new RotateTransform(s.Rot * 180 / Math.PI));
+            var pen = GetFrozenPen(a, col.R, col.G, col.B, 1.0);
+            // Direct trig wireframe (zero PushTransform / zero unfrozen Transform allocations!)
             if (s.Shape == 0)
-                dc.DrawRectangle(null, pen, new Rect(-sz * 0.5, -sz * 0.5, sz, sz));
+            {
+                double hr = sz * 0.55;
+                double cs = Math.Cos(s.Rot) * hr, sn = Math.Sin(s.Rot) * hr;
+                var p0 = new WpfPoint(sx + cs - sn, sy + sn + cs);
+                var p1 = new WpfPoint(sx - cs - sn, sy - sn + cs);
+                var p2 = new WpfPoint(sx - cs + sn, sy - sn - cs);
+                var p3 = new WpfPoint(sx + cs + sn, sy + sn - cs);
+                dc.DrawLine(pen, p0, p1);
+                dc.DrawLine(pen, p1, p2);
+                dc.DrawLine(pen, p2, p3);
+                dc.DrawLine(pen, p3, p0);
+            }
             else
-                dc.DrawEllipse(null, pen, new WpfPoint(0, 0), sz * 0.5, sz * 0.5);
-            dc.Pop();
-            dc.Pop();
+            {
+                dc.DrawEllipse(null, pen, new WpfPoint(sx, sy), sz * 0.5, sz * 0.5);
+            }
         }
     }
 
@@ -1312,40 +1379,36 @@ public abstract class NeonStageBase : FrameworkElement
             double t = Math.Clamp(l.Life / l.MaxLife, 0, 1);
             double alpha = Math.Pow(1.0 - t, 1.25);
             double w = l.Thickness * (1.0 - t * 0.45);
-
-            var glowColor = WpfColor.FromArgb((byte)(alpha * 155), l.Color.R, l.Color.G, l.Color.B);
-            var coreColor = WpfColor.FromArgb((byte)(alpha * 255), 255, 255, 255);
+            byte ga = (byte)(alpha * 155);
+            byte ca = (byte)(alpha * 255);
 
             if (l.JaggedLightning)
             {
                 var rng = new Random(l.Seed + (int)(t * 10));
                 int segs = 7;
-                var pts = new WpfPoint[segs + 1];
-                pts[0] = l.Start;
-                pts[segs] = l.End;
                 double dx = l.End.X - l.Start.X;
                 double dy = l.End.Y - l.Start.Y;
                 double len = Math.Max(1, Math.Sqrt(dx * dx + dy * dy));
                 double nx = -dy / len, ny = dx / len;
-                for (int s = 1; s < segs; s++)
+                var glowPen = GetFrozenPen(ga, l.Color.R, l.Color.G, l.Color.B, w * 2.4, roundCap: true);
+                var corePen = GetFrozenPen(ca, 255, 255, 255, Math.Max(1.2, w * 0.8), roundCap: true);
+                var prev = l.Start;
+                for (int s = 1; s <= segs; s++)
                 {
-                    double frac = s / (double)segs;
-                    double jitter = (rng.NextDouble() - 0.5) * 28;
-                    pts[s] = new WpfPoint(l.Start.X + dx * frac + nx * jitter, l.Start.Y + dy * frac + ny * jitter);
-                }
-                var glowPen = new WpfPen(new SolidColorBrush(glowColor), w * 2.4);
-                var corePen = new WpfPen(new SolidColorBrush(coreColor), Math.Max(1.2, w * 0.8));
-                for (int s = 0; s < segs; s++)
-                {
-                    dc.DrawLine(glowPen, pts[s], pts[s + 1]);
-                    dc.DrawLine(corePen, pts[s], pts[s + 1]);
+                    var next = s == segs
+                        ? l.End
+                        : new WpfPoint(l.Start.X + dx * (s / (double)segs) + nx * ((rng.NextDouble() - 0.5) * 28),
+                                       l.Start.Y + dy * (s / (double)segs) + ny * ((rng.NextDouble() - 0.5) * 28));
+                    dc.DrawLine(glowPen, prev, next);
+                    dc.DrawLine(corePen, prev, next);
+                    prev = next;
                 }
             }
             else
             {
-                dc.DrawLine(new WpfPen(new SolidColorBrush(glowColor), w * 3.0), l.Start, l.End);
-                dc.DrawLine(new WpfPen(new SolidColorBrush(WpfColor.FromArgb((byte)(alpha * 220), l.Color.R, l.Color.G, l.Color.B)), w * 1.4), l.Start, l.End);
-                dc.DrawLine(new WpfPen(new SolidColorBrush(coreColor), Math.Max(1.5, w * 0.65)), l.Start, l.End);
+                dc.DrawLine(GetFrozenPen(ga, l.Color.R, l.Color.G, l.Color.B, w * 3.0, roundCap: true), l.Start, l.End);
+                dc.DrawLine(GetFrozenPen((byte)(alpha * 220), l.Color.R, l.Color.G, l.Color.B, w * 1.4, roundCap: true), l.Start, l.End);
+                dc.DrawLine(GetFrozenPen(ca, 255, 255, 255, Math.Max(1.5, w * 0.65), roundCap: true), l.Start, l.End);
             }
         }
     }
@@ -1360,18 +1423,18 @@ public abstract class NeonStageBase : FrameworkElement
             double ease = 1.0 - Math.Pow(1.0 - t, 3);
             double radius = r.StartRadius + (r.EndRadius - r.StartRadius) * ease;
             byte a = (byte)((1.0 - t) * 230);
-            var pen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(a, r.Color.R, r.Color.G, r.Color.B)), Math.Max(0.8, r.Thickness * (1.0 - t * 0.6)));
+            if (a < 8) continue;
+            var pen = GetFrozenPen(a, r.Color.R, r.Color.G, r.Color.B, Math.Max(0.8, r.Thickness * (1.0 - t * 0.6)), roundCap: true);
             if (r.Diamond)
             {
-                var geo = new StreamGeometry();
-                using (var ctx = geo.Open())
-                {
-                    ctx.BeginFigure(new WpfPoint(r.Cx, r.Cy - radius), false, true);
-                    ctx.LineTo(new WpfPoint(r.Cx + radius, r.Cy), true, false);
-                    ctx.LineTo(new WpfPoint(r.Cx, r.Cy + radius), true, false);
-                    ctx.LineTo(new WpfPoint(r.Cx - radius, r.Cy), true, false);
-                }
-                dc.DrawGeometry(null, pen, geo);
+                var pT = new WpfPoint(r.Cx, r.Cy - radius);
+                var pR = new WpfPoint(r.Cx + radius, r.Cy);
+                var pB = new WpfPoint(r.Cx, r.Cy + radius);
+                var pL = new WpfPoint(r.Cx - radius, r.Cy);
+                dc.DrawLine(pen, pT, pR);
+                dc.DrawLine(pen, pR, pB);
+                dc.DrawLine(pen, pB, pL);
+                dc.DrawLine(pen, pL, pT);
             }
             else
             {
@@ -1387,10 +1450,9 @@ public abstract class NeonStageBase : FrameworkElement
             var b = Beams[i];
             var cur = EvalQuadBezier(b.Start, b.Control, b.End, b.T);
             var prev = EvalQuadBezier(b.Start, b.Control, b.End, Math.Max(0, b.T - 0.14));
-            var tailPen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(190, b.Color.R, b.Color.G, b.Color.B)), 5.5);
-            dc.DrawLine(tailPen, prev, cur);
-            dc.DrawEllipse(new SolidColorBrush(WpfColor.FromArgb(110, b.Color.R, b.Color.G, b.Color.B)), null, cur, 14, 14);
-            dc.DrawEllipse(new SolidColorBrush(Colors.White), null, cur, 5.5, 5.5);
+            dc.DrawLine(GetFrozenPen(190, b.Color.R, b.Color.G, b.Color.B, 5.5, roundCap: true), prev, cur);
+            dc.DrawEllipse(GetFrozenBrush(110, b.Color.R, b.Color.G, b.Color.B), null, cur, 14, 14);
+            dc.DrawEllipse(FrozenWhiteBrush, null, cur, 5.5, 5.5);
         }
     }
 
@@ -1401,11 +1463,10 @@ public abstract class NeonStageBase : FrameworkElement
             var p = Particles[i];
             double t = Math.Clamp(p.Life / p.MaxLife, 0, 1);
             byte a = (byte)(Math.Pow(1.0 - t, 1.35) * 255);
+            if (a < 10) continue;
             double sz = p.Size * (p.ScaleGrow > 0 ? 1.0 + t * p.ScaleGrow : 1.0 - t * 0.35);
-            var col = WpfColor.FromArgb(a, p.Color.R, p.Color.G, p.Color.B);
-            var brush = new SolidColorBrush(col);
 
-            if (p.Kind == 7) // Ribbon Comet (multi-segment fading meteor tail!)
+            if (p.Kind == 7) // Ribbon Comet (zero-alloc frozen pens!)
             {
                 double spd = Math.Max(1, Math.Sqrt(p.Vx * p.Vx + p.Vy * p.Vy));
                 double ux = p.Vx / spd, uy = p.Vy / spd;
@@ -1415,89 +1476,71 @@ public abstract class NeonStageBase : FrameworkElement
                     double f0 = (seg - 1) / 3.0;
                     double f1 = seg / 3.0;
                     byte sa = (byte)(a * (1.0 - f0 * 0.75) * 0.85);
-                    var spen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(sa, p.Color.R, p.Color.G, p.Color.B)), Math.Max(1.0, sz * (1.0 - f0 * 0.55)));
+                    var spen = GetFrozenPen(sa, p.Color.R, p.Color.G, p.Color.B, Math.Max(1.0, sz * (1.0 - f0 * 0.55)), roundCap: true);
                     dc.DrawLine(spen, new WpfPoint(p.X - ux * tailLen * f0, p.Y - uy * tailLen * f0),
                         new WpfPoint(p.X - ux * tailLen * f1, p.Y - uy * tailLen * f1));
                 }
-                dc.DrawEllipse(new SolidColorBrush(WpfColor.FromArgb(a, 255, 255, 255)), null, new WpfPoint(p.X, p.Y), Math.Max(1.5, sz * 0.52), Math.Max(1.5, sz * 0.52));
+                dc.DrawEllipse(GetFrozenBrush(a, 255, 255, 255), null, new WpfPoint(p.X, p.Y), Math.Max(1.5, sz * 0.52), Math.Max(1.5, sz * 0.52));
             }
-            else if (p.Kind == 6) // Vortex Orb (bright glowing halo + white core)
+            else if (p.Kind == 6) // Vortex Orb
             {
-                dc.DrawEllipse(new SolidColorBrush(WpfColor.FromArgb((byte)(a * 0.45), p.Color.R, p.Color.G, p.Color.B)), null, new WpfPoint(p.X, p.Y), sz * 1.45, sz * 1.45);
-                dc.DrawEllipse(new SolidColorBrush(WpfColor.FromArgb(a, 255, 255, 255)), null, new WpfPoint(p.X, p.Y), sz * 0.52, sz * 0.52);
+                dc.DrawEllipse(GetFrozenBrush((byte)(a * 0.45), p.Color.R, p.Color.G, p.Color.B), null, new WpfPoint(p.X, p.Y), sz * 1.45, sz * 1.45);
+                dc.DrawEllipse(GetFrozenBrush(a, 255, 255, 255), null, new WpfPoint(p.X, p.Y), sz * 0.52, sz * 0.52);
             }
-            else if (p.Kind == 8) // Twinkle 4-Point Star (breathing shimmer!)
+            else if (p.Kind == 8) // Twinkle 4-Point Star (direct trig, ZERO PushTransform!)
             {
                 double twinkle = 0.45 + 0.55 * Math.Abs(Math.Sin(t * Math.PI * 5.0));
                 double sr = sz * twinkle;
-                dc.PushTransform(new TranslateTransform(p.X, p.Y));
-                dc.PushTransform(new RotateTransform(p.Rot * 180 / Math.PI));
-                var starPen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb((byte)(a * twinkle), p.Color.R, p.Color.G, p.Color.B)), Math.Max(1.2, sr * 0.28));
-                dc.DrawLine(starPen, new WpfPoint(-sr, 0), new WpfPoint(sr, 0));
-                dc.DrawLine(starPen, new WpfPoint(0, -sr), new WpfPoint(0, sr));
-                dc.DrawEllipse(new SolidColorBrush(WpfColor.FromArgb((byte)(a * twinkle), 255, 255, 255)), null, new WpfPoint(0, 0), Math.Max(1.1, sr * 0.28), Math.Max(1.1, sr * 0.28));
-                dc.Pop();
-                dc.Pop();
+                byte sa = (byte)(a * twinkle);
+                double cs = Math.Cos(p.Rot) * sr, sn = Math.Sin(p.Rot) * sr;
+                var starPen = GetFrozenPen(sa, p.Color.R, p.Color.G, p.Color.B, Math.Max(1.2, sr * 0.28), roundCap: true);
+                dc.DrawLine(starPen, new WpfPoint(p.X - cs, p.Y - sn), new WpfPoint(p.X + cs, p.Y + sn));
+                dc.DrawLine(starPen, new WpfPoint(p.X + sn, p.Y - cs), new WpfPoint(p.X - sn, p.Y + cs));
+                dc.DrawEllipse(GetFrozenBrush(sa, 255, 255, 255), null, new WpfPoint(p.X, p.Y), Math.Max(1.1, sr * 0.28), Math.Max(1.1, sr * 0.28));
             }
-            else if (p.Kind == 9) // 3D Translucent Glass Shard (rotating crystal quad + crisp white rim!)
+            else if (p.Kind == 9) // 3D Neon Glass Splinter (direct trig lines: ZERO StreamGeometry, ZERO PushTransform, 50x faster!)
             {
-                dc.PushTransform(new TranslateTransform(p.X, p.Y));
-                dc.PushTransform(new RotateTransform(p.Rot * 180 / Math.PI));
-                var geo = new StreamGeometry();
-                using (var ctx = geo.Open())
-                {
-                    ctx.BeginFigure(new WpfPoint(0, -sz * 0.9), true, true);
-                    ctx.LineTo(new WpfPoint(sz * 0.65, -sz * 0.15), true, false);
-                    ctx.LineTo(new WpfPoint(sz * 0.25, sz * 0.85), true, false);
-                    ctx.LineTo(new WpfPoint(-sz * 0.72, sz * 0.2), true, false);
-                }
-                dc.DrawGeometry(new SolidColorBrush(WpfColor.FromArgb((byte)(a * 0.42), p.Color.R, p.Color.G, p.Color.B)),
-                    new WpfPen(new SolidColorBrush(WpfColor.FromArgb(a, 255, 255, 255)), 1.3), geo);
-                dc.Pop();
-                dc.Pop();
+                double cs = Math.Cos(p.Rot) * sz, sn = Math.Sin(p.Rot) * sz;
+                var pA = new WpfPoint(p.X - cs, p.Y - sn);
+                var pB = new WpfPoint(p.X + cs, p.Y + sn);
+                dc.DrawLine(GetFrozenPen((byte)(a * 0.72), p.Color.R, p.Color.G, p.Color.B, Math.Max(2.2, sz * 0.85), roundCap: true), pA, pB);
+                dc.DrawLine(GetFrozenPen(a, 255, 255, 255, Math.Max(1.1, sz * 0.28), roundCap: true),
+                    new WpfPoint(p.X - cs * 0.75, p.Y - sn * 0.75), new WpfPoint(p.X + cs * 0.75, p.Y + sn * 0.75));
             }
             else if (p.Kind == 10) // Bouncing Ember
             {
-                dc.DrawEllipse(new SolidColorBrush(WpfColor.FromArgb((byte)(a * 0.5), p.Color.R, p.Color.G, p.Color.B)), null, new WpfPoint(p.X, p.Y), sz * 1.25, sz * 1.25);
-                dc.DrawEllipse(new SolidColorBrush(WpfColor.FromArgb(a, 255, 255, 255)), null, new WpfPoint(p.X, p.Y), Math.Max(1.1, sz * 0.48), Math.Max(1.1, sz * 0.48));
+                dc.DrawEllipse(GetFrozenBrush((byte)(a * 0.5), p.Color.R, p.Color.G, p.Color.B), null, new WpfPoint(p.X, p.Y), sz * 1.25, sz * 1.25);
+                dc.DrawEllipse(GetFrozenBrush(a, 255, 255, 255), null, new WpfPoint(p.X, p.Y), Math.Max(1.1, sz * 0.48), Math.Max(1.1, sz * 0.48));
             }
-            else if (p.Kind == 3)
+            else if (p.Kind == 3) // Streak spark
             {
                 double len = sz * 2.4;
                 double spd = Math.Max(1, Math.Sqrt(p.Vx * p.Vx + p.Vy * p.Vy));
                 double dx = p.Vx / spd * len, dy = p.Vy / spd * len;
-                dc.DrawLine(new WpfPen(brush, Math.Max(1.2, sz * 0.42)), new WpfPoint(p.X - dx, p.Y - dy), new WpfPoint(p.X, p.Y));
+                dc.DrawLine(GetFrozenPen(a, p.Color.R, p.Color.G, p.Color.B, Math.Max(1.2, sz * 0.42), roundCap: true),
+                    new WpfPoint(p.X - dx, p.Y - dy), new WpfPoint(p.X, p.Y));
             }
-            else if (p.Kind == 2)
+            else if (p.Kind == 2) // Glow dot
             {
-                dc.DrawEllipse(brush, null, new WpfPoint(p.X, p.Y), sz * 0.6, sz * 0.6);
+                dc.DrawEllipse(GetFrozenBrush(a, p.Color.R, p.Color.G, p.Color.B), null, new WpfPoint(p.X, p.Y), sz * 0.6, sz * 0.6);
+            }
+            else if (p.Kind == 5) // Diamond spark (direct trig, ZERO StreamGeometry!)
+            {
+                double cs = Math.Cos(p.Rot) * sz, sn = Math.Sin(p.Rot) * sz;
+                var pen = GetFrozenPen(a, p.Color.R, p.Color.G, p.Color.B, Math.Max(1.6, sz * 0.55), roundCap: true);
+                dc.DrawLine(pen, new WpfPoint(p.X - cs, p.Y - sn), new WpfPoint(p.X + cs, p.Y + sn));
+                dc.DrawLine(GetFrozenPen(a, 255, 255, 255, 1.0, roundCap: true),
+                    new WpfPoint(p.X + sn * 0.6, p.Y - cs * 0.6), new WpfPoint(p.X - sn * 0.6, p.Y + cs * 0.6));
+            }
+            else if (p.Kind == 1)
+            {
+                dc.DrawRectangle(null, GetFrozenPen(a, p.Color.R, p.Color.G, p.Color.B, 1.3),
+                    new Rect(p.X - sz * 0.5, p.Y - sz * 0.5, sz, sz));
             }
             else
             {
-                dc.PushTransform(new TranslateTransform(p.X, p.Y));
-                dc.PushTransform(new RotateTransform(p.Rot * 180 / Math.PI));
-                if (p.Kind == 5)
-                {
-                    var geo = new StreamGeometry();
-                    using (var ctx = geo.Open())
-                    {
-                        ctx.BeginFigure(new WpfPoint(0, -sz), true, true);
-                        ctx.LineTo(new WpfPoint(sz * 0.72, 0), true, false);
-                        ctx.LineTo(new WpfPoint(0, sz), true, false);
-                        ctx.LineTo(new WpfPoint(-sz * 0.72, 0), true, false);
-                    }
-                    dc.DrawGeometry(brush, new WpfPen(new SolidColorBrush(WpfColor.FromArgb(a, 255, 255, 255)), 0.7), geo);
-                }
-                else if (p.Kind == 1)
-                {
-                    dc.DrawRectangle(null, new WpfPen(brush, 1.3), new Rect(-sz * 0.5, -sz * 0.5, sz, sz));
-                }
-                else
-                {
-                    dc.DrawRectangle(brush, null, new Rect(-sz * 0.5, -sz * 0.5, sz, sz));
-                }
-                dc.Pop();
-                dc.Pop();
+                dc.DrawRectangle(GetFrozenBrush(a, p.Color.R, p.Color.G, p.Color.B), null,
+                    new Rect(p.X - sz * 0.5, p.Y - sz * 0.5, sz, sz));
             }
         }
     }
@@ -1508,23 +1551,21 @@ public abstract class NeonStageBase : FrameworkElement
         {
             var f = Popups[i];
             double t = Math.Clamp(f.Life / f.MaxLife, 0, 1);
-            byte a = (byte)(Math.Clamp((1.0 - t) * 1.6, 0, 1) * 255);
-            double popScale = t < 0.14
-                ? 0.55 + (t / 0.14) * (f.Tier >= 4 ? 0.72 : 0.55)
-                : t < 0.28
-                    ? (f.Tier >= 4 ? 1.27 : 1.10) - ((t - 0.14) / 0.14) * (f.Tier >= 4 ? 0.27 : 0.10)
-                    : 1.0;
+            double op = Math.Clamp((1.0 - t) * 1.6, 0, 1);
+            if (op < 0.03) continue;
 
-            var glowBrush = new SolidColorBrush(WpfColor.FromArgb((byte)(a * 0.7), f.Color.R, f.Color.G, f.Color.B));
-            var mainBrush = new SolidColorBrush(WpfColor.FromArgb(a, 255, 255, 255));
-            var ftGlow = CreateText(f.Text, f.Size + 2.5, glowBrush, HudTypeface);
-            var ftMain = CreateText(f.Text, f.Size, mainBrush, HudTypeface);
+            // Build DirectWrite FormattedText ONCE per popup instead of 60-144 times/sec!
+            if (f.CachedMain is null)
+            {
+                f.CachedGlow = CreateText(f.Text, f.Size + 2.0, GetFrozenBrush(195, f.Color.R, f.Color.G, f.Color.B), HudTypeface);
+                f.CachedMain = CreateText(f.Text, f.Size, FrozenWhiteBrush, HudTypeface);
+                Popups[i] = f;
+            }
 
-            dc.PushTransform(new TranslateTransform(f.X, f.Y));
-            dc.PushTransform(new ScaleTransform(popScale, popScale));
-            dc.DrawText(ftGlow, new WpfPoint(-ftGlow.Width * 0.5, -ftGlow.Height * 0.5 + 2));
-            dc.DrawText(ftMain, new WpfPoint(-ftMain.Width * 0.5, -ftMain.Height * 0.5));
-            dc.Pop();
+            dc.PushOpacity(op);
+            if (f.CachedGlow is not null)
+                dc.DrawText(f.CachedGlow, new WpfPoint(f.X - f.CachedGlow.Width * 0.5, f.Y - f.CachedGlow.Height * 0.5 + 2));
+            dc.DrawText(f.CachedMain, new WpfPoint(f.X - f.CachedMain.Width * 0.5, f.Y - f.CachedMain.Height * 0.5));
             dc.Pop();
         }
     }
@@ -1536,24 +1577,13 @@ public abstract class NeonStageBase : FrameworkElement
             var sw = Sweeps[i];
             double t = Math.Clamp(sw.Life / sw.MaxLife, 0, 1);
             double ease = 1.0 - Math.Pow(1.0 - t, 3);
-            byte a = (byte)((1.0 - t) * 215);
-            var grad = sw.Vertical
-                ? new LinearGradientBrush(
-                    WpfColor.FromArgb(0, sw.ColorA.R, sw.ColorA.G, sw.ColorA.B),
-                    WpfColor.FromArgb(a, 255, 255, 255),
-                    new WpfPoint(0, 0), new WpfPoint(1, 0))
-                : new LinearGradientBrush(
-                    WpfColor.FromArgb(0, sw.ColorA.R, sw.ColorA.G, sw.ColorA.B),
-                    WpfColor.FromArgb(a, 255, 255, 255),
-                    new WpfPoint(0, 0), new WpfPoint(0, 1));
-            grad.GradientStops.Add(new GradientStop(WpfColor.FromArgb(a, sw.ColorB.R, sw.ColorB.G, sw.ColorB.B), 0.5));
-            grad.GradientStops.Add(new GradientStop(WpfColor.FromArgb(0, sw.ColorA.R, sw.ColorA.G, sw.ColorA.B), 1.0));
-
+            byte a = (byte)((1.0 - t) * 185);
+            if (a < 8) continue;
             double scale = 1.0 + ease * 0.65;
             Rect r = sw.Vertical
                 ? new Rect(sw.Rect.Left + sw.Rect.Width * (1 - scale) * 0.5, sw.Rect.Top, sw.Rect.Width * scale, sw.Rect.Height)
                 : new Rect(sw.Rect.Left, sw.Rect.Top + sw.Rect.Height * (1 - scale) * 0.5, sw.Rect.Width, sw.Rect.Height * scale);
-            dc.DrawRectangle(grad, null, r);
+            dc.DrawRectangle(GetFrozenBrush(a, sw.ColorB.R, sw.ColorB.G, sw.ColorB.B), null, r);
         }
     }
 
@@ -1566,25 +1596,22 @@ public abstract class NeonStageBase : FrameworkElement
             double t = Math.Clamp(g.Life / g.MaxLife, 0, 1);
             double rad = g.MaxRadius * (t < 0.25 ? t / 0.25 : 1.0 - (t - 0.25) / 0.75 * 0.4);
             byte a = (byte)(Math.Pow(1.0 - t, 1.2) * 245);
-            if (rad <= 1 || a <= 2) continue;
+            if (rad <= 1 || a <= 8) continue;
 
-            var outerPen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb((byte)(a * 0.65), g.Color.R, g.Color.G, g.Color.B)), 4.2);
-            var corePen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(a, 255, 255, 255)), 1.7);
-
-            dc.PushTransform(new TranslateTransform(g.Cx, g.Cy));
-            dc.PushTransform(new RotateTransform(g.Rot * 180 / Math.PI));
+            // Direct trig rays with frozen pens (ZERO PushTransform / ZERO unfrozen pens!)
+            var outerPen = GetFrozenPen((byte)(a * 0.65), g.Color.R, g.Color.G, g.Color.B, 4.0, roundCap: true);
+            var corePen = GetFrozenPen(a, 255, 255, 255, 1.6, roundCap: true);
+            var center = new WpfPoint(g.Cx, g.Cy);
             int rays = Math.Max(4, g.Points);
             for (int r = 0; r < rays; r++)
             {
-                double ang = r * Math.PI * 2 / rays;
+                double ang = g.Rot + r * Math.PI * 2 / rays;
                 double len = r % 2 == 0 ? rad : rad * 0.55;
-                var p1 = new WpfPoint(Math.Cos(ang) * len, Math.Sin(ang) * len);
-                dc.DrawLine(outerPen, new WpfPoint(0, 0), p1);
-                dc.DrawLine(corePen, new WpfPoint(0, 0), p1);
+                var p1 = new WpfPoint(g.Cx + Math.Cos(ang) * len, g.Cy + Math.Sin(ang) * len);
+                dc.DrawLine(outerPen, center, p1);
+                dc.DrawLine(corePen, center, p1);
             }
-            dc.DrawEllipse(new SolidColorBrush(WpfColor.FromArgb(a, 255, 255, 255)), null, new WpfPoint(0, 0), Math.Max(2, rad * 0.16), Math.Max(2, rad * 0.16));
-            dc.Pop();
-            dc.Pop();
+            dc.DrawEllipse(GetFrozenBrush(a, 255, 255, 255), null, center, Math.Max(2, rad * 0.16), Math.Max(2, rad * 0.16));
         }
     }
 

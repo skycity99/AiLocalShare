@@ -250,7 +250,7 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
     private void UpdateSnakeRenderClock()
     {
         bool shouldHook = !_disposed
-                          && _activeGameKind is GameKind.Tetris or GameKind.Puyo or GameKind.Columns or GameKind.Snake
+                          && _activeGameKind is GameKind.Tetris or GameKind.Puyo or GameKind.Columns or GameKind.Snake or GameKind.PinballBreakout
                           && SessionState is GameSessionState.Countdown or GameSessionState.Playing
                           && !IsPaused;
         if (shouldHook && !_snakeRenderHooked)
@@ -277,7 +277,7 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
             if (re.RenderingTime == _lastSnakeRenderTime) return;
             _lastSnakeRenderTime = re.RenderingTime;
         }
-        if (_disposed || _activeGameKind is not (GameKind.Tetris or GameKind.Puyo or GameKind.Columns or GameKind.Snake) || IsPaused
+        if (_disposed || _activeGameKind is not (GameKind.Tetris or GameKind.Puyo or GameKind.Columns or GameKind.Snake or GameKind.PinballBreakout) || IsPaused
             || SessionState is not (GameSessionState.Countdown or GameSessionState.Playing))
         {
             UpdateSnakeRenderClock();
@@ -870,7 +870,7 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
     private int _attackSent;
     public int AttackSent { get => _attackSent; private set => SetProperty(ref _attackSent, value); }
 
-    public bool ShowOpponentBoard => IsInMatch && _activeGameKind is not (GameKind.Gomoku or GameKind.Snake or GameKind.Reversi or GameKind.DarkChess) && (_isPvp || _isAiEnabledInMatch);
+    public bool ShowOpponentBoard => IsInMatch && _activeGameKind is not (GameKind.Gomoku or GameKind.Snake or GameKind.Reversi or GameKind.DarkChess or GameKind.PinballBreakout) && (_isPvp || _isAiEnabledInMatch);
     public bool ShowPureSoloCard => IsInMatch && _activeGameKind == GameKind.Tetris && !_isPvp && !_isAiEnabledInMatch;
     public bool CanPause => SessionState == GameSessionState.Playing && !_isPvp && _activeGameKind is not (GameKind.Gomoku or GameKind.Reversi or GameKind.DarkChess);
     public bool IsPvpMatch => _isPvp;
@@ -919,6 +919,13 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
     public event Action? FocusStageRequested;
     public event Action? VictoryCelebrationVisual;
     public event Action<int>? BoardKoShatterVisual;
+    public event Action? RematchPromptVisual;
+
+    public bool ShowRematchBanner => IsMatchEnded && _isPvp && (_rematchReceived || _rematchSent);
+    public bool IsRematchPromptFromOpponent => IsMatchEnded && _isPvp && _rematchReceived;
+    public string RematchBannerTitle => _rematchReceived
+        ? LocalizationService.Instance["Games.RematchRequested"]
+        : LocalizationService.Instance["Games.RematchSent"];
 
     public TetrisSnapshot? GetTetrisSlotSnapshot(int slot)
     {
@@ -1609,6 +1616,7 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
     public void HandleKeyUp(Key key)
     {
         HandleSnake360KeyUp(key);
+        HandlePinballKeyUp(key);
         switch (key)
         {
             case Key.Left:
@@ -1642,6 +1650,7 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
         _puyoEngine?.SetSoftDrop(false);
         _columnsEngine?.SetSoftDrop(false);
         ResetSnake360Input();
+        ResetPinballInput();
     }
 
     public void TogglePause()
@@ -1873,6 +1882,7 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
         if (_activeGameKind == GameKind.Game2048) { Game2048PreviewVfxVisual?.Invoke(lines); return; }
         if (_activeGameKind == GameKind.Reversi) { ReversiPreviewVfxVisual?.Invoke(lines); return; }
         if (_activeGameKind == GameKind.DarkChess) { DarkChessPreviewVfxVisual?.Invoke(lines); return; }
+        if (_activeGameKind == GameKind.PinballBreakout) { PinballPreviewVfxVisual?.Invoke(lines); return; }
 
         int w = _activeBoardWidth > 0 ? _activeBoardWidth : SelectedWidth;
         var rows = new int[lines];
@@ -2198,33 +2208,7 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
 
         if (_rematchReceived)
         {
-            if (_activeGameKind == GameKind.Gomoku) GomokuLocalIsBlack = GameMultiplayerPolicy.NextRematchLocalIsBlack(GomokuLocalIsBlack);
-            else if (_activeGameKind == GameKind.Reversi) ReversiLocalIsBlack = GameMultiplayerPolicy.NextRematchLocalIsBlack(ReversiLocalIsBlack);
-            else if (_activeGameKind == GameKind.DarkChess) DarkChessLocalMovesFirst = GameMultiplayerPolicy.NextRematchLocalIsBlack(DarkChessLocalMovesFirst);
-            long startUnix = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 2600;
-            string extra = BuildCurrentExtraJson(forRecipient: true);
-            int bh = _activeGameKind switch { GameKind.Gomoku => _activeBoardWidth, GameKind.Puyo => 12, GameKind.Columns => _activeColumnsHeight, GameKind.Snake => _activeSnakeHeight, GameKind.Game2048 => _active2048Size, GameKind.Reversi => _activeReversiSize, GameKind.DarkChess => DarkChessEngine.Rows, _ => 20 };
-            _engine.SendGameStartAsync(_activeOpponentId, new GameStartPayload
-            {
-                MatchId = _activeMatchId,
-                GameKind = _activeGameKind.ToProtocolName(),
-                BoardWidth = _activeBoardWidth,
-                BoardHeight = bh,
-                StartLevel = _activeStartLevel,
-                Seed = _activeSeed,
-                StartUnixMs = startUnix,
-                RngMode = (int)_activeRngMode,
-                EnableSkillsAndZone = _activeSkillsEnabled,
-                EnableSpecialBlocks = _activeSpecialsEnabled,
-                EnableCascadeGravity = _activeCascadeEnabled,
-                EnablePartialClear = _activePartialClearEnabled,
-                MaxShiftCharges = _activeMaxShiftCharges,
-                ExtraJson = extra
-            }).ConfigureAwait(false);
-            if (_activeGameKind == GameKind.Tetris)
-                BeginMatch(_activeBoardWidth, 20, _activeStartLevel, _activeSeed, startUnix);
-            else
-                BeginNewGameMatch(_activeGameKind, _activeBoardWidth, _activeStartLevel, _activeSeed, startUnix, BuildCurrentExtraJson(forRecipient: false));
+            StartAcceptedRematchNow();
             return;
         }
 
@@ -2246,6 +2230,38 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
         UpdateRematchButtonLabel();
     }
 
+    private void StartAcceptedRematchNow()
+    {
+        if (_activeOpponentId is null || _activeMatchId is null) return;
+        if (_activeGameKind == GameKind.Gomoku) GomokuLocalIsBlack = GameMultiplayerPolicy.NextRematchLocalIsBlack(GomokuLocalIsBlack);
+        else if (_activeGameKind == GameKind.Reversi) ReversiLocalIsBlack = GameMultiplayerPolicy.NextRematchLocalIsBlack(ReversiLocalIsBlack);
+        else if (_activeGameKind == GameKind.DarkChess) DarkChessLocalMovesFirst = GameMultiplayerPolicy.NextRematchLocalIsBlack(DarkChessLocalMovesFirst);
+        long startUnix = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 2400;
+        string extra = BuildCurrentExtraJson(forRecipient: true);
+        int bh = _activeGameKind switch { GameKind.Gomoku => _activeBoardWidth, GameKind.Puyo => 12, GameKind.Columns => _activeColumnsHeight, GameKind.Snake => _activeSnakeHeight, GameKind.Game2048 => _active2048Size, GameKind.Reversi => _activeReversiSize, GameKind.DarkChess => DarkChessEngine.Rows, GameKind.PinballBreakout => (int)PinballBreakoutEngine.ArenaHeight, _ => 20 };
+        _engine.SendGameStartAsync(_activeOpponentId, new GameStartPayload
+        {
+            MatchId = _activeMatchId,
+            GameKind = _activeGameKind.ToProtocolName(),
+            BoardWidth = _activeBoardWidth,
+            BoardHeight = bh,
+            StartLevel = _activeStartLevel,
+            Seed = _activeSeed,
+            StartUnixMs = startUnix,
+            RngMode = (int)_activeRngMode,
+            EnableSkillsAndZone = _activeSkillsEnabled,
+            EnableSpecialBlocks = _activeSpecialsEnabled,
+            EnableCascadeGravity = _activeCascadeEnabled,
+            EnablePartialClear = _activePartialClearEnabled,
+            MaxShiftCharges = _activeMaxShiftCharges,
+            ExtraJson = extra
+        }).ConfigureAwait(false);
+        if (_activeGameKind == GameKind.Tetris)
+            BeginMatch(_activeBoardWidth, 20, _activeStartLevel, _activeSeed, startUnix);
+        else
+            BeginNewGameMatch(_activeGameKind, _activeBoardWidth, _activeStartLevel, _activeSeed, startUnix, BuildCurrentExtraJson(forRecipient: false));
+    }
+
     private void UpdateRematchButtonLabel()
     {
         var loc = LocalizationService.Instance;
@@ -2259,6 +2275,10 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
             RematchButtonText = loc["Games.RematchSent"];
         else
             RematchButtonText = loc["Games.Rematch"];
+
+        OnPropertyChanged(nameof(ShowRematchBanner));
+        OnPropertyChanged(nameof(IsRematchPromptFromOpponent));
+        OnPropertyChanged(nameof(RematchBannerTitle));
     }
 
     public void LeaveCurrentMatch(bool notifyRemote)
@@ -2508,7 +2528,7 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
 
             CancelInviteTimeoutWatchdog();
             long startUnix = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 2800;
-            int bh = _activeGameKind switch { GameKind.Gomoku => _activeBoardWidth, GameKind.Puyo => 12, GameKind.Columns => _activeColumnsHeight, GameKind.Snake => _activeSnakeHeight, GameKind.Game2048 => _active2048Size, GameKind.Reversi => _activeReversiSize, GameKind.DarkChess => DarkChessEngine.Rows, _ => 20 };
+            int bh = _activeGameKind switch { GameKind.Gomoku => _activeBoardWidth, GameKind.Puyo => 12, GameKind.Columns => _activeColumnsHeight, GameKind.Snake => _activeSnakeHeight, GameKind.Game2048 => _active2048Size, GameKind.Reversi => _activeReversiSize, GameKind.DarkChess => DarkChessEngine.Rows, GameKind.PinballBreakout => (int)PinballBreakoutEngine.ArenaHeight, _ => 20 };
             _ = _engine.SendGameStartAsync(peerId, new GameStartPayload
             {
                 MatchId = accept.MatchId,
@@ -2877,6 +2897,16 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
             if (!string.Equals(_activeOpponentId, peerId, StringComparison.OrdinalIgnoreCase))
                 return;
 
+            // Ensure receiver is cleanly in Ended state even if final GameOver frame was dropped
+            if (SessionState == GameSessionState.Playing)
+            {
+                StopAllActiveEngines();
+                SessionState = GameSessionState.Ended;
+            }
+
+            // Simultaneous rematch tie-breaker: if BOTH players already clicked Rematch,
+            // the lexicographically smaller DeviceId automatically launches the new match (0 deadlock!).
+            bool bothRequested = _rematchSent;
             _rematchReceived = true;
             _activeMatchId = rematch.NewMatchId;
             _activeSeed = rematch.Seed;
@@ -2884,6 +2914,12 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
             _activeStartLevel = Math.Clamp(rematch.StartLevel, 1, 10);
             StatusMessage = LocalizationService.Instance["Games.RematchRequested"];
             UpdateRematchButtonLabel();
+            RematchPromptVisual?.Invoke();
+
+            if (bothRequested && string.Compare(_engine.Settings.DeviceId, peerId, StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                StartAcceptedRematchNow();
+            }
         });
     }
 

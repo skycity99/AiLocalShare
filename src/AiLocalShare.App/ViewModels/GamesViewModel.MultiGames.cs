@@ -179,6 +179,7 @@ public sealed partial class GamesViewModel
                 OnPropertyChanged(nameof(Is2048Selected));
                 OnPropertyChanged(nameof(IsReversiSelected));
                 OnPropertyChanged(nameof(IsDarkChessSelected));
+                OnPropertyChanged(nameof(IsPinballSelected));
                 OnPropertyChanged(nameof(IsMultiAiGameSelected));
                 OnPropertyChanged(nameof(IsMultiPeerCapable));
                 OnPropertyChanged(nameof(SelectedGameModeBadge));
@@ -200,6 +201,7 @@ public sealed partial class GamesViewModel
                 OnPropertyChanged(nameof(Show2048Tools));
                 OnPropertyChanged(nameof(ShowReversiStage));
                 OnPropertyChanged(nameof(ShowDarkChessStage));
+                OnPropertyChanged(nameof(ShowPinballStage));
                 OnPropertyChanged(nameof(SelectedGameTitle));
                 OnPropertyChanged(nameof(SelectedGameDesc));
                 OnPropertyChanged(nameof(ActiveControlsHint));
@@ -225,11 +227,12 @@ public sealed partial class GamesViewModel
         GameKind.Game2048 => LocalizationService.Instance["Games.Game2048PvpHint"],
         GameKind.Reversi => LocalizationService.Instance["Games.ReversiPvpHint"],
         GameKind.DarkChess => LocalizationService.Instance["Games.DarkChessPvpHint"],
+        GameKind.PinballBreakout => LocalizationService.Instance["Games.PinballPvpHint"],
         GameKind.Snake => LocalizationService.Instance["Games.SnakePvpHint"],
         _ => LocalizationService.Instance["Games.PvpMultiHint"]
     };
     public string InviteActionButtonText => LocalizationService.Instance[IsMultiPeerCapable ? "Games.CreateRoom" : "Games.Send1v1Invite"];
-    public bool IsFallingGameSelected => SelectedGameKind is not (GameKind.Gomoku or GameKind.Reversi or GameKind.DarkChess);
+    public bool IsFallingGameSelected => SelectedGameKind is not (GameKind.Gomoku or GameKind.Reversi or GameKind.DarkChess or GameKind.PinballBreakout);
 
     public bool ShowTetrisStage => IsInMatch && _activeGameKind == GameKind.Tetris;
     public bool ShowGomokuStage => IsInMatch && _activeGameKind == GameKind.Gomoku;
@@ -270,6 +273,7 @@ public sealed partial class GamesViewModel
                     if (_columnsAiPlayers[i] is not null) _columnsAiPlayers[i]!.Difficulty = value;
                 if (_snakeEngine is not null) _snakeEngine.AiDifficulty = value;
                 if (_g2048AiPlayer is not null) _g2048AiPlayer.Difficulty = value;
+                if (_pinballAi is not null) _pinballAi.Difficulty = value;
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(OpponentTitle));
                 StageConfigChanged?.Invoke();
@@ -286,6 +290,7 @@ public sealed partial class GamesViewModel
         GameKind.Game2048 => LocalizationService.Instance["Games.Card2048Title"],
         GameKind.Reversi => LocalizationService.Instance["Games.CardReversiTitle"],
         GameKind.DarkChess => LocalizationService.Instance["Games.CardDarkChessTitle"],
+        GameKind.PinballBreakout => LocalizationService.Instance["Games.CardPinballTitle"],
         _ => LocalizationService.Instance["Games.CardTetrisTitle"]
     };
 
@@ -298,6 +303,7 @@ public sealed partial class GamesViewModel
         GameKind.Game2048 => LocalizationService.Instance["Games.Game2048Desc"],
         GameKind.Reversi => LocalizationService.Instance["Games.ReversiDesc"],
         GameKind.DarkChess => LocalizationService.Instance["Games.DarkChessDesc"],
+        GameKind.PinballBreakout => LocalizationService.Instance["Games.PinballDesc"],
         _ => LocalizationService.Instance["Games.TetrisDesc"]
     };
 
@@ -310,6 +316,7 @@ public sealed partial class GamesViewModel
         GameKind.Game2048 => LocalizationService.Instance["Games.Game2048ControlsHint"],
         GameKind.Reversi => LocalizationService.Instance["Games.ReversiControlsHint"],
         GameKind.DarkChess => LocalizationService.Instance["Games.DarkChessControlsHint"],
+        GameKind.PinballBreakout => LocalizationService.Instance["Games.PinballControlsHint"],
         _ => LocalizationService.Instance["Games.ControlsHint"]
     };
 
@@ -527,6 +534,7 @@ public sealed partial class GamesViewModel
         GameKind.Game2048 => Selected2048Size,
         GameKind.Reversi => SelectedReversiSize,
         GameKind.DarkChess => DarkChessEngine.Cols,
+        GameKind.PinballBreakout => (int)SelectedPinballMap + 1,
         _ => SelectedWidth
     };
 
@@ -539,6 +547,7 @@ public sealed partial class GamesViewModel
         GameKind.Game2048 => Selected2048Size,
         GameKind.Reversi => SelectedReversiSize,
         GameKind.DarkChess => DarkChessEngine.Rows,
+        GameKind.PinballBreakout => (int)PinballBreakoutEngine.ArenaHeight,
         _ => 20
     };
 
@@ -556,6 +565,7 @@ public sealed partial class GamesViewModel
         OnPropertyChanged(nameof(Show2048Tools));
         OnPropertyChanged(nameof(ShowReversiStage));
         OnPropertyChanged(nameof(ShowDarkChessStage));
+        OnPropertyChanged(nameof(ShowPinballStage));
         OnPropertyChanged(nameof(ShowGomokuUndo));
         OnPropertyChanged(nameof(ShowGomokuThreatToggle));
         OnPropertyChanged(nameof(ShowLiveOpponentAiSelector));
@@ -671,6 +681,10 @@ public sealed partial class GamesViewModel
             {
                 BeginBoardGameMatch(kind, boardWidth, seed, extra);
             }
+            else if (kind == GameKind.PinballBreakout)
+            {
+                BeginPinballMatch(seed, extra);
+            }
             else if (kind == GameKind.Columns)
             {
                 Array.Clear(_columnsAiEngines);
@@ -780,6 +794,11 @@ public sealed partial class GamesViewModel
         if (_activeGameKind is GameKind.Reversi or GameKind.DarkChess)
         {
             TickBoardGame(deltaMs);
+            return;
+        }
+        if (_activeGameKind == GameKind.PinballBreakout)
+        {
+            TickPinballGame(deltaMs);
             return;
         }
 
@@ -971,6 +990,8 @@ public sealed partial class GamesViewModel
         if (key == Key.H && !isRepeat) { ShowAiHint = !ShowAiHint; return true; }
         if (_activeGameKind is GameKind.Snake or GameKind.Game2048)
             return SessionState == GameSessionState.Playing && !IsPaused && HandleSnakeOr2048KeyDown(key, isRepeat);
+        if (_activeGameKind == GameKind.PinballBreakout)
+            return HandlePinballKeyDown(key, isRepeat);
         if (_activeGameKind is GameKind.Gomoku or GameKind.Reversi or GameKind.DarkChess)
         {
             if (key == Key.Z && !isRepeat && !_isPvp)
@@ -1477,6 +1498,7 @@ public sealed partial class GamesViewModel
                 GameKind.Game2048 => _active2048Size,
                 GameKind.Reversi => _activeReversiSize,
                 GameKind.DarkChess => DarkChessEngine.Cols,
+                GameKind.PinballBreakout => (int)(_cachedPinballSnap?.Map ?? SelectedPinballMap) + 1,
                 _ => 6
             };
             try
@@ -1503,6 +1525,7 @@ public sealed partial class GamesViewModel
         if (HandleSnakeStateSync(sync)) return true;
         if (Handle2048StateSync(sync)) return true;
         if (HandleBoardGameStateSync(sync)) return true;
+        if (HandlePinballStateSync(sync)) return true;
         try
         {
             if (_activeGameKind == GameKind.Puyo)
@@ -1565,6 +1588,7 @@ public sealed partial class GamesViewModel
     private bool HandleMultiGameEvent(string peerId, GameEventPayload ge)
     {
         if (HandleBoardGameEvent(peerId, ge)) return true;
+        if (HandlePinballEvent(peerId, ge)) return true;
         if (ge.EventType == "GomokuMove" && _activeGameKind == GameKind.Gomoku && _gomokuEngine is not null && !string.IsNullOrEmpty(ge.JsonData))
         {
             try
@@ -1655,6 +1679,7 @@ public sealed partial class GamesViewModel
     private void DetachMultiGameEvents()
     {
         DetachBoardGameEvents();
+        DetachPinballEvents();
         if (_gomokuEngine is not null)
         {
             _gomokuEngine.MovePlaced -= OnGomokuMovePlaced;
@@ -1701,6 +1726,14 @@ public sealed partial class GamesViewModel
             HostIsBlack: GameMultiplayerPolicy.ResolveGomokuExtraHostIsBlack(DarkChessLocalMovesFirst, forRecipient),
             BoardWidth: DarkChessEngine.Cols,
             BoardHeight: DarkChessEngine.Rows)),
+        GameKind.PinballBreakout => JsonSerializer.Serialize(new GameInviteExtraDto(
+            ColorCount: SelectedPinballHp,
+            EnableMagicGem: PinballExtendedPowerUps,
+            HostIsBlack: !forRecipient,
+            PieceShapeMode: (int)SelectedPinballMap,
+            SnakeMode: (int)SelectedPinballOrientation,
+            BoardWidth: (int)PinballBreakoutEngine.ArenaWidth,
+            BoardHeight: (int)PinballBreakoutEngine.ArenaHeight)),
         _ => string.Empty
     };
 

@@ -1115,6 +1115,7 @@ public sealed partial class GamesViewModel
                 GameKind.Game2048 => _active2048Size,
                 GameKind.Reversi => _activeReversiSize,
                 GameKind.DarkChess => DarkChessEngine.Cols,
+                GameKind.PinballBreakout => (int)(_cachedPinballSnap?.Map ?? SelectedPinballMap) + 1,
                 GameKind.Puyo => 6,
                 _ => _activeBoardWidth
             };

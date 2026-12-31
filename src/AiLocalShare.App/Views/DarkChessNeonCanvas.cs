@@ -49,9 +49,11 @@ public sealed class DarkChessNeonCanvas : NeonStageBase
     public bool CanLocalMove { get; set; } = true;
     public bool IsAiThinking { get; set; }
     public bool ShowThreatAlerts { get; set; } = true;
+    public double BoardScale { get; set; } = 0.80;
     public DarkChessMovePlan? AiHintMove { get; set; }
 
     public event Action<DarkChessMove>? MoveRequested;
+    public event Action<double>? BoardScaleChanged;
 
     private readonly List<SlideAnim> _slides = [];
     private readonly List<RevealAnim> _reveals = [];
@@ -301,6 +303,22 @@ public sealed class DarkChessNeonCanvas : NeonStageBase
         _draggingPiece = false;
     }
 
+    protected override void OnMouseWheel(MouseWheelEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        if ((Keyboard.Modifiers & ModifierKeys.Control) != 0)
+        {
+            double delta = e.Delta > 0 ? 0.05 : -0.05;
+            double next = Math.Clamp(Math.Round(BoardScale + delta, 2), 0.55, 1.00);
+            if (Math.Abs(next - BoardScale) > 0.001)
+            {
+                BoardScale = next;
+                BoardScaleChanged?.Invoke(next);
+            }
+            e.Handled = true;
+        }
+    }
+
     protected override void OnGameFrameTick(double dt)
     {
         _animTime += dt;
@@ -326,9 +344,11 @@ public sealed class DarkChessNeonCanvas : NeonStageBase
         var snap = SnapshotProvider?.Invoke();
 
         const double topHud = 64;
-        const double botTray = 82;
-        const double sidePad = 26;
-        _cellSize = Math.Max(34, Math.Min((w - sidePad * 2) / DarkChessEngine.Cols, (h - topHud - botTray) / DarkChessEngine.Rows));
+        double botTray = Math.Clamp(h * 0.23, 126, 178);
+        const double sidePad = 28;
+        double maxCell = Math.Max(34, Math.Min((w - sidePad * 2) / DarkChessEngine.Cols, (h - topHud - botTray) / DarkChessEngine.Rows));
+        double scale = Math.Clamp(BoardScale, 0.55, 1.00);
+        _cellSize = Math.Max(32, maxCell * scale);
         double bw = _cellSize * DarkChessEngine.Cols;
         double bh = _cellSize * DarkChessEngine.Rows;
         _boardRect = new Rect((w - bw) * 0.5, topHud + (h - topHud - botTray - bh) * 0.5, bw, bh);
@@ -487,8 +507,8 @@ public sealed class DarkChessNeonCanvas : NeonStageBase
             if (ShowAiHint && AiHintMove is { } hint && CanLocalMove && !snap.IsGameOver)
                 DrawAiHintOverlay(dc, hint);
 
-            // Bottom Captured Graveyard Trays (for card counting!)
-            DrawCapturedTrays(dc, snap);
+            // Bottom Captured Graveyard Trays (large 2x8 3D discs for effortless card counting!)
+            DrawCapturedTrays(dc, w, h, snap);
         }
 
         if (!string.IsNullOrEmpty(LeftStatusOverlay))
@@ -521,7 +541,10 @@ public sealed class DarkChessNeonCanvas : NeonStageBase
         var oppCol = oppSide == DarkChessSide.None ? WpfColor.FromRgb(160, 175, 205) : SideColor(oppSide);
 
         double cy = 22;
-        DrawHudPill(dc, _boardRect.Left, cy, (myTurn ? "▶ " : "") + myLabel, myCol, myTurn);
+        double hudSpan = Math.Clamp(Math.Max(_boardRect.Width, Math.Min(w - 56, 780)), 420, w - 36);
+        double hudLeft = (w - hudSpan) * 0.5;
+        double hudRight = hudLeft + hudSpan;
+        DrawHudPill(dc, hudLeft, cy, (myTurn ? "▶ " : "") + myLabel, myCol, myTurn);
 
         // Center 50-ply draw meter (warns clearly when nearing draw)
         string midText = snap.NoProgressPlies >= 30
@@ -533,7 +556,7 @@ public sealed class DarkChessNeonCanvas : NeonStageBase
 
         var oppFt = CreateText(oppLabel + (oppTurn ? " ◀" : ""), 11.5, new SolidColorBrush(oppCol), HudTypeface);
         double oppPillW = oppFt.Width + 18;
-        DrawHudPill(dc, _boardRect.Right - oppPillW, cy, oppLabel + (oppTurn ? " ◀" : ""), oppCol, oppTurn);
+        DrawHudPill(dc, hudRight - oppPillW, cy, oppLabel + (oppTurn ? " ◀" : ""), oppCol, oppTurn);
     }
 
     private void DrawHudPill(DrawingContext dc, double x, double cy, string text, WpfColor col, bool active)
@@ -547,34 +570,73 @@ public sealed class DarkChessNeonCanvas : NeonStageBase
         dc.DrawText(ft, new WpfPoint(rect.Left + 9, rect.Top + 3));
     }
 
-    private void DrawCapturedTrays(DrawingContext dc, DarkChessSnapshot snap)
+    private void DrawCapturedTrays(DrawingContext dc, double stageW, double stageH, DarkChessSnapshot snap)
     {
-        double top = _boardRect.Bottom + 14;
-        double trayH = 50;
-        double gap = 14;
-        double halfW = (_boardRect.Width - gap) * 0.5;
-        DrawSingleTray(dc, new Rect(_boardRect.Left, top, halfW, trayH), LocalizationService.Instance["Games.DcRedLost"], snap.RedCaptured, SideColor(DarkChessSide.Red));
-        DrawSingleTray(dc, new Rect(_boardRect.Left + halfW + gap, top, halfW, trayH), LocalizationService.Instance["Games.DcBlackLost"], snap.BlackCaptured, SideColor(DarkChessSide.Black));
+        double availBottom = Math.Max(104, stageH - _boardRect.Bottom - 18);
+        double trayH = Math.Clamp(availBottom - 10, 102, 152);
+        double top = Math.Min(_boardRect.Bottom + 16, stageH - trayH - 10);
+        double gap = 16;
+        // Keep tray comfortably wide even if user shrinks board scale to 55-70%
+        double totalW = Math.Clamp(Math.Max(_boardRect.Width, Math.Min(stageW - 56, 780)), 420, stageW - 36);
+        double left = (stageW - totalW) * 0.5;
+        double halfW = (totalW - gap) * 0.5;
+        DrawSingleTray(dc, new Rect(left, top, halfW, trayH), LocalizationService.Instance["Games.DcRedLost"], snap.RedCaptured, DarkChessSide.Red);
+        DrawSingleTray(dc, new Rect(left + halfW + gap, top, halfW, trayH), LocalizationService.Instance["Games.DcBlackLost"], snap.BlackCaptured, DarkChessSide.Black);
     }
 
-    private void DrawSingleTray(DrawingContext dc, Rect r, string label, DarkChessPiece[] lost, WpfColor col)
+    private void DrawSingleTray(DrawingContext dc, Rect r, string label, DarkChessPiece[] lost, DarkChessSide side)
     {
-        dc.DrawRoundedRectangle(new SolidColorBrush(WpfColor.FromArgb(175, 10, 14, 28)),
-            new WpfPen(new SolidColorBrush(WpfColor.FromArgb(95, col.R, col.G, col.B)), 1.1), r, 8, 8);
-        var lFt = CreateText($"{label} ({lost.Length})", 9.8, new SolidColorBrush(col), HudTypeface);
-        dc.DrawText(lFt, new WpfPoint(r.Left + 8, r.Top + 4));
+        var col = SideColor(side);
+        dc.DrawRoundedRectangle(new SolidColorBrush(WpfColor.FromArgb(192, 10, 14, 28)),
+            new WpfPen(new SolidColorBrush(WpfColor.FromArgb(125, col.R, col.G, col.B)), 1.4), r, 10, 10);
+
+        var lFt = CreateText($"{label} ({lost.Length}/16)", 12.0, new SolidColorBrush(col), HudTypeface);
+        dc.DrawText(lFt, new WpfPoint(r.Left + 12, r.Top + 6));
+
+        if (lost.Length == 0) return;
 
         var sorted = lost.OrderByDescending(p => (int)p.Rank).ToArray();
-        double chipR = 11.0;
-        double step = Math.Min(23.5, (r.Width - 20) / Math.Max(1, sorted.Length));
-        for (int i = 0; i < sorted.Length; i++)
+        // Clean 2x8 grid fits all 16 possible captured pieces with large, crystal-clear 3D discs!
+        const int cols = 8;
+        const int rows = 2;
+        double headerH = 26.0;
+        double padX = 12.0;
+        double padBot = 8.0;
+        double innerW = Math.Max(40, r.Width - padX * 2);
+        double innerH = Math.Max(40, r.Height - headerH - padBot);
+        double slotW = innerW / cols;
+        double slotH = innerH / rows;
+        double chipR = Math.Clamp(Math.Min(slotW, slotH) * 0.44, 15.0, 25.0);
+
+        var baseRim = side == DarkChessSide.Red ? WpfColor.FromRgb(124, 18, 36) : WpfColor.FromRgb(12, 66, 94);
+        var faceGrad = side == DarkChessSide.Red
+            ? new RadialGradientBrush(WpfColor.FromRgb(94, 22, 36), WpfColor.FromRgb(32, 8, 16))
+            : new RadialGradientBrush(WpfColor.FromRgb(22, 62, 86), WpfColor.FromRgb(8, 20, 34));
+        faceGrad.GradientOrigin = new WpfPoint(0.32, 0.28);
+        faceGrad.Freeze();
+        var borderPen = GetFrozenPen(235, col.R, col.G, col.B, 1.8);
+        var innerPen = GetFrozenPen(105, 255, 255, 255, 0.9);
+        var shadowBrush = GetFrozenBrush(120, 0, 0, 0);
+        var rimBrush = GetFrozenBrush(235, baseRim.R, baseRim.G, baseRim.B);
+        var glyphBrush = side == DarkChessSide.Red
+            ? GetFrozenBrush(255, 255, 232, 205)
+            : GetFrozenBrush(255, 218, 248, 255);
+        double fontSize = Math.Clamp(chipR * 1.02, 15.0, 24.0);
+
+        for (int i = 0; i < sorted.Length && i < cols * rows; i++)
         {
-            double cx = r.Left + 16 + i * step;
-            double cy = r.Bottom - 16;
-            dc.DrawEllipse(new SolidColorBrush(WpfColor.FromArgb(200, 16, 22, 40)),
-                new WpfPen(new SolidColorBrush(col), 1.3), new WpfPoint(cx, cy), chipR, chipR);
-            var hFt = CreateText(sorted[i].GetHanzi(), 11.0, System.Windows.Media.Brushes.White, HanziTypeface);
-            dc.DrawText(hFt, new WpfPoint(cx - hFt.Width * 0.5, cy - hFt.Height * 0.5));
+            int c = i % cols;
+            int row = i / cols;
+            double cx = r.Left + padX + (c + 0.5) * slotW;
+            double cy = r.Top + headerH + (row + 0.5) * slotH;
+
+            dc.DrawEllipse(shadowBrush, null, new WpfPoint(cx + 1.8, cy + 3.0), chipR, chipR);
+            dc.DrawEllipse(rimBrush, null, new WpfPoint(cx, cy + 2.2), chipR, chipR);
+            dc.DrawEllipse(faceGrad, borderPen, new WpfPoint(cx, cy), chipR, chipR);
+            dc.DrawEllipse(null, innerPen, new WpfPoint(cx, cy), chipR * 0.78, chipR * 0.78);
+
+            var hFt = CreateText(sorted[i].GetHanzi(), fontSize, glyphBrush, HanziTypeface);
+            dc.DrawText(hFt, new WpfPoint(cx - hFt.Width * 0.5, cy - hFt.Height * 0.52));
         }
     }
 
