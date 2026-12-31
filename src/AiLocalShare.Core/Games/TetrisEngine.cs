@@ -34,6 +34,7 @@ public sealed class TetrisEngine
 
     private double _gravityTimerMs;
     private bool _softDropActive;
+    private double? _softDropIntervalOverrideMs;
     private double _lockTimerMs;
     private int _lockResets;
     private bool _isGrounded;
@@ -158,6 +159,7 @@ public sealed class TetrisEngine
         _holdUsedThisTurn = false;
         _gravityTimerMs = 0;
         _softDropActive = false;
+        _softDropIntervalOverrideMs = null;
         _lockTimerMs = 0;
         _lockResets = 0;
         _isGrounded = false;
@@ -207,6 +209,7 @@ public sealed class TetrisEngine
     }
 
     public bool SoftDropActive => _softDropActive;
+    public bool IsGrounded => !CanPlace(ActiveKind, ActiveRotation, ActiveX, ActiveY + 1);
 
     public double GetGravityIntervalMs()
     {
@@ -217,13 +220,20 @@ public sealed class TetrisEngine
     }
 
     public double GetEffectiveGravityIntervalMs()
-        => _softDropActive ? Math.Min(GetGravityIntervalMs(), SoftDropIntervalMs) : GetGravityIntervalMs();
-
-    public void SetSoftDrop(bool active)
     {
-        if (_softDropActive == active) return;
+        double baseMs = GetGravityIntervalMs();
+        if (!_softDropActive) return baseMs;
+        double softMs = _softDropIntervalOverrideMs ?? SoftDropIntervalMs;
+        return Math.Min(baseMs, softMs);
+    }
+
+    public void SetSoftDrop(bool active, double? customIntervalMs = null)
+    {
+        double? nextOverride = active && customIntervalMs.HasValue ? Math.Max(12.0, customIntervalMs.Value) : null;
+        if (_softDropActive == active && _softDropIntervalOverrideMs == nextOverride) return;
         double oldInterval = GetEffectiveGravityIntervalMs();
         _softDropActive = active;
+        _softDropIntervalOverrideMs = nextOverride;
         double newInterval = GetEffectiveGravityIntervalMs();
         if (oldInterval > 0)
             _gravityTimerMs = Math.Clamp((_gravityTimerMs / oldInterval) * newInterval, 0, Math.Max(0, newInterval - 0.01));
@@ -410,6 +420,7 @@ public sealed class TetrisEngine
         ZoneBankedLines = 0;
         _gravityTimerMs = 0;
         _softDropActive = false;
+        _softDropIntervalOverrideMs = null;
         _lockTimerMs = 0;
         ZoneStateChanged?.Invoke(true, 0);
         return true;

@@ -73,6 +73,7 @@ public abstract class NeonStageBase : FrameworkElement
         public WpfColor Color;
         public int Power;
         public bool TargetIsLeft;
+        public int TargetSlot;
     }
 
     protected struct FloatingText
@@ -141,12 +142,30 @@ public abstract class NeonStageBase : FrameworkElement
     protected double RainbowFrameTimer;
     protected double LevelShiftHue;
 
+    protected const int MaxSlots = 4;
+    protected static readonly WpfColor[] SlotBorderColors =
+    [
+        WpfColor.FromRgb(0, 224, 255),   // P0 (YOU) - Cyan
+        WpfColor.FromRgb(255, 62, 156),  // P1 (AI-1) - Neon Pink
+        WpfColor.FromRgb(58, 255, 128),  // P2 (AI-2) - Neon Lime
+        WpfColor.FromRgb(255, 200, 42)   // P3 (AI-3) - Amber Gold
+    ];
+
     protected Rect LeftBoardRect;
     protected Rect RightBoardRect;
     protected double LeftCellSize;
     protected double RightCellSize;
+    protected readonly Rect[] SlotRects = new Rect[MaxSlots];
+    protected readonly double[] SlotCellSizes = new double[MaxSlots];
+    protected readonly double[] SlotShake = new double[MaxSlots];
+    protected readonly double[] SlotDangerFlash = new double[MaxSlots];
+    protected readonly double[] SlotClearFlash = new double[MaxSlots];
 
     // Live shared HUD / VFX properties
+    public int PlayerCount { get; set; } = 1;
+    public Func<int, string>? SlotTitleProvider { get; set; }
+    public Func<int, string>? SlotBadgeProvider { get; set; }
+    public Func<int, string>? SlotOverlayProvider { get; set; }
     public bool ShowOpponent { get; set; } = true;
     public GameLayoutRatio LayoutRatio { get; set; } = GameLayoutRatio.FocusSelf;
     public string LeftTitle { get; set; } = "YOU";
@@ -249,8 +268,158 @@ public abstract class NeonStageBase : FrameworkElement
             Duration = 0.42,
             Color = color,
             Power = power,
-            TargetIsLeft = !fromLeftToRight
+            TargetIsLeft = !fromLeftToRight,
+            TargetSlot = fromLeftToRight ? 1 : 0
         });
+    }
+
+    public void TriggerSlotAttackBeam(int fromSlot, int toSlot, int power, WpfColor color)
+    {
+        if (PlayerCount <= 2)
+        {
+            TriggerAttackBeam(fromSlot == 0, power, color);
+            return;
+        }
+        if (Beams.Count >= 18 || fromSlot < 0 || fromSlot >= MaxSlots || toSlot < 0 || toSlot >= MaxSlots) return;
+        var src = SlotRects[fromSlot];
+        var dst = SlotRects[toSlot];
+        if (src.Width <= 1 || dst.Width <= 1) return;
+        var p0 = new WpfPoint(src.Left + src.Width * 0.5, src.Top + src.Height * 0.45);
+        var p2 = new WpfPoint(dst.Left + dst.Width * 0.5, dst.Top + dst.Height * 0.28);
+        var p1 = new WpfPoint((p0.X + p2.X) * 0.5, Math.Min(p0.Y, p2.Y) - 85 - Rng.NextDouble() * 35);
+        Beams.Add(new AttackBeam
+        {
+            Start = p0,
+            Control = p1,
+            End = p2,
+            T = 0,
+            Duration = 0.36,
+            Color = SlotBorderColors[fromSlot],
+            Power = power,
+            TargetIsLeft = toSlot == 0,
+            TargetSlot = toSlot
+        });
+    }
+
+    public void TriggerSlotBanner(int slot, string text, WpfColor color, double size = 18, int tier = 2)
+    {
+        if (PlayerCount <= 2) { TriggerBanner(slot == 0, text, color, size, tier); return; }
+        if (slot < 0 || slot >= MaxSlots) return;
+        var rect = SlotRects[slot];
+        if (rect.Width <= 1) return;
+        Popups.Add(new FloatingText
+        {
+            Text = text,
+            X = rect.Left + rect.Width * 0.5,
+            Y = rect.Top + rect.Height * 0.34,
+            Vy = -38,
+            Life = 0,
+            MaxLife = 1.05,
+            Color = color,
+            Size = Math.Clamp(size, 11, 26),
+            Tier = tier
+        });
+    }
+
+    protected void ComputeMultiSlotRects(double w, double h, int cols, int rows, int count)
+    {
+        for (int i = 0; i < MaxSlots; i++) { SlotRects[i] = Rect.Empty; SlotCellSizes[i] = 0; }
+        const double topMargin = 48;
+        const double bottomMargin = 22;
+        const double sidePad = 18;
+        const double gapX = 20;
+        const double rowGapY = 36;
+        double availH = Math.Max(80, h - topMargin - bottomMargin);
+
+        if (LayoutRatio == GameLayoutRatio.Equal)
+        {
+            double previewReserve = w >= 980 ? 88 : 0;
+            double rowAvailW = Math.Max(120, w - sidePad * 2 - previewReserve - gapX * (count - 1));
+            double cellRow = Math.Floor(Math.Min(rowAvailW / (cols * count), availH / rows));
+
+            int gridCols = (count + 1) / 2;
+            double gridAvailW = Math.Max(120, w - sidePad * 2 - previewReserve - gapX * (gridCols - 1));
+            double gridAvailH = Math.Max(80, availH - rowGapY);
+            double cellGrid = Math.Floor(Math.Min(gridAvailW / (cols * gridCols), gridAvailH / (rows * 2)));
+
+            if (cellRow >= cellGrid)
+            {
+                double cell = Math.Max(5, cellRow);
+                double bw = cell * cols, bh = cell * rows;
+                double totalW = previewReserve + bw * count + gapX * (count - 1);
+                double startX = Math.Max(sidePad, (w - totalW) * 0.5) + previewReserve;
+                double y = topMargin + (availH - bh) * 0.5;
+                for (int i = 0; i < count; i++)
+                {
+                    SlotCellSizes[i] = cell;
+                    SlotRects[i] = new Rect(startX + i * (bw + gapX), y, bw, bh);
+                }
+            }
+            else
+            {
+                double cell = Math.Max(5, cellGrid);
+                double bw = cell * cols, bh = cell * rows;
+                double totalW = previewReserve + bw * gridCols + gapX * (gridCols - 1);
+                double totalH = bh * 2 + rowGapY;
+                double startX = Math.Max(sidePad, (w - totalW) * 0.5) + previewReserve;
+                double startY = topMargin + (availH - totalH) * 0.5;
+                for (int i = 0; i < count; i++)
+                {
+                    int r = i / gridCols;
+                    int c = i % gridCols;
+                    int rowItems = r == 0 ? gridCols : Math.Max(1, count - gridCols);
+                    double rowOffset = r == 1 && rowItems < gridCols ? ((gridCols - rowItems) * (bw + gapX)) * 0.5 : 0;
+                    SlotCellSizes[i] = cell;
+                    SlotRects[i] = new Rect(startX + rowOffset + c * (bw + gapX), startY + r * (bh + rowGapY), bw, bh);
+                }
+            }
+        }
+        else
+        {
+            double oppScale = LayoutRatio switch
+            {
+                GameLayoutRatio.OpponentLarge => 0.68,
+                GameLayoutRatio.FocusSelf => 0.54,
+                _ => 0.42
+            };
+            double selfCell = Math.Max(6, Math.Floor(Math.Min((w * 0.42) / cols, availH / rows)));
+            double selfW = selfCell * cols, selfH = selfCell * rows;
+            double selfX = (w - selfW) * 0.5, selfY = topMargin + (availH - selfH) * 0.5;
+            SlotCellSizes[0] = selfCell;
+            SlotRects[0] = new Rect(selfX, selfY, selfW, selfH);
+
+            double leftAvailW = Math.Max(50, selfX - sidePad - gapX);
+            double rightAvailW = Math.Max(50, w - (selfX + selfW) - sidePad - gapX);
+            double c1 = Math.Max(5, Math.Floor(Math.Min(leftAvailW / cols, (availH * oppScale) / rows)));
+            double w1 = c1 * cols, h1 = c1 * rows;
+            SlotCellSizes[1] = c1;
+            SlotRects[1] = new Rect(selfX - gapX - w1, topMargin + (availH - h1) * 0.5, w1, h1);
+
+            if (count == 3)
+            {
+                double c2 = Math.Max(5, Math.Floor(Math.Min(rightAvailW / cols, (availH * oppScale) / rows)));
+                double w2 = c2 * cols, h2 = c2 * rows;
+                SlotCellSizes[2] = c2;
+                SlotRects[2] = new Rect(selfX + selfW + gapX, topMargin + (availH - h2) * 0.5, w2, h2);
+            }
+            else
+            {
+                double stackH = Math.Max(60, availH - rowGapY);
+                double cR = Math.Max(5, Math.Floor(Math.Min(rightAvailW / cols, (stackH * 0.5) / rows)));
+                double wR = cR * cols, hR = cR * rows;
+                double rx = selfX + selfW + gapX;
+                double ry = topMargin + (availH - (hR * 2 + rowGapY)) * 0.5;
+                SlotCellSizes[2] = cR;
+                SlotRects[2] = new Rect(rx, ry, wR, hR);
+                SlotCellSizes[3] = cR;
+                SlotRects[3] = new Rect(rx, ry + hR + rowGapY, wR, hR);
+            }
+        }
+
+        LeftBoardRect = SlotRects[0];
+        LeftCellSize = SlotCellSizes[0];
+        RightBoardRect = count > 1 ? SlotRects[1] : Rect.Empty;
+        RightCellSize = count > 1 ? SlotCellSizes[1] : 0;
     }
 
     public void TriggerOffsetClash(WpfColor colorA, WpfColor colorB)
@@ -410,6 +579,39 @@ public abstract class NeonStageBase : FrameworkElement
         }
     }
 
+    protected void AddSlotImpact(int slot, double shake, double pulse, double flash, double chromatic = 0, double hueBoostAdd = 0.4, bool rainbow = false)
+    {
+        if (PlayerCount <= 2)
+        {
+            AddScreenImpact(slot == 0, shake, pulse, flash, chromatic, hueBoostAdd, rainbow);
+            return;
+        }
+        if (slot < 0 || slot >= MaxSlots) return;
+        double intensity = Math.Clamp(VfxIntensity, 0.2, 2.0);
+        double flashScale = ReducedFlashing ? 0.2 : 1.0;
+        double shakeMult = Math.Clamp(ShakeIntensity, 0.0, 2.0) * intensity;
+        bool isLocal = slot == 0;
+
+        PulseIntensity = Math.Min(2.4, PulseIntensity + pulse * intensity * flashScale * (isLocal ? 1.0 : 0.45));
+        HueBoost = Math.Min(5.0, HueBoost + hueBoostAdd * intensity * (isLocal ? 1.0 : 0.35));
+
+        SlotShake[slot] = Math.Min(isLocal ? 24 : 16, SlotShake[slot] + shake * shakeMult * (isLocal ? 1.0 : 0.65));
+        SlotClearFlash[slot] = Math.Min(1.0, SlotClearFlash[slot] + flash * intensity * flashScale * (isLocal ? 1.0 : 0.72));
+        if (isLocal)
+        {
+            LeftShake = SlotShake[0];
+            LeftClearFlash = SlotClearFlash[0];
+            if (EnableChromaticSplit && !ReducedFlashing && chromatic > 0)
+                LeftChromatic = Math.Min(14, LeftChromatic + chromatic * intensity);
+        }
+        if (rainbow && isLocal)
+        {
+            RainbowFrameTimer = Math.Max(RainbowFrameTimer, 1.05 * Math.Clamp(intensity, 0.6, 1.5));
+            if (!ReducedFlashing)
+                GlobalScreenFlash = Math.Min(0.55, GlobalScreenFlash + 0.28 * intensity);
+        }
+    }
+
     protected void AddScreenImpact(bool isLeft, double shake, double pulse, double flash, double chromatic = 0, double hueBoostAdd = 0.4, bool rainbow = false)
     {
         double intensity = Math.Clamp(VfxIntensity, 0.2, 2.0);
@@ -481,6 +683,12 @@ public abstract class NeonStageBase : FrameworkElement
         GlobalScreenFlash = Math.Max(0, GlobalScreenFlash - dt * 2.6);
         SpotlightDim = Math.Max(0, SpotlightDim - dt * 1.9);
         RainbowFrameTimer = Math.Max(0, RainbowFrameTimer - dt);
+        for (int s = 0; s < MaxSlots; s++)
+        {
+            SlotShake[s] = Math.Max(0, SlotShake[s] - dt * 30);
+            SlotDangerFlash[s] = Math.Max(0, SlotDangerFlash[s] - dt * 2.2);
+            SlotClearFlash[s] = Math.Max(0, SlotClearFlash[s] - dt * 2.8);
+        }
 
         double speedBoost = 1.0 + PulseIntensity * 2.4;
         for (int i = 0; i < Shards.Length; i++)
@@ -568,9 +776,14 @@ public abstract class NeonStageBase : FrameworkElement
             b.T += dt / b.Duration;
             if (b.T >= 1.0)
             {
-                if (b.TargetIsLeft) { LeftDangerFlash = Math.Min(1, LeftDangerFlash + 0.55); LeftShake = Math.Min(16, LeftShake + 5 * ShakeIntensity); }
+                if (PlayerCount >= 3 && b.TargetSlot >= 0 && b.TargetSlot < MaxSlots)
+                {
+                    SlotDangerFlash[b.TargetSlot] = Math.Min(1, SlotDangerFlash[b.TargetSlot] + 0.55);
+                    SlotShake[b.TargetSlot] = Math.Min(14, SlotShake[b.TargetSlot] + 3.5 * ShakeIntensity);
+                }
+                else if (b.TargetIsLeft) { LeftDangerFlash = Math.Min(1, LeftDangerFlash + 0.55); LeftShake = Math.Min(16, LeftShake + 5 * ShakeIntensity); }
                 else { RightDangerFlash = Math.Min(1, RightDangerFlash + 0.55); RightShake = Math.Min(16, RightShake + 4 * ShakeIntensity); }
-                SpawnRadialSparks(b.End.X, b.End.Y, 14, b.Color, 80, 260);
+                SpawnRadialSparks(b.End.X, b.End.Y, 10, b.Color, 80, 240);
                 Beams.RemoveAt(i);
                 continue;
             }
@@ -767,13 +980,15 @@ public abstract class NeonStageBase : FrameworkElement
 
     protected abstract void OnRenderStage(DrawingContext dc, double w, double h, WpfColor gridColor, WpfColor accentColor, double leftAreaW, double rightAreaW);
 
-    protected void DrawBoardFrame(DrawingContext dc, Rect rect, string title, string badge, bool isLeft, WpfColor defaultAccent)
+    protected void DrawBoardFrame(DrawingContext dc, Rect rect, string title, string badge, bool isLeft, WpfColor defaultAccent, int slotIdx = -1)
     {
-        WpfColor borderColor = RainbowFrameTimer > 0
+        bool multiSlot = slotIdx >= 0 && slotIdx < MaxSlots && PlayerCount >= 3;
+        WpfColor borderColor = RainbowFrameTimer > 0 && (!multiSlot || slotIdx == 0)
             ? HsvToColor((HueTime * 280 + (isLeft ? 0 : 120)) % 360, 0.95, 1.0)
+            : multiSlot ? SlotBorderColors[slotIdx]
             : isLeft ? defaultAccent : HsvToColor((HueTime * 24 + 165) % 360, 0.9, 0.95);
 
-        double danger = isLeft ? LeftDangerFlash : RightDangerFlash;
+        double danger = multiSlot ? SlotDangerFlash[slotIdx] : (isLeft ? LeftDangerFlash : RightDangerFlash);
         if (danger > 0.05) borderColor = BlendColor(borderColor, WpfColor.FromRgb(255, 35, 70), danger);
 
         // Dark translucent glass board backing
@@ -796,7 +1011,7 @@ public abstract class NeonStageBase : FrameworkElement
             rect, 6, 6);
 
         // Flash overlay
-        double flash = isLeft ? LeftClearFlash : RightClearFlash;
+        double flash = multiSlot ? SlotClearFlash[slotIdx] : (isLeft ? LeftClearFlash : RightClearFlash);
         if (flash > 0.02)
         {
             dc.DrawRoundedRectangle(
@@ -805,14 +1020,18 @@ public abstract class NeonStageBase : FrameworkElement
         }
 
         // Header title + badge
-        double titleSize = Math.Clamp(rect.Width * 0.055, 11, 15.5);
-        var titleFt = CreateText(title, titleSize, new SolidColorBrush(WpfColor.FromArgb(245, 240, 248, 255)), HudTypeface);
-        dc.DrawText(titleFt, new WpfPoint(rect.Left + 2, rect.Top - titleFt.Height - 7));
+        double titleSize = Math.Clamp(rect.Width * (multiSlot ? 0.068 : 0.055), 9.5, multiSlot ? 13.5 : 15.5);
+        var titleFt = CreateText(title, titleSize, new SolidColorBrush(multiSlot ? borderColor : WpfColor.FromArgb(245, 240, 248, 255)), HudTypeface);
+        dc.DrawText(titleFt, new WpfPoint(rect.Left + 2, rect.Top - titleFt.Height - 6));
 
         if (!string.IsNullOrEmpty(badge))
         {
-            var badgeFt = CreateText(badge, Math.Max(9.5, titleSize - 2), new SolidColorBrush(borderColor), HudTypeface);
-            dc.DrawText(badgeFt, new WpfPoint(rect.Right - badgeFt.Width - 2, rect.Top - badgeFt.Height - 7));
+            double badgeSize = Math.Max(8.5, titleSize - (multiSlot ? 1.5 : 2));
+            var badgeFt = CreateText(badge, badgeSize, new SolidColorBrush(multiSlot ? WpfColor.FromArgb(235, 232, 242, 255) : borderColor), HudTypeface);
+            if (titleFt.Width + badgeFt.Width + 6 <= rect.Width)
+                dc.DrawText(badgeFt, new WpfPoint(rect.Right - badgeFt.Width - 2, rect.Top - badgeFt.Height - 6));
+            else if (rect.Width >= 90)
+                dc.DrawText(badgeFt, new WpfPoint(rect.Right - badgeFt.Width - 2, rect.Bottom + 3));
         }
     }
 

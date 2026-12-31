@@ -79,6 +79,10 @@ public sealed partial class GamesViewModel
     private PuyoEngine? _puyoEngine;
     private PuyoEngine? _puyoAiEngine;
     private PuyoAiPlayer? _puyoAiPlayer;
+    private readonly PuyoEngine?[] _puyoAiEngines = new PuyoEngine?[MaxOpponentSlots];
+    private readonly PuyoAiPlayer?[] _puyoAiPlayers = new PuyoAiPlayer?[MaxOpponentSlots];
+    private readonly PuyoSnapshot?[] _cachedPuyoOpps = new PuyoSnapshot?[MaxOpponentSlots];
+    private readonly int[] _puyoOppRanks = new int[MaxOpponentSlots];
     private PuyoAiPlayer? _puyoAutoPlay;
     private PuyoSnapshot? _cachedPuyoLeft;
     private PuyoSnapshot? _cachedPuyoRight;
@@ -90,6 +94,10 @@ public sealed partial class GamesViewModel
     private ColumnsEngine? _columnsEngine;
     private ColumnsEngine? _columnsAiEngine;
     private ColumnsAiPlayer? _columnsAiPlayer;
+    private readonly ColumnsEngine?[] _columnsAiEngines = new ColumnsEngine?[MaxOpponentSlots];
+    private readonly ColumnsAiPlayer?[] _columnsAiPlayers = new ColumnsAiPlayer?[MaxOpponentSlots];
+    private readonly ColumnsSnapshot?[] _cachedColumnsOpps = new ColumnsSnapshot?[MaxOpponentSlots];
+    private readonly int[] _columnsOppRanks = new int[MaxOpponentSlots];
     private ColumnsAiPlayer? _columnsAutoPlay;
     private ColumnsSnapshot? _cachedColumnsLeft;
     private ColumnsSnapshot? _cachedColumnsRight;
@@ -166,7 +174,10 @@ public sealed partial class GamesViewModel
                 OnPropertyChanged(nameof(IsColumnsSelected));
                 OnPropertyChanged(nameof(IsSnakeSelected));
                 OnPropertyChanged(nameof(Is2048Selected));
+                OnPropertyChanged(nameof(IsMultiAiGameSelected));
                 OnPropertyChanged(nameof(IsFallingGameSelected));
+                OnPropertyChanged(nameof(ShowGarbageModeInLobby));
+                OnPropertyChanged(nameof(ShowAttackTargetInLobby));
                 OnPropertyChanged(nameof(ShowTetrisStage));
                 OnPropertyChanged(nameof(ShowGomokuStage));
                 OnPropertyChanged(nameof(ShowPuyoStage));
@@ -192,6 +203,7 @@ public sealed partial class GamesViewModel
     public bool IsGomokuSelected => SelectedGameKind == GameKind.Gomoku;
     public bool IsPuyoSelected => SelectedGameKind == GameKind.Puyo;
     public bool IsColumnsSelected => SelectedGameKind == GameKind.Columns;
+    public bool IsMultiAiGameSelected => SelectedGameKind is GameKind.Tetris or GameKind.Puyo or GameKind.Columns;
     public bool IsFallingGameSelected => SelectedGameKind != GameKind.Gomoku;
 
     public bool ShowTetrisStage => IsInMatch && _activeGameKind == GameKind.Tetris;
@@ -223,8 +235,14 @@ public sealed partial class GamesViewModel
             {
                 _activeAiDiff = value;
                 if (_aiPlayer is not null) _aiPlayer.Difficulty = value;
+                for (int i = 0; i < _aiPlayers.Length; i++)
+                    if (_aiPlayers[i] is not null) _aiPlayers[i]!.Difficulty = value;
                 if (_puyoAiPlayer is not null) _puyoAiPlayer.Difficulty = value;
+                for (int i = 0; i < _puyoAiPlayers.Length; i++)
+                    if (_puyoAiPlayers[i] is not null) _puyoAiPlayers[i]!.Difficulty = value;
                 if (_columnsAiPlayer is not null) _columnsAiPlayer.Difficulty = value;
+                for (int i = 0; i < _columnsAiPlayers.Length; i++)
+                    if (_columnsAiPlayers[i] is not null) _columnsAiPlayers[i]!.Difficulty = value;
                 if (_snakeEngine is not null) _snakeEngine.AiDifficulty = value;
                 if (_g2048AiPlayer is not null) _g2048AiPlayer.Difficulty = value;
                 OnPropertyChanged();
@@ -349,6 +367,9 @@ public sealed partial class GamesViewModel
     public event Action<bool, int, WpfColor>? PuyoAttackBeamVisual;
     public event Action<WpfColor, WpfColor>? PuyoOffsetClashVisual;
     public event Action<int>? PuyoPreviewVfxVisual;
+    public event Action<int>? PuyoSlotLockVisual;
+    public event Action<int, PuyoClearEvent, int, int>? PuyoSlotChainPopVisual;
+    public event Action<int, int, int, WpfColor>? PuyoSlotAttackBeamVisual;
 
     public event Action<bool>? ColumnsCycleVisual;
     public event Action<bool, ColumnsPieceState>? ColumnsHardDropVisual;
@@ -356,6 +377,9 @@ public sealed partial class GamesViewModel
     public event Action<bool, int>? ColumnsStoneRiseVisual;
     public event Action<bool, int, WpfColor>? ColumnsAttackBeamVisual;
     public event Action<int>? ColumnsPreviewVfxVisual;
+    public event Action<int, ColumnsClearEvent, int, int>? ColumnsSlotClearVisual;
+    public event Action<int, int>? ColumnsSlotStoneRiseVisual;
+    public event Action<int, int, int, WpfColor>? ColumnsSlotAttackBeamVisual;
 
     public ICommand SelectGameCommand { get; private set; } = null!;
     public ICommand GomokuUndoCommand { get; private set; } = null!;
@@ -376,6 +400,67 @@ public sealed partial class GamesViewModel
     public PuyoSnapshot? GetPuyoRightSnapshot() => _cachedPuyoRight;
     public ColumnsSnapshot? GetColumnsLeftSnapshot() => _cachedColumnsLeft;
     public ColumnsSnapshot? GetColumnsRightSnapshot() => _cachedColumnsRight;
+
+    public PuyoSnapshot? GetPuyoSlotSnapshot(int slot)
+    {
+        if (slot == 0) return _cachedPuyoLeft;
+        if (_isPvp) return slot == 1 ? _remotePuyoSnap : null;
+        int idx = slot - 1;
+        return idx >= 0 && idx < MaxOpponentSlots ? _cachedPuyoOpps[idx] : null;
+    }
+
+    public ColumnsSnapshot? GetColumnsSlotSnapshot(int slot)
+    {
+        if (slot == 0) return _cachedColumnsLeft;
+        if (_isPvp) return slot == 1 ? _remoteColumnsSnap : null;
+        int idx = slot - 1;
+        return idx >= 0 && idx < MaxOpponentSlots ? _cachedColumnsOpps[idx] : null;
+    }
+
+    public string GetMultiSlotTitle(int slot)
+    {
+        if (slot == 0) return LocalTitle;
+        if (_isPvp) return slot == 1 ? _activeOpponentName : string.Empty;
+        int idx = slot - 1;
+        if (idx < 0 || idx >= _activeOpponentCount) return string.Empty;
+        return $"{_oppNames[idx]} ({GetAiLabel(_activeAiDiff)})";
+    }
+
+    public string GetPuyoSlotBadge(int slot)
+    {
+        if (slot == 0) return _localRank > 0 ? $"#{_localRank}" : string.Empty;
+        if (_isPvp) return slot == 1 ? "PVP" : string.Empty;
+        int idx = slot - 1;
+        if (idx < 0 || idx >= _activeOpponentCount) return string.Empty;
+        return _puyoOppRanks[idx] > 0 ? $"#{_puyoOppRanks[idx]}" : "AI";
+    }
+
+    public string GetPuyoSlotOverlay(int slot)
+    {
+        if (slot == 0) return LeftStatusOverlay;
+        if (_isPvp) return slot == 1 ? RightStatusOverlay : string.Empty;
+        int idx = slot - 1;
+        if (idx < 0 || idx >= _activeOpponentCount) return string.Empty;
+        return _puyoOppRanks[idx] > 0 ? LocalizationService.Instance.Format("Games.KoRankBadge", _puyoOppRanks[idx]) : string.Empty;
+    }
+
+    public string GetColumnsSlotBadge(int slot)
+    {
+        if (slot == 0) return _localRank > 0 ? $"#{_localRank}" : string.Empty;
+        if (_isPvp) return slot == 1 ? "PVP" : string.Empty;
+        int idx = slot - 1;
+        if (idx < 0 || idx >= _activeOpponentCount) return string.Empty;
+        return _columnsOppRanks[idx] > 0 ? $"#{_columnsOppRanks[idx]}" : "AI";
+    }
+
+    public string GetColumnsSlotOverlay(int slot)
+    {
+        if (slot == 0) return LeftStatusOverlay;
+        if (_isPvp) return slot == 1 ? RightStatusOverlay : string.Empty;
+        int idx = slot - 1;
+        if (idx < 0 || idx >= _activeOpponentCount) return string.Empty;
+        return _columnsOppRanks[idx] > 0 ? LocalizationService.Instance.Format("Games.KoRankBadge", _columnsOppRanks[idx]) : string.Empty;
+    }
 
     private int GetActiveStatsWidth() => SelectedGameKind switch
     {
@@ -463,37 +548,53 @@ public sealed partial class GamesViewModel
             }
             else if (kind == GameKind.Puyo)
             {
+                Array.Clear(_puyoAiEngines);
+                Array.Clear(_puyoAiPlayers);
+                Array.Clear(_cachedPuyoOpps);
+                Array.Clear(_puyoOppRanks);
+                _localRank = 0;
+                if (_isPvp) _activeOpponentCount = 1;
+
                 _activePuyoColors = Math.Clamp(extra.ColorCount, 4, 5);
-                var cfg = new PuyoConfig(6, 12, _activePuyoColors, startLevel, seed);
+                var cfg = new PuyoConfig(6, 12, _activePuyoColors, startLevel, seed, _isPvp ? GameGarbageMode.Colored : _activeGarbageMode);
                 _puyoEngine = new PuyoEngine(cfg);
                 _puyoAutoPlay = new PuyoAiPlayer(_puyoEngine, LocalAiPlayDifficulty, seed ^ 0x99);
-                _puyoEngine.PairLocked += _ => PuyoLockVisual?.Invoke(true);
+                _puyoEngine.PairLocked += _ => { PuyoLockVisual?.Invoke(true); PuyoSlotLockVisual?.Invoke(0); };
                 _puyoEngine.ChainPopped += OnPuyoLocalChainPopped;
                 _puyoEngine.AttackGenerated += OnPuyoLocalAttack;
                 _puyoEngine.GarbageOffset += _ => PuyoOffsetClashVisual?.Invoke(WpfColor.FromRgb(0, 224, 255), WpfColor.FromRgb(255, 65, 165));
-                _puyoEngine.GameOverTriggered += () => _dispatcher.BeginInvoke(() => FinishMultiGameMatch(localWon: false));
+                _puyoEngine.GameOverTriggered += () => _dispatcher.BeginInvoke(OnPuyoLocalGameOver);
 
                 if (_isAiEnabledInMatch && !_isPvp)
                 {
-                    _puyoAiEngine = new PuyoEngine(cfg with { Seed = seed ^ 0x41B7 });
-                    _puyoAiEngine.PairLocked += _ => PuyoLockVisual?.Invoke(false);
-                    _puyoAiEngine.ChainPopped += ev => PuyoChainPopVisual?.Invoke(false, ev, 6, 12);
-                    _puyoAiEngine.AttackGenerated += (atk, c) =>
+                    int count = Math.Clamp(_activeOpponentCount, 1, MaxOpponentSlots);
+                    for (int i = 0; i < count; i++)
                     {
-                        if (SessionState == GameSessionState.Playing && atk > 0)
+                        int slotIdx = i;
+                        int visualSlot = i + 1;
+                        var eng = new PuyoEngine(cfg with { Seed = seed ^ (0x41B7 + i * 0x1735) });
+                        eng.PairLocked += _ => { if (slotIdx == 0) PuyoLockVisual?.Invoke(false); PuyoSlotLockVisual?.Invoke(visualSlot); };
+                        eng.ChainPopped += ev => { if (slotIdx == 0) PuyoChainPopVisual?.Invoke(false, ev, 6, 12); PuyoSlotChainPopVisual?.Invoke(visualSlot, ev, 6, 12); };
+                        eng.AttackGenerated += (atk, c) =>
                         {
-                            PuyoAttackBeamVisual?.Invoke(false, atk, PuyoAccentColor(c));
-                            _puyoEngine?.ReceiveGarbage(atk);
-                        }
-                    };
-                    _puyoAiEngine.GameOverTriggered += () => _dispatcher.BeginInvoke(() => FinishMultiGameMatch(localWon: true));
-                    _puyoAiPlayer = new PuyoAiPlayer(_puyoAiEngine, _activeAiDiff, seed ^ 0x17);
-                    _puyoAiPlayer.Reset();
+                            if (SessionState == GameSessionState.Playing && atk > 0)
+                                RoutePuyoAttack(visualSlot, atk, c);
+                        };
+                        eng.GameOverTriggered += () => _dispatcher.BeginInvoke(() => OnPuyoAiGameOver(slotIdx));
+                        var aiP = new PuyoAiPlayer(eng, _activeAiDiff, seed ^ (0x17 + i * 0x9E37), initialStaggerMs: i * 85);
+                        aiP.Reset();
+                        _puyoAiEngines[i] = eng;
+                        _puyoAiPlayers[i] = aiP;
+                        _cachedPuyoOpps[i] = eng.CreateSnapshot();
+                    }
+                    _puyoAiEngine = _puyoAiEngines[0];
+                    _puyoAiPlayer = _puyoAiPlayers[0];
                 }
 
                 _remotePuyoSnap = _isPvp ? new PuyoSnapshot(6, 12, new byte[72], null, [], PuyoPhase.Falling, null, 0, 0, 0, 0, startLevel, 0, false, false) : null;
                 _cachedPuyoLeft = _puyoEngine.CreateSnapshot();
                 _cachedPuyoRight = _puyoAiEngine?.CreateSnapshot() ?? _remotePuyoSnap;
+                if (_isPvp) _cachedPuyoOpps[0] = _remotePuyoSnap;
             }
             else if (kind is GameKind.Snake or GameKind.Game2048)
             {
@@ -501,43 +602,67 @@ public sealed partial class GamesViewModel
             }
             else if (kind == GameKind.Columns)
             {
+                Array.Clear(_columnsAiEngines);
+                Array.Clear(_columnsAiPlayers);
+                Array.Clear(_cachedColumnsOpps);
+                Array.Clear(_columnsOppRanks);
+                _localRank = 0;
+                if (_isPvp) _activeOpponentCount = 1;
+
                 _activeColumnsWidth = Math.Clamp(boardWidth, 6, 14);
                 _activeColumnsHeight = Math.Clamp(extra.BoardHeight > 0 ? extra.BoardHeight : GetSelectedColumnsPreset().Height, 8, 16);
                 _activeColumnsColors = Math.Clamp(extra.ColorCount, 5, 6);
                 _activeMagicGem = extra.EnableMagicGem;
                 _activeColumnsShapeMode = (ColumnsPieceShapeMode)extra.PieceShapeMode;
-                var cfg = new ColumnsConfig(_activeColumnsWidth, _activeColumnsHeight, _activeColumnsColors, startLevel, seed, _activeMagicGem, _activeColumnsShapeMode);
+                var cfg = new ColumnsConfig(_activeColumnsWidth, _activeColumnsHeight, _activeColumnsColors, startLevel, seed, _activeMagicGem, _activeColumnsShapeMode, _isPvp ? GameGarbageMode.Colored : _activeGarbageMode);
                 _columnsEngine = new ColumnsEngine(cfg);
                 _columnsAutoPlay = new ColumnsAiPlayer(_columnsEngine, LocalAiPlayDifficulty, seed ^ 0x77);
                 _columnsEngine.PieceCycled += _ => ColumnsCycleVisual?.Invoke(true);
                 _columnsEngine.MatchCleared += OnColumnsLocalMatchCleared;
                 _columnsEngine.AttackGenerated += OnColumnsLocalAttack;
-                _columnsEngine.GarbageRowsRisen += rows => ColumnsStoneRiseVisual?.Invoke(true, rows);
-                _columnsEngine.GameOverTriggered += () => _dispatcher.BeginInvoke(() => FinishMultiGameMatch(localWon: false));
+                _columnsEngine.GarbageRowsRisen += rows => { ColumnsStoneRiseVisual?.Invoke(true, rows); ColumnsSlotStoneRiseVisual?.Invoke(0, rows); };
+                _columnsEngine.GameOverTriggered += () => _dispatcher.BeginInvoke(OnColumnsLocalGameOver);
 
                 if (_isAiEnabledInMatch && !_isPvp)
                 {
-                    _columnsAiEngine = new ColumnsEngine(cfg with { Seed = seed ^ 0x62C9 });
-                    _columnsAiEngine.MatchCleared += ev => ColumnsClearVisual?.Invoke(false, ev, _activeColumnsWidth, _activeColumnsHeight);
-                    _columnsAiEngine.GarbageRowsRisen += rows => ColumnsStoneRiseVisual?.Invoke(false, rows);
-                    _columnsAiEngine.AttackGenerated += (rows, c) =>
+                    int count = Math.Clamp(_activeOpponentCount, 1, MaxOpponentSlots);
+                    for (int i = 0; i < count; i++)
                     {
-                        if (SessionState == GameSessionState.Playing && rows > 0)
+                        int slotIdx = i;
+                        int visualSlot = i + 1;
+                        var eng = new ColumnsEngine(cfg with { Seed = seed ^ (0x62C9 + i * 0x1B93) });
+                        eng.MatchCleared += ev => { if (slotIdx == 0) ColumnsClearVisual?.Invoke(false, ev, _activeColumnsWidth, _activeColumnsHeight); ColumnsSlotClearVisual?.Invoke(visualSlot, ev, _activeColumnsWidth, _activeColumnsHeight); };
+                        eng.GarbageRowsRisen += rows => { if (slotIdx == 0) ColumnsStoneRiseVisual?.Invoke(false, rows); ColumnsSlotStoneRiseVisual?.Invoke(visualSlot, rows); };
+                        eng.AttackGenerated += (rows, c) =>
                         {
-                            ColumnsAttackBeamVisual?.Invoke(false, rows, ColumnsAccentColor(c));
-                            _columnsEngine?.ReceiveGarbageRows(rows);
-                        }
-                    };
-                    _columnsAiEngine.GameOverTriggered += () => _dispatcher.BeginInvoke(() => FinishMultiGameMatch(localWon: true));
-                    _columnsAiPlayer = new ColumnsAiPlayer(_columnsAiEngine, _activeAiDiff, seed ^ 0x29);
-                    _columnsAiPlayer.Reset();
+                            if (SessionState == GameSessionState.Playing && rows > 0)
+                                RouteColumnsAttack(visualSlot, rows, c);
+                        };
+                        eng.GameOverTriggered += () => _dispatcher.BeginInvoke(() => OnColumnsAiGameOver(slotIdx));
+                        var aiP = new ColumnsAiPlayer(eng, _activeAiDiff, seed ^ (0x29 + i * 0x9E37), initialStaggerMs: i * 85);
+                        aiP.Reset();
+                        _columnsAiEngines[i] = eng;
+                        _columnsAiPlayers[i] = aiP;
+                        _cachedColumnsOpps[i] = eng.CreateSnapshot();
+                    }
+                    _columnsAiEngine = _columnsAiEngines[0];
+                    _columnsAiPlayer = _columnsAiPlayers[0];
                 }
 
                 _remoteColumnsSnap = _isPvp ? new ColumnsSnapshot(_activeColumnsWidth, _activeColumnsHeight, new byte[_activeColumnsWidth * _activeColumnsHeight], null, [], ColumnsPhase.Falling, null, 0, 0, 0, 0, startLevel, 0, false, false) : null;
                 _cachedColumnsLeft = _columnsEngine.CreateSnapshot();
                 _cachedColumnsRight = _columnsAiEngine?.CreateSnapshot() ?? _remoteColumnsSnap;
+                if (_isPvp) _cachedColumnsOpps[0] = _remoteColumnsSnap;
             }
         }
+
+        // 3~4 player Puyo / Columns default to 1:1 Equal mode so the canvas picks the largest optimal grid/row!
+        if (!_isPvp && kind is GameKind.Puyo or GameKind.Columns && _activeOpponentCount >= 2)
+            SelectedLayoutRatio = GameLayoutRatio.Equal;
+
+        OnPropertyChanged(nameof(ShowAttackTargetSelector));
+        OnPropertyChanged(nameof(ActivePuyoParticipantCount));
+        OnPropertyChanged(nameof(ActiveColumnsParticipantCount));
 
         _usedLocalAutoPlay = EnableLocalAiPlay;
         _matchRecorded = false;
@@ -630,9 +755,22 @@ public sealed partial class GamesViewModel
                 }
                 else _puyoEngine.Tick(deltaMs);
 
-                _puyoAiPlayer?.Tick(deltaMs);
+                if (_isAiEnabledInMatch && !_isPvp)
+                {
+                    for (int i = 0; i < _activeOpponentCount; i++)
+                    {
+                        if (_puyoAiEngines[i] is { IsGameOver: false })
+                            _puyoAiPlayers[i]?.Tick(deltaMs);
+                        _cachedPuyoOpps[i] = _puyoAiEngines[i]?.CreateSnapshot();
+                    }
+                    rs = _cachedPuyoOpps[0];
+                }
+                else
+                {
+                    rs = _remotePuyoSnap;
+                    if (_isPvp) _cachedPuyoOpps[0] = _remotePuyoSnap;
+                }
                 ls = _puyoEngine.CreateSnapshot();
-                rs = _isAiEnabledInMatch ? _puyoAiEngine?.CreateSnapshot() : _remotePuyoSnap;
                 _cachedPuyoLeft = ls;
                 _cachedPuyoRight = rs;
             }
@@ -679,9 +817,22 @@ public sealed partial class GamesViewModel
                 }
                 else _columnsEngine.Tick(deltaMs);
 
-                _columnsAiPlayer?.Tick(deltaMs);
+                if (_isAiEnabledInMatch && !_isPvp)
+                {
+                    for (int i = 0; i < _activeOpponentCount; i++)
+                    {
+                        if (_columnsAiEngines[i] is { IsGameOver: false })
+                            _columnsAiPlayers[i]?.Tick(deltaMs);
+                        _cachedColumnsOpps[i] = _columnsAiEngines[i]?.CreateSnapshot();
+                    }
+                    rs = _cachedColumnsOpps[0];
+                }
+                else
+                {
+                    rs = _remoteColumnsSnap;
+                    if (_isPvp) _cachedColumnsOpps[0] = _remoteColumnsSnap;
+                }
                 ls = _columnsEngine.CreateSnapshot();
-                rs = _isAiEnabledInMatch ? _columnsAiEngine?.CreateSnapshot() : _remoteColumnsSnap;
                 _cachedColumnsLeft = ls;
                 _cachedColumnsRight = rs;
             }
@@ -910,9 +1061,119 @@ public sealed partial class GamesViewModel
         _dispatcher.BeginInvoke(() => FinishMultiGameMatch(localWon, isDraw: winner == GomokuStone.Empty));
     }
 
+    private List<int> SelectPuyoTargets(int fromSlot)
+    {
+        var alive = new List<int>(4);
+        if (fromSlot != 0 && _puyoEngine is { IsGameOver: false }) alive.Add(0);
+        for (int i = 0; i < _activeOpponentCount; i++)
+            if (i + 1 != fromSlot && _puyoAiEngines[i] is { IsGameOver: false }) alive.Add(i + 1);
+        return PickTargetsByMode(alive, s => s == 0 ? (_puyoEngine?.Score ?? 0) : (_puyoAiEngines[s - 1]?.Score ?? 0));
+    }
+
+    private List<int> SelectColumnsTargets(int fromSlot)
+    {
+        var alive = new List<int>(4);
+        if (fromSlot != 0 && _columnsEngine is { IsGameOver: false }) alive.Add(0);
+        for (int i = 0; i < _activeOpponentCount; i++)
+            if (i + 1 != fromSlot && _columnsAiEngines[i] is { IsGameOver: false }) alive.Add(i + 1);
+        return PickTargetsByMode(alive, s => s == 0 ? (_columnsEngine?.Score ?? 0) : (_columnsAiEngines[s - 1]?.Score ?? 0));
+    }
+
+    private List<int> PickTargetsByMode(List<int> alive, Func<int, int> getScore)
+    {
+        if (alive.Count == 0) return alive;
+        return SelectedAttackTargetMode switch
+        {
+            GameAttackTargetMode.RandomAlive => [alive[_hintRng.Next(alive.Count)]],
+            GameAttackTargetMode.TopScore => [alive.OrderByDescending(getScore).First()],
+            _ => alive
+        };
+    }
+
+    private void RoutePuyoAttack(int fromSlot, int atk, byte colorId)
+    {
+        if (atk <= 0 || !_activeGarbageAttacksEnabled) return;
+        var col = PuyoAccentColor(colorId);
+        foreach (int tgt in SelectPuyoTargets(fromSlot))
+        {
+            PuyoSlotAttackBeamVisual?.Invoke(fromSlot, tgt, atk, col);
+            if (fromSlot == 0 && tgt == 1) PuyoAttackBeamVisual?.Invoke(true, atk, col);
+            else if (fromSlot == 1 && tgt == 0) PuyoAttackBeamVisual?.Invoke(false, atk, col);
+            if (tgt == 0) _puyoEngine?.ReceiveGarbage(atk);
+            else _puyoAiEngines[tgt - 1]?.ReceiveGarbage(atk);
+        }
+    }
+
+    private void RouteColumnsAttack(int fromSlot, int rows, byte colorId)
+    {
+        if (rows <= 0 || !_activeGarbageAttacksEnabled) return;
+        var col = ColumnsAccentColor(colorId);
+        foreach (int tgt in SelectColumnsTargets(fromSlot))
+        {
+            ColumnsSlotAttackBeamVisual?.Invoke(fromSlot, tgt, rows, col);
+            if (fromSlot == 0 && tgt == 1) ColumnsAttackBeamVisual?.Invoke(true, rows, col);
+            else if (fromSlot == 1 && tgt == 0) ColumnsAttackBeamVisual?.Invoke(false, rows, col);
+            if (tgt == 0) _columnsEngine?.ReceiveGarbageRows(rows);
+            else _columnsAiEngines[tgt - 1]?.ReceiveGarbageRows(rows);
+        }
+    }
+
+    private void OnPuyoLocalGameOver()
+    {
+        if (SessionState == GameSessionState.Ended) return;
+        int alive = 0;
+        for (int i = 0; i < _activeOpponentCount; i++) if (_puyoAiEngines[i] is { IsGameOver: false }) alive++;
+        _localRank = _isPvp ? 2 : Math.Max(1, alive + 1);
+        for (int i = 0; i < _puyoAiEngines.Length; i++) _puyoAiEngines[i]?.Stop();
+        FinishMultiGameMatch(localWon: false);
+    }
+
+    private void OnPuyoAiGameOver(int slotIdx)
+    {
+        if (SessionState == GameSessionState.Ended) return;
+        if (_puyoOppRanks[slotIdx] == 0)
+        {
+            int alive = _puyoEngine is { IsGameOver: false } ? 1 : 0;
+            for (int i = 0; i < _activeOpponentCount; i++) if (_puyoAiEngines[i] is { IsGameOver: false }) alive++;
+            _puyoOppRanks[slotIdx] = Math.Max(2, alive + 1);
+        }
+        _cachedPuyoOpps[slotIdx] = _puyoAiEngines[slotIdx]?.CreateSnapshot();
+        if (slotIdx == 0) _cachedPuyoRight = _cachedPuyoOpps[0];
+        bool anyAlive = false;
+        for (int i = 0; i < _activeOpponentCount; i++) if (_puyoAiEngines[i] is { IsGameOver: false }) { anyAlive = true; break; }
+        if (!anyAlive) { _localRank = 1; _puyoEngine?.Stop(); FinishMultiGameMatch(localWon: true); }
+    }
+
+    private void OnColumnsLocalGameOver()
+    {
+        if (SessionState == GameSessionState.Ended) return;
+        int alive = 0;
+        for (int i = 0; i < _activeOpponentCount; i++) if (_columnsAiEngines[i] is { IsGameOver: false }) alive++;
+        _localRank = _isPvp ? 2 : Math.Max(1, alive + 1);
+        for (int i = 0; i < _columnsAiEngines.Length; i++) _columnsAiEngines[i]?.Stop();
+        FinishMultiGameMatch(localWon: false);
+    }
+
+    private void OnColumnsAiGameOver(int slotIdx)
+    {
+        if (SessionState == GameSessionState.Ended) return;
+        if (_columnsOppRanks[slotIdx] == 0)
+        {
+            int alive = _columnsEngine is { IsGameOver: false } ? 1 : 0;
+            for (int i = 0; i < _activeOpponentCount; i++) if (_columnsAiEngines[i] is { IsGameOver: false }) alive++;
+            _columnsOppRanks[slotIdx] = Math.Max(2, alive + 1);
+        }
+        _cachedColumnsOpps[slotIdx] = _columnsAiEngines[slotIdx]?.CreateSnapshot();
+        if (slotIdx == 0) _cachedColumnsRight = _cachedColumnsOpps[0];
+        bool anyAlive = false;
+        for (int i = 0; i < _activeOpponentCount; i++) if (_columnsAiEngines[i] is { IsGameOver: false }) { anyAlive = true; break; }
+        if (!anyAlive) { _localRank = 1; _columnsEngine?.Stop(); FinishMultiGameMatch(localWon: true); }
+    }
+
     private void OnPuyoLocalChainPopped(PuyoClearEvent ev)
     {
         PuyoChainPopVisual?.Invoke(true, ev, 6, 12);
+        PuyoSlotChainPopVisual?.Invoke(0, ev, 6, 12);
         if (_isPvp && _activeOpponentId is not null && _activeMatchId is not null)
         {
             _engine.SendGameEvent(_activeOpponentId, new GameEventPayload
@@ -930,18 +1191,19 @@ public sealed partial class GamesViewModel
         if (_isPvp && _activeOpponentId is not null && _activeMatchId is not null)
         {
             PuyoAttackBeamVisual?.Invoke(true, atk, PuyoAccentColor(colorId));
+            PuyoSlotAttackBeamVisual?.Invoke(0, 1, atk, PuyoAccentColor(colorId));
             _engine.SendGameAttack(_activeOpponentId, new GameAttackPayload { MatchId = _activeMatchId, Lines = atk, AccentColorId = colorId });
         }
-        else if (_isAiEnabledInMatch && _puyoAiEngine is not null)
+        else if (_isAiEnabledInMatch)
         {
-            PuyoAttackBeamVisual?.Invoke(true, atk, PuyoAccentColor(colorId));
-            _puyoAiEngine.ReceiveGarbage(atk);
+            RoutePuyoAttack(0, atk, colorId);
         }
     }
 
     private void OnColumnsLocalMatchCleared(ColumnsClearEvent ev)
     {
         ColumnsClearVisual?.Invoke(true, ev, _activeColumnsWidth, _activeColumnsHeight);
+        ColumnsSlotClearVisual?.Invoke(0, ev, _activeColumnsWidth, _activeColumnsHeight);
         if (_isPvp && _activeOpponentId is not null && _activeMatchId is not null)
         {
             _engine.SendGameEvent(_activeOpponentId, new GameEventPayload
@@ -960,12 +1222,12 @@ public sealed partial class GamesViewModel
         if (_isPvp && _activeOpponentId is not null && _activeMatchId is not null)
         {
             ColumnsAttackBeamVisual?.Invoke(true, rows, ColumnsAccentColor(colorId));
+            ColumnsSlotAttackBeamVisual?.Invoke(0, 1, rows, ColumnsAccentColor(colorId));
             _engine.SendGameAttack(_activeOpponentId, new GameAttackPayload { MatchId = _activeMatchId, Lines = rows, AccentColorId = colorId });
         }
-        else if (_isAiEnabledInMatch && _columnsAiEngine is not null)
+        else if (_isAiEnabledInMatch)
         {
-            ColumnsAttackBeamVisual?.Invoke(true, rows, ColumnsAccentColor(colorId));
-            _columnsAiEngine.ReceiveGarbageRows(rows);
+            RouteColumnsAttack(0, rows, colorId);
         }
     }
 
@@ -995,13 +1257,17 @@ public sealed partial class GamesViewModel
         }
         else if (localWon)
         {
-            LeftStatusOverlay = LocalizationService.Instance["Games.YouWin"];
+            LeftStatusOverlay = _activeOpponentCount >= 2
+                ? LocalizationService.Instance.Format("Games.WinRankBadge", 1)
+                : LocalizationService.Instance["Games.YouWin"];
             RightStatusOverlay = LocalizationService.Instance["Games.OpponentLose"];
             StatusMessage = LocalizationService.Instance["Games.VictoryBanner"];
         }
         else
         {
-            LeftStatusOverlay = LocalizationService.Instance["Games.YouLose"];
+            LeftStatusOverlay = _activeOpponentCount >= 2 && _localRank > 0
+                ? LocalizationService.Instance.Format("Games.KoRankBadge", _localRank)
+                : LocalizationService.Instance["Games.YouLose"];
             RightStatusOverlay = LocalizationService.Instance["Games.OpponentWin"];
             StatusMessage = LocalizationService.Instance["Games.DefeatBanner"];
         }
@@ -1009,9 +1275,10 @@ public sealed partial class GamesViewModel
         if (!_matchRecorded)
         {
             _matchRecorded = true;
+            string aiTag = _activeOpponentCount > 1 ? $"{_activeOpponentCount}Ai{_activeAiDiff}" : $"Ai{_activeAiDiff}";
             string mode = _isPvp ? (_usedLocalAutoPlay ? "AutoPvp" : "Pvp")
-                : (_isAiEnabledInMatch ? (_usedLocalAutoPlay ? $"AutoAi{_activeAiDiff}" : $"Ai{_activeAiDiff}") : "Solo");
-            string? opp = _isPvp ? _activeOpponentName : (_isAiEnabledInMatch ? $"AI-{_activeAiDiff}" : null);
+                : (_isAiEnabledInMatch ? (_usedLocalAutoPlay ? $"Auto{aiTag}" : aiTag) : "Solo");
+            string? opp = _isPvp ? _activeOpponentName : (_isAiEnabledInMatch ? (_activeOpponentCount > 1 ? $"{_activeOpponentCount}×AI-{_activeAiDiff}" : $"AI-{_activeAiDiff}") : null);
             int widthKey = _activeGameKind switch
             {
                 GameKind.Gomoku => _activeGomokuSize,

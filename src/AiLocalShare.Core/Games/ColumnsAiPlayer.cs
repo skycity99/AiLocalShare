@@ -38,23 +38,26 @@ public sealed class ColumnsAiPlayer
     private int _cyclesDone;
     private Phase _phase;
     private double _cooldownMs;
+    private readonly double _initialStaggerMs;
 
     public TetrisAiDifficulty Difficulty { get; set; }
     public ColumnsAiStrategy CurrentStrategy { get; private set; } = ColumnsAiStrategy.Balanced;
 
-    public ColumnsAiPlayer(ColumnsEngine engine, TetrisAiDifficulty difficulty = TetrisAiDifficulty.Medium, int? seed = null)
+    public ColumnsAiPlayer(ColumnsEngine engine, TetrisAiDifficulty difficulty = TetrisAiDifficulty.Medium, int? seed = null, double initialStaggerMs = 0)
     {
         _engine = engine;
         Difficulty = difficulty;
+        _initialStaggerMs = Math.Max(0, initialStaggerMs);
         _rng = seed.HasValue ? new Random(seed.Value) : new Random();
     }
 
     public void Reset()
     {
+        _engine.SetSoftDrop(false);
         _plan = null;
         _cyclesDone = 0;
         _phase = Phase.Aligning;
-        _cooldownMs = 280;
+        _cooldownMs = 280 + _initialStaggerMs;
     }
 
     public void Tick(double deltaMs)
@@ -64,12 +67,14 @@ public sealed class ColumnsAiPlayer
 
         if (_engine.Phase != ColumnsPhase.Falling || !_engine.HasActivePiece || _engine.IsGameOver)
         {
+            _engine.SetSoftDrop(false);
             _plan = null;
             return;
         }
 
         if (_plan is null)
         {
+            _engine.SetSoftDrop(false);
             _plan = ChooseBestMove(_engine, Difficulty, _rng);
             CurrentStrategy = _plan.Value.Strategy;
             _cyclesDone = 0;
@@ -107,16 +112,19 @@ public sealed class ColumnsAiPlayer
                 return;
             }
             _phase = Phase.SoftDropping;
-            _cooldownMs = GetSoftDropMs();
+            _engine.SetSoftDrop(true, GetSoftDropMs());
+            _cooldownMs = 0;
             return;
         }
 
-        if (_engine.TryMove(0, 1, isSoftDrop: true))
+        // Smooth engine-driven soft drop (continuous FallProgress interpolation, zero jumping!)
+        if (!_engine.IsGrounded)
         {
-            _cooldownMs = GetSoftDropMs();
+            _engine.SetSoftDrop(true, GetSoftDropMs());
             return;
         }
 
+        _engine.SetSoftDrop(false);
         _plan = null;
         _engine.HardDrop();
         _cooldownMs = GetThinkDelayMs() * 0.7;

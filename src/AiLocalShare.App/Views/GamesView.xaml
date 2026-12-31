@@ -368,9 +368,60 @@
                                           Margin="0,0,0,12" Padding="10,6"/>
                             </StackPanel>
 
-                            <!-- AI Practice Toggle + Difficulty -->
+                            <!-- AI Opponent Count (Tetris / Puyo / Columns 1P~4P: 0/1/2/3 AI + Attack Target) -->
                             <Border Background="{DynamicResource BgPrimaryBrush}" BorderBrush="{DynamicResource BorderBrush}"
-                                    BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,0,12">
+                                    BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,0,12"
+                                    Visibility="{Binding IsMultiAiGameSelected, Converter={StaticResource BoolToVis}}">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,8">
+                                        <TextBlock Text="{Binding [Games.AiCountLabel], Source={x:Static loc:LocalizationService.Instance}}"
+                                                   FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                        <ComboBox ItemsSource="{Binding TetrisAiCountOptions}"
+                                                  SelectedValuePath="Count"
+                                                  SelectedValue="{Binding SelectedTetrisAiCount, Mode=TwoWay}"
+                                                  DisplayMemberPath="Label"
+                                                  HorizontalAlignment="Right" Width="170" Padding="8,4"/>
+                                    </Grid>
+                                    <StackPanel Visibility="{Binding IsTetrisAiEnabled, Converter={StaticResource BoolToVis}}">
+                                        <Grid Margin="0,0,0,8">
+                                            <TextBlock Text="{Binding [Games.AiDifficulty], Source={x:Static loc:LocalizationService.Instance}}"
+                                                       FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                            <ComboBox ItemsSource="{Binding AiDifficultyOptions}"
+                                                      SelectedValuePath="Difficulty"
+                                                      SelectedValue="{Binding SelectedAiDifficulty, Mode=TwoWay}"
+                                                      DisplayMemberPath="Label"
+                                                      HorizontalAlignment="Right" Width="170" Padding="8,4"/>
+                                        </Grid>
+                                    </StackPanel>
+                                    <CheckBox IsChecked="{Binding EnableGarbageAttacks, Mode=TwoWay}"
+                                              Foreground="{DynamicResource TextPrimaryBrush}"
+                                              Content="{Binding [Games.EnableAttacks], Source={x:Static loc:LocalizationService.Instance}}"
+                                              FontWeight="SemiBold" Margin="0,0,0,8"/>
+                                    <Grid Margin="0,0,0,8" Visibility="{Binding ShowAttackTargetInLobby, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="{Binding [Games.AttackTargetLabel], Source={x:Static loc:LocalizationService.Instance}}"
+                                                   FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                        <ComboBox ItemsSource="{Binding AttackTargetOptions}"
+                                                  SelectedValuePath="Mode"
+                                                  SelectedValue="{Binding SelectedAttackTargetMode, Mode=TwoWay}"
+                                                  DisplayMemberPath="Label"
+                                                  HorizontalAlignment="Right" Width="170" Padding="8,4"/>
+                                    </Grid>
+                                    <Grid Visibility="{Binding ShowGarbageModeInLobby, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="{Binding [Games.GarbageModeLabel], Source={x:Static loc:LocalizationService.Instance}}"
+                                                   FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                        <ComboBox ItemsSource="{Binding GarbageModeOptions}"
+                                                  SelectedValuePath="Mode"
+                                                  SelectedValue="{Binding SelectedGarbageMode, Mode=TwoWay}"
+                                                  DisplayMemberPath="Label"
+                                                  HorizontalAlignment="Right" Width="170" Padding="8,4"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- AI Practice Toggle + Difficulty (Gomoku / Snake / 2048) -->
+                            <Border Background="{DynamicResource BgPrimaryBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                                    BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,0,12"
+                                    Visibility="{Binding IsMultiAiGameSelected, Converter={StaticResource InvBoolToVis}}">
                                 <StackPanel>
                                     <CheckBox IsChecked="{Binding EnableAiPractice, Mode=TwoWay}"
                                               Foreground="{DynamicResource TextPrimaryBrush}"
@@ -821,6 +872,17 @@
                                       SelectedValue="{Binding LiveOpponentAiDifficulty, Mode=TwoWay}"
                                       DisplayMemberPath="Label"
                                       Width="82" Padding="6,2" FontSize="11.5" VerticalAlignment="Center"/>
+                        </StackPanel>
+
+                        <!-- Live Attack Target Selector (Tetris 3P/4P vs AI) -->
+                        <StackPanel Orientation="Horizontal" Margin="0,0,8,0" VerticalAlignment="Center"
+                                    Visibility="{Binding ShowAttackTargetSelector, Converter={StaticResource BoolToVis}}">
+                            <ComboBox ItemsSource="{Binding AttackTargetOptions}"
+                                      SelectedValuePath="Mode"
+                                      SelectedValue="{Binding SelectedAttackTargetMode, Mode=TwoWay}"
+                                      DisplayMemberPath="Label"
+                                      MinWidth="96" Padding="6,2" FontSize="11.5" VerticalAlignment="Center"
+                                      ToolTip="{Binding [Games.AttackTargetLabel], Source={x:Static loc:LocalizationService.Instance}}"/>
                         </StackPanel>
 
                         <!-- Gomoku Critical Threat Alert Toggle (default ON) -->

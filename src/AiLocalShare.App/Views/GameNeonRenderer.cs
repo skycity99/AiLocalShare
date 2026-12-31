@@ -106,6 +106,7 @@ public sealed class TetrisNeonCanvas : FrameworkElement
         public WpfColor Color;
         public int Lines;
         public bool TargetIsLeft;
+        public int TargetSlot;
     }
 
     private struct FloatingText
@@ -176,14 +177,67 @@ public sealed class TetrisNeonCanvas : FrameworkElement
     private double _rainbowFrameTimer;
     private double _levelShiftHue;
 
+    private const int MaxSlots = 4;
+    private static readonly WpfColor[] SlotBorderColors =
+    [
+        WpfColor.FromRgb(0, 224, 255),   // P0 (YOU) - Cyan
+        WpfColor.FromRgb(255, 62, 156),  // P1 (AI-1) - Neon Pink
+        WpfColor.FromRgb(58, 255, 128),  // P2 (AI-2) - Neon Lime
+        WpfColor.FromRgb(255, 200, 42)   // P3 (AI-3) - Amber Gold
+    ];
+
     private Rect _leftBoardRect;
     private Rect _rightBoardRect;
     private double _leftCellSize;
     private double _rightCellSize;
 
+    private readonly Rect[] _slotRects = new Rect[MaxSlots];
+    private readonly double[] _slotCellSizes = new double[MaxSlots];
+    private readonly double[] _slotShake = new double[MaxSlots];
+    private readonly double[] _slotDanger = new double[MaxSlots];
+    private readonly double[] _slotClear = new double[MaxSlots];
+    private readonly double[] _slotChromatic = new double[MaxSlots];
+    private readonly List<HardDropSlideAnim>[] _slotHardDropSlides = [new(4), new(4), new(4), new(4)];
+    private readonly Dictionary<uint, SolidColorBrush> _brushCache = new(256);
+    private readonly Dictionary<ulong, WpfPen> _penCache = new(256);
+
+    private SolidColorBrush GetCachedBrush(WpfColor c)
+    {
+        // Quantize alpha to 32 levels to bound cache size and eliminate per-frame GC stalls
+        byte qa = (byte)(c.A & 0xF8);
+        if (qa == 0 && c.A > 0) qa = 8;
+        uint key = ((uint)qa << 24) | ((uint)c.R << 16) | ((uint)c.G << 8) | c.B;
+        if (_brushCache.TryGetValue(key, out var cached)) return cached;
+        if (_brushCache.Count > 512) _brushCache.Clear();
+        var b = new SolidColorBrush(WpfColor.FromArgb(qa, c.R, c.G, c.B));
+        b.Freeze();
+        _brushCache[key] = b;
+        return b;
+    }
+
+    private WpfPen GetCachedPen(WpfColor c, double thickness, bool roundCap = false)
+    {
+        byte qa = (byte)(c.A & 0xF8);
+        if (qa == 0 && c.A > 0) qa = 8;
+        uint qt = (uint)Math.Clamp((int)Math.Round(thickness * 4), 1, 255);
+        ulong key = ((ulong)qa << 40) | ((ulong)c.R << 32) | ((ulong)c.G << 24) | ((ulong)c.B << 16) | (qt << 1) | (roundCap ? 1UL : 0UL);
+        if (_penCache.TryGetValue(key, out var cached)) return cached;
+        if (_penCache.Count > 512) _penCache.Clear();
+        var p = new WpfPen(GetCachedBrush(c), qt * 0.25);
+        if (roundCap) { p.StartLineCap = PenLineCap.Round; p.EndLineCap = PenLineCap.Round; }
+        p.Freeze();
+        _penCache[key] = p;
+        return p;
+    }
+
     // Live state pulled each frame via delegate
     public Func<TetrisSnapshot?>? LeftSnapshotProvider { get; set; }
     public Func<TetrisSnapshot?>? RightSnapshotProvider { get; set; }
+    public int PlayerCount { get; set; } = 1;
+    public Func<int, TetrisSnapshot?>? SlotSnapshotProvider { get; set; }
+    public Func<int, string>? SlotTitleProvider { get; set; }
+    public Func<int, string>? SlotBadgeProvider { get; set; }
+    public Func<int, string>? SlotOverlayProvider { get; set; }
     public bool ShowOpponent { get; set; } = true;
     public GameLayoutRatio LayoutRatio { get; set; } = GameLayoutRatio.FocusSelf;
     public string LeftTitle { get; set; } = "YOU";
@@ -579,7 +633,8 @@ public sealed class TetrisNeonCanvas : FrameworkElement
                 Duration = 0.30 + _rng.NextDouble() * 0.12,
                 Color = pal.Base,
                 Lines = lines,
-                TargetIsLeft = !fromLeftToRight
+                TargetIsLeft = !fromLeftToRight,
+                TargetSlot = fromLeftToRight ? 1 : 0
             });
         }
     }
@@ -777,6 +832,19 @@ public sealed class TetrisNeonCanvas : FrameworkElement
             s.ElapsedSec += dt;
             if (s.ElapsedSec >= s.DurationSec) _rightHardDropSlides.RemoveAt(i);
         }
+        for (int s = 0; s < MaxSlots; s++)
+        {
+            _slotShake[s] = Math.Max(0, _slotShake[s] - dt * 34);
+            _slotDanger[s] = Math.Max(0, _slotDanger[s] - dt * 2.1);
+            _slotClear[s] = Math.Max(0, _slotClear[s] - dt * 2.6);
+            _slotChromatic[s] = Math.Max(0, _slotChromatic[s] - dt * 32);
+            var list = _slotHardDropSlides[s];
+            for (int i = list.Count - 1; i >= 0; i--)
+            {
+                list[i].ElapsedSec += dt;
+                if (list[i].ElapsedSec >= list[i].DurationSec) list.RemoveAt(i);
+            }
+        }
 
         // Shatter particles
         for (int i = _particles.Count - 1; i >= 0; i--)
@@ -802,7 +870,12 @@ public sealed class TetrisNeonCanvas : FrameworkElement
             b.T += dt / b.Duration;
             if (b.T >= 1.0)
             {
-                if (b.TargetIsLeft) _leftDangerFlash = Math.Min(1.0, _leftDangerFlash + 0.4);
+                if (PlayerCount >= 3 && b.TargetSlot >= 0 && b.TargetSlot < MaxSlots)
+                {
+                    _slotDanger[b.TargetSlot] = Math.Min(1.0, _slotDanger[b.TargetSlot] + 0.42);
+                    _slotShake[b.TargetSlot] = Math.Min(12, _slotShake[b.TargetSlot] + 2.4 * Math.Clamp(ShakeIntensity, 0, 2));
+                }
+                else if (b.TargetIsLeft) _leftDangerFlash = Math.Min(1.0, _leftDangerFlash + 0.4);
                 else _rightDangerFlash = Math.Min(1.0, _rightDangerFlash + 0.4);
 
                 if (EnableSweepAndRings)
@@ -897,43 +970,81 @@ public sealed class TetrisNeonCanvas : FrameworkElement
         // 3. Drifting Background Geometric Shards
         DrawBackgroundShards(dc, w, h, frameHue);
 
-        // 4. Layout (Equal 1:1 vs Self Centered with Shrunk Opponent!)
-        var leftSnap = LeftSnapshotProvider?.Invoke();
-        var rightSnap = ShowOpponent ? RightSnapshotProvider?.Invoke() : null;
-        ComputeLayout(w, h, leftSnap, rightSnap);
-
-        // Soft aurora tint during Zone time-freeze!
-        if (leftSnap?.IsZoneActive == true)
+        // 4. Layout (1P/2P legacy vs Dynamic optimal 3P/4P multi-slot layout!)
+        int activeCount = Math.Clamp(PlayerCount, 1, MaxSlots);
+        if (activeCount >= 3 && SlotSnapshotProvider is not null)
         {
-            byte za = (byte)(28 + Math.Abs(Math.Sin(_clock.Elapsed.TotalSeconds * 4)) * 22);
-            dc.DrawRectangle(new SolidColorBrush(WpfColor.FromArgb(za, 255, 215, 70)), null, new Rect(0, 0, w, h));
+            var snaps = new TetrisSnapshot?[activeCount];
+            for (int i = 0; i < activeCount; i++) snaps[i] = SlotSnapshotProvider(i);
+            ComputeMultiSlotLayout(w, h, snaps, activeCount);
+
+            if (snaps[0]?.IsZoneActive == true)
+            {
+                byte za = (byte)(28 + Math.Abs(Math.Sin(_clock.Elapsed.TotalSeconds * 4)) * 22);
+                dc.DrawRectangle(new SolidColorBrush(WpfColor.FromArgb(za, 255, 215, 70)), null, new Rect(0, 0, w, h));
+            }
+
+            // Mirror slot 0 into _leftBoardRect so shared overlay helpers keep working cleanly
+            _leftBoardRect = _slotRects[0];
+            _leftCellSize = _slotCellSizes[0];
+            _rightBoardRect = activeCount > 1 ? _slotRects[1] : Rect.Empty;
+            _rightCellSize = activeCount > 1 ? _slotCellSizes[1] : 0;
+
+            for (int i = 0; i < activeCount; i++)
+            {
+                var snap = snaps[i];
+                if (snap is null || _slotRects[i].Width <= 1) continue;
+                double sx = (_rng.NextDouble() - 0.5) * _slotShake[i];
+                double sy = (_rng.NextDouble() - 0.5) * _slotShake[i];
+                var baseCol = i == 0 ? frameColor : SlotBorderColors[i];
+                var col = BlendColor(baseCol, WpfColor.FromRgb(255, 35, 70), _slotDanger[i]);
+                col = BlendColor(col, Colors.White, _slotClear[i] * 0.5);
+                string title = SlotTitleProvider?.Invoke(i) ?? (i == 0 ? LeftTitle : $"AI-{i}");
+                string badge = SlotBadgeProvider?.Invoke(i) ?? (i == 0 ? string.Empty : "AI");
+                string overlay = SlotOverlayProvider?.Invoke(i) ?? string.Empty;
+                bool isCompact = _slotCellSizes[i] < 16;
+                DrawBoard(dc, snap, _slotRects[i], _slotCellSizes[i], sx, sy, _slotChromatic[i], col, i == 0 ? horizonColor : baseCol, title, badge, overlay, isCompact, isLeftBoard: i == 0);
+            }
         }
-
-        // Emit soft neon drop-path trails whenever a falling piece steps downward
-        TrackActiveDropTrail(isLeft: true, leftSnap, ref _prevLeftActive);
-        TrackActiveDropTrail(isLeft: false, rightSnap, ref _prevRightActive);
-
-        // 5. Render Left Board (Self)
-        if (leftSnap is not null)
+        else
         {
-            double sx = (_rng.NextDouble() - 0.5) * _leftShake;
-            double sy = (_rng.NextDouble() - 0.5) * _leftShake;
-            var leftColor = BlendColor(frameColor, WpfColor.FromRgb(255, 35, 70), _leftDangerFlash);
-            leftColor = BlendColor(leftColor, Colors.White, _leftClearFlash * 0.55);
-            DrawBoard(dc, leftSnap, _leftBoardRect, _leftCellSize, sx, sy, _leftChromatic, leftColor, horizonColor, LeftTitle, string.Empty, LeftStatusOverlay, isCompact: false, isLeftBoard: true);
-        }
+            var leftSnap = LeftSnapshotProvider?.Invoke();
+            var rightSnap = ShowOpponent ? RightSnapshotProvider?.Invoke() : null;
+            ComputeLayout(w, h, leftSnap, rightSnap);
 
-        // 6. Render Right Board (Opponent / AI — NEVER hidden when active)
-        if (ShowOpponent && rightSnap is not null)
-        {
-            double sx = (_rng.NextDouble() - 0.5) * _rightShake;
-            double sy = (_rng.NextDouble() - 0.5) * _rightShake;
-            double oppHue = (frameHue + 185) % 360;
-            var oppBase = HsvToColor(oppHue, 0.85, 1.0);
-            var rightColor = BlendColor(oppBase, WpfColor.FromRgb(255, 35, 70), _rightDangerFlash);
-            rightColor = BlendColor(rightColor, Colors.White, _rightClearFlash * 0.5);
-            bool isCompact = LayoutRatio != GameLayoutRatio.Equal || _rightCellSize < 16;
-            DrawBoard(dc, rightSnap, _rightBoardRect, _rightCellSize, sx, sy, _rightChromatic, rightColor, frameColor, RightTitle, RightBadge, RightStatusOverlay, isCompact, isLeftBoard: false);
+            // Soft aurora tint during Zone time-freeze!
+            if (leftSnap?.IsZoneActive == true)
+            {
+                byte za = (byte)(28 + Math.Abs(Math.Sin(_clock.Elapsed.TotalSeconds * 4)) * 22);
+                dc.DrawRectangle(new SolidColorBrush(WpfColor.FromArgb(za, 255, 215, 70)), null, new Rect(0, 0, w, h));
+            }
+
+            // Emit soft neon drop-path trails whenever a falling piece steps downward
+            TrackActiveDropTrail(isLeft: true, leftSnap, ref _prevLeftActive);
+            TrackActiveDropTrail(isLeft: false, rightSnap, ref _prevRightActive);
+
+            // 5. Render Left Board (Self)
+            if (leftSnap is not null)
+            {
+                double sx = (_rng.NextDouble() - 0.5) * _leftShake;
+                double sy = (_rng.NextDouble() - 0.5) * _leftShake;
+                var leftColor = BlendColor(frameColor, WpfColor.FromRgb(255, 35, 70), _leftDangerFlash);
+                leftColor = BlendColor(leftColor, Colors.White, _leftClearFlash * 0.55);
+                DrawBoard(dc, leftSnap, _leftBoardRect, _leftCellSize, sx, sy, _leftChromatic, leftColor, horizonColor, LeftTitle, string.Empty, LeftStatusOverlay, isCompact: false, isLeftBoard: true);
+            }
+
+            // 6. Render Right Board (Opponent / AI — NEVER hidden when active)
+            if (ShowOpponent && rightSnap is not null)
+            {
+                double sx = (_rng.NextDouble() - 0.5) * _rightShake;
+                double sy = (_rng.NextDouble() - 0.5) * _rightShake;
+                double oppHue = (frameHue + 185) % 360;
+                var oppBase = HsvToColor(oppHue, 0.85, 1.0);
+                var rightColor = BlendColor(oppBase, WpfColor.FromRgb(255, 35, 70), _rightDangerFlash);
+                rightColor = BlendColor(rightColor, Colors.White, _rightClearFlash * 0.5);
+                bool isCompact = LayoutRatio != GameLayoutRatio.Equal || _rightCellSize < 16;
+                DrawBoard(dc, rightSnap, _rightBoardRect, _rightCellSize, sx, sy, _rightChromatic, rightColor, frameColor, RightTitle, RightBadge, RightStatusOverlay, isCompact, isLeftBoard: false);
+            }
         }
 
         // 6b. Render active SHIFT rigid-piece animations ON TOP of frames so pieces soar OUTSIDE the entire neon frame!
@@ -977,6 +1088,123 @@ public sealed class TetrisNeonCanvas : FrameworkElement
         if (!string.IsNullOrEmpty(CenterOverlayText))
         {
             DrawCenterBadge(dc, w * 0.5, h * 0.45, CenterOverlayText, frameColor, horizonColor, Math.Clamp(h * 0.13, 36, 86));
+        }
+    }
+
+    /// <summary>
+    /// Dynamically computes the mathematically largest readable board layout for 3~4 players
+    /// based on actual viewport dimensions and board aspect ratio.
+    /// In Equal (1:1) mode (default for 3~4P), automatically compares 1xN horizontal row vs 2x2 grid
+    /// and selects whichever produces larger cells (e.g. 1x4 at 1280x720 for tall 10x20 boards!).
+    /// </summary>
+    private void ComputeMultiSlotLayout(double w, double h, TetrisSnapshot?[] snaps, int count)
+    {
+        for (int i = 0; i < MaxSlots; i++) { _slotRects[i] = Rect.Empty; _slotCellSizes[i] = 0; }
+        int cols = snaps[0]?.Width ?? 10;
+        int rows = snaps[0]?.Height ?? 20;
+
+        const double topPad = 42;
+        const double bottomPad = 20;
+        const double sidePad = 18;
+        const double gapX = 20;
+        const double rowGapY = 36;
+        double availH = Math.Max(80, h - topPad - bottomPad);
+
+        if (LayoutRatio == GameLayoutRatio.Equal)
+        {
+            double previewReserve = w >= 980 ? 86 : 0;
+
+            // Candidate A: 1 x count horizontal row
+            double rowAvailW = Math.Max(120, w - sidePad * 2 - previewReserve - gapX * (count - 1));
+            double cellRow = Math.Floor(Math.Min(rowAvailW / (cols * count), availH / rows));
+
+            // Candidate B: 2 rows grid (2+1 for 3P, 2x2 for 4P)
+            int gridCols = (count + 1) / 2;
+            double gridAvailW = Math.Max(120, w - sidePad * 2 - previewReserve - gapX * (gridCols - 1));
+            double gridAvailH = Math.Max(80, availH - rowGapY);
+            double cellGrid = Math.Floor(Math.Min(gridAvailW / (cols * gridCols), gridAvailH / (rows * 2)));
+
+            if (cellRow >= cellGrid)
+            {
+                double cell = Math.Max(4, cellRow);
+                double bw = cell * cols;
+                double bh = cell * rows;
+                double totalW = previewReserve + bw * count + gapX * (count - 1);
+                double startX = Math.Max(sidePad, (w - totalW) * 0.5) + previewReserve;
+                double y = topPad + (availH - bh) * 0.5;
+                for (int i = 0; i < count; i++)
+                {
+                    _slotCellSizes[i] = cell;
+                    _slotRects[i] = new Rect(startX + i * (bw + gapX), y, bw, bh);
+                }
+            }
+            else
+            {
+                double cell = Math.Max(4, cellGrid);
+                double bw = cell * cols;
+                double bh = cell * rows;
+                double totalW = previewReserve + bw * gridCols + gapX * (gridCols - 1);
+                double totalH = bh * 2 + rowGapY;
+                double startX = Math.Max(sidePad, (w - totalW) * 0.5) + previewReserve;
+                double startY = topPad + (availH - totalH) * 0.5;
+                for (int i = 0; i < count; i++)
+                {
+                    int r = i / gridCols;
+                    int c = i % gridCols;
+                    int rowItems = r == 0 ? gridCols : Math.Max(1, count - gridCols);
+                    double rowOffset = r == 1 && rowItems < gridCols ? ((gridCols - rowItems) * (bw + gapX)) * 0.5 : 0;
+                    _slotCellSizes[i] = cell;
+                    _slotRects[i] = new Rect(startX + rowOffset + c * (bw + gapX), startY + r * (bh + rowGapY), bw, bh);
+                }
+            }
+            return;
+        }
+
+        // Focus mode for 3P / 4P: YOU full-height centered, opponents on symmetrical wings (1 left + 1 or 2 right)
+        double oppScale = LayoutRatio switch
+        {
+            GameLayoutRatio.OpponentLarge => 0.68,
+            GameLayoutRatio.FocusSelf => 0.54,
+            _ => 0.42
+        };
+        double selfCell = Math.Floor(Math.Min((w * 0.42) / cols, availH / rows));
+        selfCell = Math.Max(5, selfCell);
+        double selfW = selfCell * cols, selfH = selfCell * rows;
+        double selfX = (w - selfW) * 0.5;
+        double selfY = topPad + (availH - selfH) * 0.5;
+        _slotCellSizes[0] = selfCell;
+        _slotRects[0] = new Rect(selfX, selfY, selfW, selfH);
+
+        double leftAvailW = Math.Max(50, selfX - sidePad - gapX);
+        double rightAvailW = Math.Max(50, w - (selfX + selfW) - sidePad - gapX);
+
+        // Slot 1 on Left wing
+        double c1 = Math.Max(4, Math.Floor(Math.Min(leftAvailW / cols, (availH * oppScale) / rows)));
+        double w1 = c1 * cols, h1 = c1 * rows;
+        _slotCellSizes[1] = c1;
+        _slotRects[1] = new Rect(selfX - gapX - w1, topPad + (availH - h1) * 0.5, w1, h1);
+
+        if (count == 3)
+        {
+            // Slot 2 on Right wing (symmetrical!)
+            double c2 = Math.Max(4, Math.Floor(Math.Min(rightAvailW / cols, (availH * oppScale) / rows)));
+            double w2 = c2 * cols, h2 = c2 * rows;
+            _slotCellSizes[2] = c2;
+            _slotRects[2] = new Rect(selfX + selfW + gapX, topPad + (availH - h2) * 0.5, w2, h2);
+        }
+        else
+        {
+            // 4P: Slot 2 & Slot 3 stacked cleanly on Right wing
+            double stackH = Math.Max(60, availH - rowGapY);
+            double cR = Math.Max(4, Math.Floor(Math.Min(rightAvailW / cols, (stackH * 0.5) / rows)));
+            double wR = cR * cols, hR = cR * rows;
+            double totalRH = hR * 2 + rowGapY;
+            double rx = selfX + selfW + gapX;
+            double ry = topPad + (availH - totalRH) * 0.5;
+            _slotCellSizes[2] = cR;
+            _slotRects[2] = new Rect(rx, ry, wR, hR);
+            _slotCellSizes[3] = cR;
+            _slotRects[3] = new Rect(rx, ry + hR + rowGapY, wR, hR);
         }
     }
 
@@ -1476,8 +1704,8 @@ public sealed class TetrisNeonCanvas : FrameworkElement
             }
         }
 
-        // Player-only HOLD + NEXT 1-3 neon glass sidebar during VS AI / 2P LAN (never drawn on opponent!)
-        if (isLeftBoard && ShowOpponent)
+        // Player-only HOLD + NEXT 1-3 neon glass sidebar (skipped in 3-4P Focus mode so left-wing AI isn't overlapped!)
+        if (isLeftBoard && ShowOpponent && (PlayerCount <= 2 || LayoutRatio == GameLayoutRatio.Equal))
         {
             double leftReserve = snap.PendingGarbage > 0 ? (isCompact ? 20 : 26) : 12;
             DrawLeftHoldAndNextPanel(dc, boardRect, thick + leftReserve, snap, accentColor);
@@ -1551,6 +1779,154 @@ public sealed class TetrisNeonCanvas : FrameworkElement
 
         if (anim.ElapsedSec >= anim.TotalSec)
             anim = null;
+    }
+
+    public void TriggerSlotLineClearEffect(int slot, TetrisClearedLineEvent ev, int boardW, int boardH)
+    {
+        if (PlayerCount <= 2)
+        {
+            TriggerLineClearEffect(slot == 0, ev, boardW, boardH);
+            return;
+        }
+        if (slot < 0 || slot >= MaxSlots) return;
+        var rect = _slotRects[slot];
+        double cell = _slotCellSizes[slot];
+        if (rect.Width <= 1 || cell <= 1) return;
+
+        double intensity = Math.Clamp(VfxIntensity, 0.2, 2.0);
+        int count = Math.Max(1, ev.LineCount);
+        _slotShake[slot] = Math.Min(18, _slotShake[slot] + (2.0 + count * 1.4) * Math.Clamp(ShakeIntensity, 0, 2) * intensity);
+        _slotClear[slot] = Math.Min(1.0, _slotClear[slot] + 0.35 + count * 0.14);
+        _slotChromatic[slot] = Math.Min(10, _slotChromatic[slot] + (count >= 2 ? count * 2.2 : 1.0) * intensity);
+        _pulseIntensity = Math.Min(2.4, _pulseIntensity + 0.3 + count * 0.18);
+
+        for (int r = 0; r < ev.VisibleRows.Length; r++)
+        {
+            int rowY = ev.VisibleRows[r];
+            double cy = rect.Top + (rowY + 0.5) * cell;
+            byte[] rowCols = r < ev.RowColors.Length ? ev.RowColors[r] : [];
+            var bandCol = SlotBorderColors[slot];
+            _sweeps.Add(new RowSweepBand
+            {
+                RowRect = new Rect(rect.Left, rect.Top + rowY * cell, rect.Width, Math.Max(3, cell)),
+                Life = 0,
+                MaxLife = 0.24 + count * 0.04,
+                ColorA = bandCol,
+                ColorB = Colors.White,
+                Tier = count,
+                FullWidthExtend = false
+            });
+
+            int stride = cell < 14 ? 3 : 2;
+            for (int x = 0; x < boardW && _particles.Count < MaxParticles; x += stride)
+            {
+                byte cid = x < rowCols.Length ? rowCols[x] : (byte)1;
+                var pal = BlockPalette.GetValueOrDefault(cid, BlockPalette[(byte)TetrominoKind.I]);
+                _particles.Add(new Particle
+                {
+                    X = rect.Left + (x + 0.5) * cell,
+                    Y = cy,
+                    Vx = (_rng.NextDouble() - 0.5) * 210 * intensity,
+                    Vy = (-90 - _rng.NextDouble() * 140) * intensity,
+                    Size = Math.Max(2.2, cell * 0.24),
+                    Life = 0,
+                    MaxLife = 0.34 + _rng.NextDouble() * 0.28,
+                    Color = pal.Light,
+                    Kind = _rng.Next(2) == 0 ? 0 : 3
+                });
+            }
+        }
+
+        string tag = !string.IsNullOrEmpty(ev.SpecialLabel) ? ev.SpecialLabel : count >= 4 ? "TETRIS!" : count == 3 ? "TRIPLE" : count == 2 ? "DOUBLE" : ev.Combo >= 2 ? $"{ev.Combo} COMBO" : string.Empty;
+        if (!string.IsNullOrEmpty(tag))
+            TriggerSlotBanner(slot, tag, SlotBorderColors[slot]);
+    }
+
+    public void TriggerSlotLockImpact(int slot, TetrisLockEvent ev)
+    {
+        if (PlayerCount <= 2)
+        {
+            TriggerLockImpact(slot == 0, ev);
+            return;
+        }
+        if (!ev.WasHardDrop || slot < 0 || slot >= MaxSlots) return;
+        var rect = _slotRects[slot];
+        double cell = _slotCellSizes[slot];
+        if (rect.Width <= 1 || cell <= 1) return;
+        _slotShake[slot] = Math.Min(10, _slotShake[slot] + 1.8 * Math.Clamp(ShakeIntensity, 0, 2));
+    }
+
+    public void TriggerSlotAttackBeam(int fromSlot, int toSlot, int lines, byte accentColorId)
+    {
+        if (PlayerCount <= 2)
+        {
+            TriggerAttackBeam(fromSlot == 0, lines, accentColorId);
+            return;
+        }
+        if (lines <= 0 || fromSlot < 0 || fromSlot >= MaxSlots || toSlot < 0 || toSlot >= MaxSlots) return;
+        var src = _slotRects[fromSlot];
+        var dst = _slotRects[toSlot];
+        if (src.Width <= 1 || dst.Width <= 1) return;
+
+        var beamCol = SlotBorderColors[fromSlot];
+        const int maxActiveBeams = 18;
+        if (_beams.Count >= maxActiveBeams) return;
+        int bolts = Math.Min(Math.Clamp(lines >= 3 ? 2 : 1, 1, 2), maxActiveBeams - _beams.Count);
+        for (int i = 0; i < bolts; i++)
+        {
+            var start = new WpfPoint(src.Left + src.Width * 0.5, src.Top + src.Height * (0.28 + _rng.NextDouble() * 0.44));
+            var end = new WpfPoint(dst.Left + dst.Width * (0.25 + _rng.NextDouble() * 0.5), dst.Bottom - 6);
+            var ctrl = new WpfPoint((start.X + end.X) * 0.5, Math.Min(start.Y, end.Y) - 65 - _rng.NextDouble() * 55);
+            _beams.Add(new AttackBeam
+            {
+                Start = start,
+                Control = ctrl,
+                End = end,
+                T = -i * 0.055,
+                Duration = 0.28 + _rng.NextDouble() * 0.12,
+                Color = beamCol,
+                Lines = lines,
+                TargetIsLeft = toSlot == 0,
+                TargetSlot = toSlot
+            });
+        }
+    }
+
+    public void TriggerSlotGarbageFlash(int slot, int lines)
+    {
+        if (PlayerCount <= 2)
+        {
+            TriggerGarbageFlash(slot == 0, lines);
+            return;
+        }
+        if (slot < 0 || slot >= MaxSlots) return;
+        _slotDanger[slot] = Math.Min(1.0, _slotDanger[slot] + 0.55);
+        _slotShake[slot] = Math.Min(14, _slotShake[slot] + (2.0 + lines * 0.9) * Math.Clamp(ShakeIntensity, 0, 2));
+    }
+
+    public void TriggerSlotBanner(int slot, string text, WpfColor color)
+    {
+        if (PlayerCount <= 2)
+        {
+            TriggerSkillBanner(slot == 0, text, color);
+            return;
+        }
+        if (slot < 0 || slot >= MaxSlots) return;
+        var rect = _slotRects[slot];
+        double cell = _slotCellSizes[slot];
+        if (rect.Width <= 1) return;
+        _popups.Add(new FloatingText
+        {
+            Text = text,
+            X = rect.Left + rect.Width * 0.5,
+            Y = rect.Top + rect.Height * 0.34,
+            Vy = -46,
+            Life = 0,
+            MaxLife = 1.05,
+            Color = color,
+            Size = Math.Clamp(cell * 1.05, 11, 28),
+            Tier = 2
+        });
     }
 
     private void DrawShiftFlightBlocks(DrawingContext dc, ActiveShiftAnimation anim, Rect boardRect, double canvasW, double canvasH, double cell, double spriteDrawSize)
@@ -2140,7 +2516,7 @@ public sealed class TetrisNeonCanvas : FrameworkElement
                 double rad = fade * (6.5 + b.Lines * 1.45) * Math.Clamp(VfxIntensity, 0.5, 1.6);
                 byte alpha = (byte)(fade * 235);
                 var col = s <= 1 ? Colors.White : b.Color;
-                dc.DrawEllipse(new SolidColorBrush(WpfColor.FromArgb(alpha, col.R, col.G, col.B)), null, pt, rad, rad);
+                dc.DrawEllipse(GetCachedBrush(WpfColor.FromArgb(alpha, col.R, col.G, col.B)), null, pt, rad, rad);
             }
         }
     }
@@ -2157,18 +2533,14 @@ public sealed class TetrisNeonCanvas : FrameworkElement
 
             if (p.Kind == 2)
             {
-                dc.DrawEllipse(new SolidColorBrush(col), null, new WpfPoint(p.X, p.Y), p.Size * 0.5, p.Size * 0.5);
+                dc.DrawEllipse(GetCachedBrush(col), null, new WpfPoint(p.X, p.Y), p.Size * 0.5, p.Size * 0.5);
                 continue;
             }
 
             if (p.Kind == 3)
             {
                 // Velocity-aligned elongated neon spark streak
-                var pen = new WpfPen(new SolidColorBrush(col), Math.Max(1.2, p.Size * 0.35))
-                {
-                    StartLineCap = PenLineCap.Round,
-                    EndLineCap = PenLineCap.Round
-                };
+                var pen = GetCachedPen(col, Math.Max(1.2, p.Size * 0.35), roundCap: true);
                 dc.DrawLine(pen, new WpfPoint(p.X, p.Y), new WpfPoint(p.X - p.Vx * 0.042, p.Y - p.Vy * 0.042));
                 continue;
             }
@@ -2180,13 +2552,13 @@ public sealed class TetrisNeonCanvas : FrameworkElement
             if (p.Kind == 0 || p.Kind == 4)
             {
                 dc.DrawRectangle(
-                    new SolidColorBrush(col),
-                    new WpfPen(new SolidColorBrush(WpfColor.FromArgb(a, 255, 255, 255)), p.Kind == 4 ? 1.5 : 0.8),
+                    GetCachedBrush(col),
+                    GetCachedPen(WpfColor.FromArgb(a, 255, 255, 255), p.Kind == 4 ? 1.5 : 0.8),
                     new Rect(-half, -half, half * 2, half * 2));
             }
             else
             {
-                dc.DrawRectangle(null, new WpfPen(new SolidColorBrush(col), 1.4), new Rect(-half, -half, half * 2, half * 2));
+                dc.DrawRectangle(null, GetCachedPen(col, 1.4), new Rect(-half, -half, half * 2, half * 2));
             }
             dc.Pop();
             dc.Pop();

@@ -45,7 +45,8 @@ public sealed record ColumnsConfig(
     int StartLevel = 1,
     int Seed = 0,
     bool EnableMagicGem = true,
-    ColumnsPieceShapeMode PieceShapeMode = ColumnsPieceShapeMode.ClassicBar3)
+    ColumnsPieceShapeMode PieceShapeMode = ColumnsPieceShapeMode.ClassicBar3,
+    GameGarbageMode GarbageMode = GameGarbageMode.Colored)
 {
     public int NormalizedColors => Math.Clamp(ColorCount, 5, 6);
     public int NormalizedWidth => Math.Clamp(Width, 6, 14);
@@ -131,6 +132,7 @@ public sealed class ColumnsEngine
     private int _rngState;
     private double _gravityMs;
     private bool _softDropActive;
+    private double? _softDropIntervalOverrideMs;
     private double _phaseTimerMs;
     private int _piecesSinceMagic;
     private bool _pendingMagicTrigger;
@@ -145,6 +147,7 @@ public sealed class ColumnsEngine
     public int Seed { get; }
     public bool EnableMagicGem { get; }
     public ColumnsPieceShapeMode PieceShapeMode { get; }
+    public GameGarbageMode GarbageMode { get; }
 
     public ColumnsPhase Phase { get; private set; } = ColumnsPhase.Falling;
     public ColumnsPieceKind ActiveKind { get; private set; } = ColumnsPieceKind.Bar3;
@@ -183,6 +186,7 @@ public sealed class ColumnsEngine
         Seed = cfg.Seed == 0 ? Environment.TickCount : cfg.Seed;
         EnableMagicGem = cfg.EnableMagicGem;
         PieceShapeMode = cfg.PieceShapeMode;
+        GarbageMode = cfg.GarbageMode;
         _grid = new byte[Width * TotalHeight];
         _flashing = new bool[Width * TotalHeight];
         _falling = new bool[Width * TotalHeight];
@@ -207,6 +211,7 @@ public sealed class ColumnsEngine
         _pendingMagicTrigger = false;
         _gravityMs = 0;
         _softDropActive = false;
+        _softDropIntervalOverrideMs = null;
         _phaseTimerMs = 0;
         Phase = ColumnsPhase.Falling;
         IsGameOver = false;
@@ -220,17 +225,32 @@ public sealed class ColumnsEngine
     public byte[] CloneRawGrid() => (byte[])_grid.Clone();
     public ColumnsNextPiece[] GetNextQueue() => _nextQueue.Take(3).ToArray();
     public bool SoftDropActive => _softDropActive;
+    public bool IsGrounded
+    {
+        get
+        {
+            if (Phase != ColumnsPhase.Falling || !HasActivePiece) return true;
+            return !CanPlace(ActiveKind, ActiveX, ActiveBottomY + 1, ActiveRotation);
+        }
+    }
 
     public double GetGravityIntervalMs() => Math.Max(75, 690 * Math.Pow(0.86, Level - 1));
 
     public double GetEffectiveGravityIntervalMs()
-        => _softDropActive ? Math.Min(GetGravityIntervalMs(), SoftDropIntervalMs) : GetGravityIntervalMs();
-
-    public void SetSoftDrop(bool active)
     {
-        if (_softDropActive == active) return;
+        double baseMs = GetGravityIntervalMs();
+        if (!_softDropActive) return baseMs;
+        double softMs = _softDropIntervalOverrideMs ?? SoftDropIntervalMs;
+        return Math.Min(baseMs, softMs);
+    }
+
+    public void SetSoftDrop(bool active, double? customIntervalMs = null)
+    {
+        double? nextOverride = active && customIntervalMs.HasValue ? Math.Max(14.0, customIntervalMs.Value) : null;
+        if (_softDropActive == active && _softDropIntervalOverrideMs == nextOverride) return;
         double oldInterval = GetEffectiveGravityIntervalMs();
         _softDropActive = active;
+        _softDropIntervalOverrideMs = nextOverride;
         double newInterval = GetEffectiveGravityIntervalMs();
         if (oldInterval > 0)
             _gravityMs = Math.Clamp((_gravityMs / oldInterval) * newInterval, 0, Math.Max(0, newInterval - 0.01));
@@ -625,11 +645,39 @@ public sealed class ColumnsEngine
             for (int x = 0; x < Width; x++)
                 if (_grid[BufferRows * Width + x] != 0) return false;
             Array.Copy(_grid, Width, _grid, 0, Width * (TotalHeight - 1));
-            int bottomStart = (TotalHeight - 1) * Width;
+            int bottomY = TotalHeight - 1;
+            int bottomStart = bottomY * Width;
             for (int x = 0; x < Width; x++)
-                _grid[bottomStart + x] = (byte)ColumnsGem.Stone;
+                _grid[bottomStart + x] = GarbageMode == GameGarbageMode.Classic
+                    ? (byte)ColumnsGem.Stone
+                    : PickSafeGarbageGemColor(x, bottomY);
         }
         return true;
+    }
+
+    private byte PickSafeGarbageGemColor(int x, int y)
+    {
+        int start = NextRng(ColorCount);
+        for (int i = 0; i < ColorCount; i++)
+        {
+            byte c = (byte)(1 + (start + i) % ColorCount);
+            if (!CreatesBottomRowMatch(x, y, c))
+                return c;
+        }
+        return (byte)(1 + start);
+    }
+
+    private bool CreatesBottomRowMatch(int x, int y, byte c)
+    {
+        bool Same(int gx, int gy) =>
+            gx >= 0 && gx < Width && gy >= BufferRows && gy < TotalHeight && _grid[gy * Width + gx] == c;
+
+        // Horizontal left, Vertical up, Diagonal up-left, Diagonal up-right
+        if (Same(x - 1, y) && Same(x - 2, y)) return true;
+        if (Same(x, y - 1) && Same(x, y - 2)) return true;
+        if (Same(x - 1, y - 1) && Same(x - 2, y - 2)) return true;
+        if (Same(x + 1, y - 1) && Same(x + 2, y - 2)) return true;
+        return false;
     }
 
     private bool StepGravityOneRow()

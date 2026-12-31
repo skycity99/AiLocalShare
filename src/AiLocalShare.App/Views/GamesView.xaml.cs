@@ -44,11 +44,23 @@ public partial class GamesView : WpfUserControl
         _attached = true;
         NeonStage.LeftSnapshotProvider = vm.GetLocalSnapshot;
         NeonStage.RightSnapshotProvider = vm.GetOpponentSnapshot;
+        NeonStage.SlotSnapshotProvider = vm.GetTetrisSlotSnapshot;
+        NeonStage.SlotTitleProvider = vm.GetTetrisSlotTitle;
+        NeonStage.SlotBadgeProvider = vm.GetTetrisSlotBadge;
+        NeonStage.SlotOverlayProvider = vm.GetTetrisSlotOverlay;
         GomokuStage.SnapshotProvider = vm.GetGomokuSnapshot;
         PuyoStage.LeftSnapshotProvider = vm.GetPuyoLeftSnapshot;
         PuyoStage.RightSnapshotProvider = vm.GetPuyoRightSnapshot;
+        PuyoStage.SlotSnapshotProvider = vm.GetPuyoSlotSnapshot;
+        PuyoStage.SlotTitleProvider = vm.GetMultiSlotTitle;
+        PuyoStage.SlotBadgeProvider = vm.GetPuyoSlotBadge;
+        PuyoStage.SlotOverlayProvider = vm.GetPuyoSlotOverlay;
         ColumnsStage.LeftSnapshotProvider = vm.GetColumnsLeftSnapshot;
         ColumnsStage.RightSnapshotProvider = vm.GetColumnsRightSnapshot;
+        ColumnsStage.SlotSnapshotProvider = vm.GetColumnsSlotSnapshot;
+        ColumnsStage.SlotTitleProvider = vm.GetMultiSlotTitle;
+        ColumnsStage.SlotBadgeProvider = vm.GetColumnsSlotBadge;
+        ColumnsStage.SlotOverlayProvider = vm.GetColumnsSlotOverlay;
         SnakeStage.SnapshotProvider = vm.GetSnakeSnapshot;
         SnakeDx11Stage.SnapshotProvider = vm.GetSnakeSnapshot;
         SnakeDx11Stage.Dx11Unavailable += OnDx11Unavailable;
@@ -64,6 +76,11 @@ public partial class GamesView : WpfUserControl
         vm.LevelShiftVisual += OnLevelShift;
         vm.ShiftVisual += OnShiftVisual;
         vm.SkillBannerVisual += OnSkillBannerVisual;
+        vm.SlotLineClearVisual += OnSlotLineClear;
+        vm.SlotLockVisual += OnSlotLock;
+        vm.SlotAttackBeamVisual += OnSlotAttackBeam;
+        vm.SlotGarbageFlashVisual += OnSlotGarbageFlash;
+        vm.SlotBannerVisual += OnSlotBanner;
 
         vm.GomokuStoneVisual += OnGomokuStone;
         vm.GomokuWinVisual += OnGomokuWin;
@@ -75,6 +92,9 @@ public partial class GamesView : WpfUserControl
         vm.PuyoAttackBeamVisual += OnPuyoAttackBeam;
         vm.PuyoOffsetClashVisual += OnPuyoOffsetClash;
         vm.PuyoPreviewVfxVisual += OnPuyoPreview;
+        vm.PuyoSlotLockVisual += OnPuyoSlotLock;
+        vm.PuyoSlotChainPopVisual += OnPuyoSlotChainPop;
+        vm.PuyoSlotAttackBeamVisual += OnPuyoSlotAttackBeam;
 
         vm.ColumnsCycleVisual += OnColumnsCycle;
         vm.ColumnsHardDropVisual += OnColumnsHardDrop;
@@ -82,6 +102,9 @@ public partial class GamesView : WpfUserControl
         vm.ColumnsStoneRiseVisual += OnColumnsStoneRise;
         vm.ColumnsAttackBeamVisual += OnColumnsAttackBeam;
         vm.ColumnsPreviewVfxVisual += OnColumnsPreview;
+        vm.ColumnsSlotClearVisual += OnColumnsSlotClear;
+        vm.ColumnsSlotStoneRiseVisual += OnColumnsSlotStoneRise;
+        vm.ColumnsSlotAttackBeamVisual += OnColumnsSlotAttackBeam;
 
         vm.SnakeEatVisual += OnSnakeEat;
         vm.SnakeExpiredVisual += OnSnakeExpired;
@@ -119,6 +142,11 @@ public partial class GamesView : WpfUserControl
         vm.LevelShiftVisual -= OnLevelShift;
         vm.ShiftVisual -= OnShiftVisual;
         vm.SkillBannerVisual -= OnSkillBannerVisual;
+        vm.SlotLineClearVisual -= OnSlotLineClear;
+        vm.SlotLockVisual -= OnSlotLock;
+        vm.SlotAttackBeamVisual -= OnSlotAttackBeam;
+        vm.SlotGarbageFlashVisual -= OnSlotGarbageFlash;
+        vm.SlotBannerVisual -= OnSlotBanner;
 
         vm.GomokuStoneVisual -= OnGomokuStone;
         vm.GomokuWinVisual -= OnGomokuWin;
@@ -130,6 +158,9 @@ public partial class GamesView : WpfUserControl
         vm.PuyoAttackBeamVisual -= OnPuyoAttackBeam;
         vm.PuyoOffsetClashVisual -= OnPuyoOffsetClash;
         vm.PuyoPreviewVfxVisual -= OnPuyoPreview;
+        vm.PuyoSlotLockVisual -= OnPuyoSlotLock;
+        vm.PuyoSlotChainPopVisual -= OnPuyoSlotChainPop;
+        vm.PuyoSlotAttackBeamVisual -= OnPuyoSlotAttackBeam;
 
         vm.ColumnsCycleVisual -= OnColumnsCycle;
         vm.ColumnsHardDropVisual -= OnColumnsHardDrop;
@@ -137,6 +168,9 @@ public partial class GamesView : WpfUserControl
         vm.ColumnsStoneRiseVisual -= OnColumnsStoneRise;
         vm.ColumnsAttackBeamVisual -= OnColumnsAttackBeam;
         vm.ColumnsPreviewVfxVisual -= OnColumnsPreview;
+        vm.ColumnsSlotClearVisual -= OnColumnsSlotClear;
+        vm.ColumnsSlotStoneRiseVisual -= OnColumnsSlotStoneRise;
+        vm.ColumnsSlotAttackBeamVisual -= OnColumnsSlotAttackBeam;
 
         vm.SnakeEatVisual -= OnSnakeEat;
         vm.SnakeExpiredVisual -= OnSnakeExpired;
@@ -164,6 +198,7 @@ public partial class GamesView : WpfUserControl
     private void SyncStageConfig(GamesViewModel vm)
     {
         NeonStage.ShowOpponent = vm.ShowOpponentBoard;
+        NeonStage.PlayerCount = vm.ActiveTetrisParticipantCount;
         NeonStage.LayoutRatio = vm.SelectedLayoutRatio;
         NeonStage.LeftTitle = vm.LocalTitle;
         NeonStage.RightTitle = vm.OpponentTitle;
@@ -199,9 +234,11 @@ public partial class GamesView : WpfUserControl
         GomokuStage.AiHintMove = vm.GomokuHintMove;
 
         SyncSharedBase(PuyoStage, vm);
+        PuyoStage.PlayerCount = vm.ActivePuyoParticipantCount;
         PuyoStage.AiHintPlan = vm.PuyoHintPlan;
 
         SyncSharedBase(ColumnsStage, vm);
+        ColumnsStage.PlayerCount = vm.ActiveColumnsParticipantCount;
         ColumnsStage.AiHintPlan = vm.ColumnsHintPlan;
 
         SyncSharedBase(SnakeStage, vm);
@@ -260,6 +297,9 @@ public partial class GamesView : WpfUserControl
     private void OnPuyoAttackBeam(bool fromLeft, int power, System.Windows.Media.Color color) => PuyoStage.TriggerAttackBeam(fromLeft, power, color);
     private void OnPuyoOffsetClash(System.Windows.Media.Color a, System.Windows.Media.Color b) => PuyoStage.TriggerOffsetClash(a, b);
     private void OnPuyoPreview(int tier) => PuyoStage.TriggerPreviewVfx(tier);
+    private void OnPuyoSlotLock(int slot) => PuyoStage.TriggerSlotLockBounce(slot);
+    private void OnPuyoSlotChainPop(int slot, Core.Games.PuyoClearEvent ev, int w, int h) => PuyoStage.TriggerSlotChainPop(slot, ev, w, h);
+    private void OnPuyoSlotAttackBeam(int fromSlot, int toSlot, int power, System.Windows.Media.Color color) => PuyoStage.TriggerSlotAttackBeam(fromSlot, toSlot, power, color);
 
     private void OnColumnsCycle(bool isLeft) => ColumnsStage.TriggerCycleRibbon(isLeft);
     private void OnColumnsHardDrop(bool isLeft, Core.Games.ColumnsPieceState act) => ColumnsStage.TriggerHardDropSlide(isLeft, act);
@@ -267,6 +307,9 @@ public partial class GamesView : WpfUserControl
     private void OnColumnsStoneRise(bool isLeft, int rows) => ColumnsStage.TriggerStoneRise(isLeft, rows);
     private void OnColumnsAttackBeam(bool fromLeft, int rows, System.Windows.Media.Color color) => ColumnsStage.TriggerAttackBeam(fromLeft, rows, color);
     private void OnColumnsPreview(int tier) => ColumnsStage.TriggerPreviewVfx(tier);
+    private void OnColumnsSlotClear(int slot, Core.Games.ColumnsClearEvent ev, int w, int h) => ColumnsStage.TriggerSlotMatchClear(slot, ev, w, h);
+    private void OnColumnsSlotStoneRise(int slot, int rows) => ColumnsStage.TriggerSlotStoneRise(slot, rows);
+    private void OnColumnsSlotAttackBeam(int fromSlot, int toSlot, int rows, System.Windows.Media.Color color) => ColumnsStage.TriggerSlotAttackBeam(fromSlot, toSlot, rows, color);
 
     private void OnDx11Unavailable(string reason)
     {
@@ -374,6 +417,21 @@ public partial class GamesView : WpfUserControl
 
     private void OnSkillBannerVisual(bool isLeft, string text, System.Windows.Media.Color color)
         => NeonStage.TriggerSkillBanner(isLeft, text, color);
+
+    private void OnSlotLineClear(int slot, Core.Games.TetrisClearedLineEvent ev, int w, int h)
+        => NeonStage.TriggerSlotLineClearEffect(slot, ev, w, h);
+
+    private void OnSlotLock(int slot, Core.Games.TetrisLockEvent ev)
+        => NeonStage.TriggerSlotLockImpact(slot, ev);
+
+    private void OnSlotAttackBeam(int fromSlot, int toSlot, int lines, byte colorId)
+        => NeonStage.TriggerSlotAttackBeam(fromSlot, toSlot, lines, colorId);
+
+    private void OnSlotGarbageFlash(int slot, int lines)
+        => NeonStage.TriggerSlotGarbageFlash(slot, lines);
+
+    private void OnSlotBanner(int slot, string text, System.Windows.Media.Color color)
+        => NeonStage.TriggerSlotBanner(slot, text, color);
 
     private void OnControlPreviewKeyDown(object sender, WpfKeyEventArgs e)
     {

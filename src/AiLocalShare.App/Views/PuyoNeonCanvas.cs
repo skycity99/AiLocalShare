@@ -35,13 +35,12 @@ public sealed class PuyoNeonCanvas : NeonStageBase
 
     private static readonly Dictionary<byte, BitmapSource> Sprites = [];
     private double _pulseTime;
-    private double _leftSquash;
-    private double _rightSquash;
-    private readonly List<HardDropSlideAnim> _leftHardDropSlides = new(4);
-    private readonly List<HardDropSlideAnim> _rightHardDropSlides = new(4);
+    private readonly double[] _slotSquash = new double[MaxSlots];
+    private readonly List<HardDropSlideAnim>[] _slotHardDropSlides = [new(4), new(4), new(4), new(4)];
 
     public Func<PuyoSnapshot?>? LeftSnapshotProvider { get; set; }
     public Func<PuyoSnapshot?>? RightSnapshotProvider { get; set; }
+    public Func<int, PuyoSnapshot?>? SlotSnapshotProvider { get; set; }
     public PuyoMovePlan? AiHintPlan { get; set; }
 
     public PuyoNeonCanvas()
@@ -100,20 +99,24 @@ public sealed class PuyoNeonCanvas : NeonStageBase
         }
     }
 
-    public void TriggerLockBounce(bool isLeft)
+    public void TriggerLockBounce(bool isLeft) => TriggerSlotLockBounce(isLeft ? 0 : 1);
+
+    public void TriggerSlotLockBounce(int slot)
     {
-        if (isLeft) _leftSquash = 1.0;
-        else _rightSquash = 1.0;
-        AddScreenImpact(isLeft, shake: 1.8, pulse: 0.14, flash: 0.05, hueBoostAdd: 0.1);
+        if (slot < 0 || slot >= MaxSlots) return;
+        _slotSquash[slot] = 1.0;
+        AddSlotImpact(slot, shake: 1.8, pulse: 0.14, flash: 0.05, hueBoostAdd: 0.1);
     }
 
-    public void TriggerHardDropSlide(bool isLeft, PuyoPairState pair)
+    public void TriggerHardDropSlide(bool isLeft, PuyoPairState pair) => TriggerSlotHardDropSlide(isLeft ? 0 : 1, pair);
+
+    public void TriggerSlotHardDropSlide(int slot, PuyoPairState pair)
     {
+        if (slot < 0 || slot >= MaxSlots) return;
         var (sdx, sdy) = PuyoEngine.GetSubOffset(pair.Rotation);
         double dropRows = Math.Min(pair.GhostPivotY - (pair.PivotY + pair.FallProgress), pair.GhostSubY - (pair.PivotY + sdy + pair.FallProgress));
         if (dropRows < 0.45) return;
-        var list = isLeft ? _leftHardDropSlides : _rightHardDropSlides;
-        list.Add(new HardDropSlideAnim
+        _slotHardDropSlides[slot].Add(new HardDropSlideAnim
         {
             PivotColor = pair.PivotColor,
             SubColor = pair.SubColor,
@@ -128,9 +131,15 @@ public sealed class PuyoNeonCanvas : NeonStageBase
     }
 
     public void TriggerChainPop(bool isLeft, PuyoClearEvent ev, int boardW, int boardH)
+        => TriggerSlotChainPop(isLeft ? 0 : 1, ev, boardW, boardH);
+
+    public void TriggerSlotChainPop(int slot, PuyoClearEvent ev, int boardW, int boardH)
     {
-        var rect = isLeft ? LeftBoardRect : RightBoardRect;
-        double cell = isLeft ? LeftCellSize : RightCellSize;
+        if (slot < 0 || slot >= MaxSlots) return;
+        bool isMulti = PlayerCount >= 3;
+        bool isLocal = slot == 0;
+        var rect = isMulti ? SlotRects[slot] : (isLocal ? LeftBoardRect : RightBoardRect);
+        double cell = isMulti ? SlotCellSizes[slot] : (isLocal ? LeftCellSize : RightCellSize);
         if (rect.Width <= 1 || cell <= 1) return;
 
         // Distinct tier driven by BOTH ClearedCount (multi-pop!) AND ChainNumber!
@@ -139,7 +148,7 @@ public sealed class PuyoNeonCanvas : NeonStageBase
 
         double avgX = rect.Left + rect.Width * 0.5;
         double avgY = rect.Top + rect.Height * 0.5;
-        WpfColor primaryCol = Palette[(byte)PuyoColor.Blue].Neon;
+        WpfColor primaryCol = isMulti && !isLocal ? SlotBorderColors[slot] : Palette[(byte)PuyoColor.Blue].Neon;
         WpfColor secondaryCol = HsvToColor((HueTime * 55 + 165) % 360, 0.95, 1.0);
 
         if (ev.VisibleClearedCells.Length > 0)
@@ -154,34 +163,38 @@ public sealed class PuyoNeonCanvas : NeonStageBase
                 bool isIce = cid == (byte)PuyoColor.Garbage;
                 if (!isIce) primaryCol = pal.Neon;
 
-                // Per-orb liquid bursts + ice diamond shatter!
-                SpawnRadialSparks(px, py, isIce ? 12 : 6 + tier, isIce ? WpfColor.FromRgb(210, 248, 255) : pal.Light, 70, 240 + tier * 38, kind: isIce ? 9 : 2);
-                Starbursts.Add(new StarburstGlint
+                int sparkCount = isMulti && !isLocal ? (isIce ? 5 : 3 + tier / 2) : (isIce ? 12 : 6 + tier);
+                SpawnRadialSparks(px, py, sparkCount, isIce ? WpfColor.FromRgb(210, 248, 255) : pal.Light, 70, 240 + tier * 38, kind: isIce ? 9 : 2);
+                if (!isMulti || isLocal || tier >= 2)
                 {
-                    Cx = px, Cy = py,
-                    MaxRadius = cell * (0.85 + tier * 0.22),
-                    Life = 0, MaxLife = 0.36 + tier * 0.05,
-                    Rot = Rng.NextDouble() * Math.PI,
-                    Color = isIce ? Colors.Cyan : pal.Neon,
-                    Points = tier >= 3 ? 8 : 4
-                });
+                    Starbursts.Add(new StarburstGlint
+                    {
+                        Cx = px, Cy = py,
+                        MaxRadius = cell * (0.85 + tier * 0.22),
+                        Life = 0, MaxLife = 0.36 + tier * 0.05,
+                        Rot = Rng.NextDouble() * Math.PI,
+                        Color = isIce ? Colors.Cyan : pal.Neon,
+                        Points = tier >= 3 ? 8 : 4
+                    });
+                }
             }
             avgX = sx / ev.VisibleClearedCells.Length;
             avgY = sy / ev.VisibleClearedCells.Length;
         }
 
         // Cool 5-species particle choreography scaled by clear tier!
-        SpawnCoolParticleBurst(avgX, avgY, tier, primaryCol, secondaryCol, rect.Bottom, includeVortex: sizeTier >= 2 || ev.ChainNumber >= 2);
-        if (sizeTier >= 4)
+        if (!isMulti || isLocal || tier >= 3)
+            SpawnCoolParticleBurst(avgX, avgY, isMulti && !isLocal ? Math.Max(1, tier - 2) : tier, primaryCol, secondaryCol, rect.Bottom, includeVortex: isLocal && (sizeTier >= 2 || ev.ChainNumber >= 2));
+        if (sizeTier >= 4 && (!isMulti || isLocal))
             SpawnImplosionParticles(avgX, avgY, 16, Colors.White, cell * 3.0);
 
         // Escalating Sweeps & Rings clearly different between 4 / 5-6 / 7-9 / 10+!
-        if (EnableSweepAndRings)
+        if (EnableSweepAndRings && (!isMulti || isLocal))
         {
             if (tier >= 2)
             {
-                double sweepLeft = tier >= 3 ? 0 : rect.Left - 20;
-                double sweepW = tier >= 3 ? ActualWidth : rect.Width + 40;
+                double sweepLeft = tier >= 3 && !isMulti ? 0 : rect.Left - 20;
+                double sweepW = tier >= 3 && !isMulti ? ActualWidth : rect.Width + 40;
                 Sweeps.Add(new EnergySweepBand
                 {
                     Rect = new Rect(sweepLeft, avgY - cell * (0.5 + tier * 0.14), sweepW, cell * (1.0 + tier * 0.28)),
@@ -215,10 +228,10 @@ public sealed class PuyoNeonCanvas : NeonStageBase
             }
         }
 
-        if (tier >= 4 && !ReducedFlashing)
+        if (tier >= 4 && !ReducedFlashing && (!isMulti || isLocal))
             SpotlightDim = Math.Min(0.42, SpotlightDim + 0.20 + (tier - 4) * 0.10);
 
-        AddScreenImpact(isLeft,
+        AddSlotImpact(slot,
             shake: 2.8 + tier * 3.1,
             pulse: 0.30 + tier * 0.32,
             flash: 0.16 + tier * 0.13,
@@ -233,7 +246,7 @@ public sealed class PuyoNeonCanvas : NeonStageBase
             : ev.ClearedCount >= 5 ? $"BIG POP ×{ev.ClearedCount}!"
             : $"POP ×{ev.ClearedCount}";
 
-        TriggerBanner(isLeft, label, tier >= 4 ? Colors.Gold : primaryCol, size: Math.Min(42, 19 + tier * 4.2), tier: Math.Min(4, tier));
+        TriggerSlotBanner(slot, label, tier >= 4 ? Colors.Gold : primaryCol, size: Math.Min(isMulti ? 26 : 42, (isMulti ? 13 : 19) + tier * (isMulti ? 2.4 : 4.2)), tier: Math.Min(4, tier));
     }
 
     public void TriggerPreviewVfx(int tier)
@@ -249,22 +262,39 @@ public sealed class PuyoNeonCanvas : NeonStageBase
     protected override void OnGameFrameTick(double dt)
     {
         _pulseTime += dt * 7.8;
-        _leftSquash = Math.Max(0, _leftSquash - dt * 5.2);
-        _rightSquash = Math.Max(0, _rightSquash - dt * 5.2);
-        for (int i = _leftHardDropSlides.Count - 1; i >= 0; i--)
+        for (int s = 0; s < MaxSlots; s++)
         {
-            _leftHardDropSlides[i].ElapsedSec += dt;
-            if (_leftHardDropSlides[i].ElapsedSec >= _leftHardDropSlides[i].DurationSec) _leftHardDropSlides.RemoveAt(i);
-        }
-        for (int i = _rightHardDropSlides.Count - 1; i >= 0; i--)
-        {
-            _rightHardDropSlides[i].ElapsedSec += dt;
-            if (_rightHardDropSlides[i].ElapsedSec >= _rightHardDropSlides[i].DurationSec) _rightHardDropSlides.RemoveAt(i);
+            _slotSquash[s] = Math.Max(0, _slotSquash[s] - dt * 5.2);
+            var slides = _slotHardDropSlides[s];
+            for (int i = slides.Count - 1; i >= 0; i--)
+            {
+                slides[i].ElapsedSec += dt;
+                if (slides[i].ElapsedSec >= slides[i].DurationSec) slides.RemoveAt(i);
+            }
         }
     }
 
     protected override void OnRenderStage(DrawingContext dc, double w, double h, WpfColor gridColor, WpfColor accentColor, double leftAreaW, double rightAreaW)
     {
+        if (PlayerCount >= 3 && SlotSnapshotProvider is not null)
+        {
+            int count = Math.Clamp(PlayerCount, 3, MaxSlots);
+            var snaps = new PuyoSnapshot?[count];
+            for (int i = 0; i < count; i++) snaps[i] = SlotSnapshotProvider(i);
+            int mCols = snaps[0]?.Width ?? 6;
+            int mRows = snaps[0]?.Height ?? 12;
+            ComputeMultiSlotRects(w, h, mCols, mRows, count);
+            for (int i = 0; i < count; i++)
+            {
+                if (snaps[i] is not { } s || SlotRects[i].Width <= 1) continue;
+                string title = SlotTitleProvider?.Invoke(i) ?? (i == 0 ? LeftTitle : $"AI-{i}");
+                string badge = SlotBadgeProvider?.Invoke(i) ?? $"{s.Score:N0}";
+                string overlay = SlotOverlayProvider?.Invoke(i) ?? string.Empty;
+                DrawSingleBoard(dc, s, SlotRects[i], SlotCellSizes[i], title, badge, i == 0, SlotBorderColors[i], overlay, _slotSquash[i], slotIdx: i);
+            }
+            return;
+        }
+
         var left = LeftSnapshotProvider?.Invoke();
         var right = RightSnapshotProvider?.Invoke();
         int cols = left?.Width ?? 6;
@@ -275,20 +305,21 @@ public sealed class PuyoNeonCanvas : NeonStageBase
             RightBoardRect = ComputeDualRect(w, h, right?.Width ?? cols, right?.Height ?? rows, false, out RightCellSize);
 
         if (left is not null)
-            DrawSingleBoard(dc, left, LeftBoardRect, LeftCellSize, LeftTitle, $"CHAIN {left.MaxChain} | {left.Score:N0}", true, accentColor, LeftStatusOverlay, _leftSquash);
+            DrawSingleBoard(dc, left, LeftBoardRect, LeftCellSize, LeftTitle, $"CHAIN {left.MaxChain} | {left.Score:N0}", true, accentColor, LeftStatusOverlay, _slotSquash[0], slotIdx: 0);
         if (ShowOpponent && right is not null)
-            DrawSingleBoard(dc, right, RightBoardRect, RightCellSize, RightTitle, string.IsNullOrEmpty(RightBadge) ? $"{right.Score:N0}" : RightBadge, false, accentColor, RightStatusOverlay, _rightSquash);
+            DrawSingleBoard(dc, right, RightBoardRect, RightCellSize, RightTitle, string.IsNullOrEmpty(RightBadge) ? $"{right.Score:N0}" : RightBadge, false, accentColor, RightStatusOverlay, _slotSquash[1], slotIdx: 1);
     }
 
     private void DrawSingleBoard(DrawingContext dc, PuyoSnapshot snap, Rect rect, double cell, string title, string badge,
-        bool isLeft, WpfColor accentColor, string statusOverlay, double squash)
+        bool isLeft, WpfColor accentColor, string statusOverlay, double squash, int slotIdx = 0)
     {
-        double shake = isLeft ? LeftShake : RightShake;
+        bool multiSlot = PlayerCount >= 3;
+        double shake = multiSlot ? SlotShake[slotIdx] : (isLeft ? LeftShake : RightShake);
         double sx = shake > 0.2 ? (Rng.NextDouble() - 0.5) * shake * 1.45 : 0;
         double sy = shake > 0.2 ? (Rng.NextDouble() - 0.5) * shake * 1.45 : 0;
 
         dc.PushTransform(new TranslateTransform(sx, sy));
-        DrawBoardFrame(dc, rect, title, badge, isLeft, accentColor);
+        DrawBoardFrame(dc, rect, title, badge, isLeft, accentColor, multiSlot ? slotIdx : -1);
 
         var gridPen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(36, 255, 255, 255)), 1.0);
         for (int x = 1; x < snap.Width; x++)
@@ -326,7 +357,7 @@ public sealed class PuyoNeonCanvas : NeonStageBase
 
         long nowTs = System.Diagnostics.Stopwatch.GetTimestamp();
         double cascadeLag = 1.0 - PuyoEngine.ComputeCascadeProgress(snap, nowTs);
-        var hdSlides = isLeft ? _leftHardDropSlides : _rightHardDropSlides;
+        var hdSlides = _slotHardDropSlides[Math.Clamp(slotIdx, 0, MaxSlots - 1)];
         var boardClip = new RectangleGeometry(new Rect(rect.Left - 8, rect.Top, rect.Width + 16, rect.Height + 8));
         boardClip.Freeze();
         dc.PushClip(boardClip);
@@ -426,8 +457,8 @@ public sealed class PuyoNeonCanvas : NeonStageBase
             dc.Pop();
         }
 
-        // Player-only NEXT 1-3 neon glass card on LEFT outer edge (large, crystal clear, never shown for opponent!)
-        if (isLeft && snap.NextQueue.Length > 0)
+        // Player-only NEXT 1-3 neon glass card on LEFT outer edge (hidden in 3-4P Focus mode so it never overlaps AI-1)
+        if (isLeft && snap.NextQueue.Length > 0 && (PlayerCount <= 2 || LayoutRatio == GameLayoutRatio.Equal))
         {
             double availLeft = rect.Left - 22;
             if (availLeft >= 60)

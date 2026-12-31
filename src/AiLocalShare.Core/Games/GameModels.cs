@@ -60,10 +60,23 @@ public enum TetrisAiDifficulty
 
 public enum GameLayoutRatio
 {
-    Equal = 0,           // 1:1 side-by-side (pair centered)
+    Equal = 0,           // 1:1 side-by-side (auto-optimal grid/row for 3-4 players)
     OpponentLarge = 3,   // Self centered, opponent scaled ~76%
     FocusSelf = 1,       // Self centered, opponent scaled ~56% (Medium)
     CompactOpponent = 2  // Self centered, opponent scaled ~40% (Small)
+}
+
+public enum GameAttackTargetMode
+{
+    All = 0,          // Attack all alive opponents (default)
+    RandomAlive = 1,  // Attack one random alive opponent
+    TopScore = 2      // Attack alive opponent with highest score
+}
+
+public enum GameGarbageMode
+{
+    Colored = 0,  // Clearable normal colored blocks/gems (default)
+    Classic = 1   // Legacy gray nuisance / petrified stone (adjacent-clear only)
 }
 
 public enum GameVfxPreset

@@ -25,7 +25,8 @@ public sealed record PuyoConfig(
     int Height = 12,
     int ColorCount = 4,
     int StartLevel = 1,
-    int Seed = 0)
+    int Seed = 0,
+    GameGarbageMode GarbageMode = GameGarbageMode.Colored)
 {
     public int NormalizedColors => Math.Clamp(ColorCount, 4, 5);
 }
@@ -100,6 +101,7 @@ public sealed class PuyoEngine
     private int _rngState;
     private double _gravityMs;
     private bool _softDropActive;
+    private double? _softDropIntervalOverrideMs;
     private double _phaseTimerMs;
     private int _garbageRemainder;
     private int _lastQuickTurnTick;
@@ -110,6 +112,7 @@ public sealed class PuyoEngine
     public int ColorCount { get; }
     public int StartLevel { get; }
     public int Seed { get; }
+    public GameGarbageMode GarbageMode { get; }
 
     public PuyoPhase Phase { get; private set; } = PuyoPhase.Falling;
     public PuyoColor ActivePivotColor { get; private set; }
@@ -144,6 +147,7 @@ public sealed class PuyoEngine
         ColorCount = cfg.NormalizedColors;
         StartLevel = Math.Clamp(cfg.StartLevel, 1, 12);
         Seed = cfg.Seed == 0 ? Environment.TickCount : cfg.Seed;
+        GarbageMode = cfg.GarbageMode;
         _grid = new byte[Width * TotalHeight];
         _flashing = new bool[Width * TotalHeight];
         _falling = new bool[Width * TotalHeight];
@@ -167,6 +171,7 @@ public sealed class PuyoEngine
         _garbageRemainder = 0;
         _gravityMs = 0;
         _softDropActive = false;
+        _softDropIntervalOverrideMs = null;
         _phaseTimerMs = 0;
         _lastQuickTurnTick = -999;
         Phase = PuyoPhase.Falling;
@@ -191,17 +196,32 @@ public sealed class PuyoEngine
     };
 
     public bool SoftDropActive => _softDropActive;
+    public bool IsGrounded
+    {
+        get
+        {
+            if (Phase != PuyoPhase.Falling || ActivePivotColor == PuyoColor.Empty) return true;
+            return !CanPlacePair(PivotX, PivotY + 1, Rotation);
+        }
+    }
 
     public double GetGravityIntervalMs() => Math.Max(75, 680 * Math.Pow(0.86, Level - 1));
 
     public double GetEffectiveGravityIntervalMs()
-        => _softDropActive ? Math.Min(GetGravityIntervalMs(), SoftDropIntervalMs) : GetGravityIntervalMs();
-
-    public void SetSoftDrop(bool active)
     {
-        if (_softDropActive == active) return;
+        double baseMs = GetGravityIntervalMs();
+        if (!_softDropActive) return baseMs;
+        double softMs = _softDropIntervalOverrideMs ?? SoftDropIntervalMs;
+        return Math.Min(baseMs, softMs);
+    }
+
+    public void SetSoftDrop(bool active, double? customIntervalMs = null)
+    {
+        double? nextOverride = active && customIntervalMs.HasValue ? Math.Max(14.0, customIntervalMs.Value) : null;
+        if (_softDropActive == active && _softDropIntervalOverrideMs == nextOverride) return;
         double oldInterval = GetEffectiveGravityIntervalMs();
         _softDropActive = active;
+        _softDropIntervalOverrideMs = nextOverride;
         double newInterval = GetEffectiveGravityIntervalMs();
         if (oldInterval > 0)
             _gravityMs = Math.Clamp((_gravityMs / oldInterval) * newInterval, 0, Math.Max(0, newInterval - 0.01));
@@ -498,7 +518,7 @@ public sealed class PuyoEngine
         for (int r = 0; r < fullRows; r++)
         {
             for (int x = 0; x < Width; x++)
-                DropSingleCellFromTop(x, (byte)PuyoColor.Garbage);
+                DropSingleCellFromTop(x, PickGarbageColor(x));
         }
 
         if (rem > 0)
@@ -510,8 +530,53 @@ public sealed class PuyoEngine
                 (cols[i], cols[j]) = (cols[j], cols[i]);
             }
             for (int i = 0; i < rem; i++)
-                DropSingleCellFromTop(cols[i], (byte)PuyoColor.Garbage);
+                DropSingleCellFromTop(cols[i], PickGarbageColor(cols[i]));
         }
+    }
+
+    private byte PickGarbageColor(int x)
+    {
+        if (GarbageMode == GameGarbageMode.Classic)
+            return (byte)PuyoColor.Garbage;
+
+        int landY = TotalHeight - 1;
+        while (landY >= 0 && _grid[landY * Width + x] != 0) landY--;
+        if (landY < 0)
+            return (byte)(1 + NextRng(ColorCount));
+
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            byte c = (byte)(1 + NextRng(ColorCount));
+            if (!WouldFormImmediateMatch(x, landY, c))
+                return c;
+        }
+        return (byte)(1 + NextRng(ColorCount));
+    }
+
+    private bool WouldFormImmediateMatch(int startX, int startY, byte color)
+    {
+        int count = 1;
+        var visited = new bool[_grid.Length];
+        visited[startY * Width + startX] = true;
+        var stack = new Stack<(int X, int Y)>();
+        stack.Push((startX, startY));
+        while (stack.Count > 0)
+        {
+            var (cx, cy) = stack.Pop();
+            foreach (var (dx, dy) in Dirs)
+            {
+                int nx = cx + dx;
+                int ny = cy + dy;
+                if (nx < 0 || nx >= Width || ny < BufferRows || ny >= TotalHeight) continue;
+                int idx = ny * Width + nx;
+                if (visited[idx] || _grid[idx] != color) continue;
+                visited[idx] = true;
+                count++;
+                if (count >= 4) return true;
+                stack.Push((nx, ny));
+            }
+        }
+        return false;
     }
 
     private void DropSingleCellFromTop(int x, byte color)

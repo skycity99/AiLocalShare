@@ -30,6 +30,8 @@ public sealed class TetrisAiPlayer
     private TetrominoKind _plannedPiece;
     private AiPhase _phase;
     private double _actionCooldownMs;
+    private double _replanWaitMs;
+    private readonly double _replanStaggerMs;
     private bool _holdExecuted;
     private bool _needsReplan;
     private bool _hesitatedThisPiece;
@@ -44,20 +46,27 @@ public sealed class TetrisAiPlayer
         set => _difficulty = value;
     }
 
-    public TetrisAiPlayer(TetrisEngine engine, TetrisAiDifficulty difficulty = TetrisAiDifficulty.Medium, int? seed = null)
+    public TetrisAiPlayer(TetrisEngine engine, TetrisAiDifficulty difficulty = TetrisAiDifficulty.Medium, int? seed = null, double replanStaggerMs = 0)
     {
         _engine = engine;
         _difficulty = difficulty;
+        _replanStaggerMs = Math.Max(0, replanStaggerMs);
         _rng = seed.HasValue ? new Random(seed.Value) : new Random();
-        _engine.GarbageApplied += _ => _needsReplan = true;
+        _engine.GarbageApplied += _ =>
+        {
+            _needsReplan = true;
+            _replanWaitMs = _replanStaggerMs;
+        };
     }
 
     public void Reset()
     {
+        _engine.SetSoftDrop(false);
         _currentPlan = null;
         _plannedPiece = TetrominoKind.None;
         _phase = AiPhase.Thinking;
-        _actionCooldownMs = GetInitialDelayMs();
+        _actionCooldownMs = GetInitialDelayMs() + _replanStaggerMs * 1.5;
+        _replanWaitMs = 0;
         _holdExecuted = false;
         _needsReplan = false;
         _hesitatedThisPiece = false;
@@ -78,8 +87,15 @@ public sealed class TetrisAiPlayer
         // Re-plan cleanly if a new piece spawned naturally or garbage shifted the stack
         if (_currentPlan is null || _plannedPiece != _engine.ActiveKind || _needsReplan)
         {
+            _engine.SetSoftDrop(false);
+            if (_needsReplan && _replanWaitMs > 0)
+            {
+                _replanWaitMs -= deltaMs;
+                return;
+            }
             bool wasGarbage = _needsReplan;
             _needsReplan = false;
+            _replanWaitMs = 0;
             _holdExecuted = false;
             _hesitatedThisPiece = false;
             _slipAppliedThisPiece = false;
@@ -171,18 +187,20 @@ public sealed class TetrisAiPlayer
             }
 
             _phase = AiPhase.SoftDropping;
-            _actionCooldownMs = GetSoftDropStepMs();
+            _engine.SetSoftDrop(true, GetSoftDropStepMs());
+            _actionCooldownMs = 0;
             return;
         }
 
-        // Visible row-by-row soft drop down to the floor/stack (zero teleporting!)
-        if (_engine.TryMove(0, 1, isSoftDrop: true))
+        // Smooth engine-driven soft drop (continuous FallProgress interpolation, zero row-jumping!)
+        if (!_engine.IsGrounded)
         {
-            _actionCooldownMs = GetSoftDropStepMs();
+            _engine.SetSoftDrop(true, GetSoftDropStepMs());
             return;
         }
 
         // Already touching surface (0 rows left to drop) -> lock cleanly in place
+        _engine.SetSoftDrop(false);
         _currentPlan = null;
         _plannedPiece = TetrominoKind.None;
         _holdExecuted = false;

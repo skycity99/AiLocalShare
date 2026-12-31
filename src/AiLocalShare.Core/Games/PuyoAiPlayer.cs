@@ -25,21 +25,24 @@ public sealed class PuyoAiPlayer
     private PuyoMovePlan? _plan;
     private Phase _phase;
     private double _cooldownMs;
+    private readonly double _initialStaggerMs;
 
     public TetrisAiDifficulty Difficulty { get; set; }
 
-    public PuyoAiPlayer(PuyoEngine engine, TetrisAiDifficulty difficulty = TetrisAiDifficulty.Medium, int? seed = null)
+    public PuyoAiPlayer(PuyoEngine engine, TetrisAiDifficulty difficulty = TetrisAiDifficulty.Medium, int? seed = null, double initialStaggerMs = 0)
     {
         _engine = engine;
         Difficulty = difficulty;
+        _initialStaggerMs = Math.Max(0, initialStaggerMs);
         _rng = seed.HasValue ? new Random(seed.Value) : new Random();
     }
 
     public void Reset()
     {
+        _engine.SetSoftDrop(false);
         _plan = null;
         _phase = Phase.Thinking;
-        _cooldownMs = 300;
+        _cooldownMs = 300 + _initialStaggerMs;
     }
 
     public void Tick(double deltaMs)
@@ -49,12 +52,14 @@ public sealed class PuyoAiPlayer
 
         if (_engine.Phase != PuyoPhase.Falling || _engine.ActivePivotColor == PuyoColor.Empty || _engine.IsGameOver)
         {
+            _engine.SetSoftDrop(false);
             _plan = null;
             return;
         }
 
         if (_plan is null)
         {
+            _engine.SetSoftDrop(false);
             _plan = ChooseBestMove(_engine, Difficulty, _rng);
             _phase = Phase.Aligning;
             _cooldownMs = GetThinkDelayMs();
@@ -83,16 +88,19 @@ public sealed class PuyoAiPlayer
                 return;
             }
             _phase = Phase.SoftDropping;
-            _cooldownMs = GetSoftDropMs();
+            _engine.SetSoftDrop(true, GetSoftDropMs());
+            _cooldownMs = 0;
             return;
         }
 
-        if (_engine.TryMove(0, 1, isSoftDrop: true))
+        // Smooth engine-driven soft drop (continuous FallProgress interpolation, zero jumping!)
+        if (!_engine.IsGrounded)
         {
-            _cooldownMs = GetSoftDropMs();
+            _engine.SetSoftDrop(true, GetSoftDropMs());
             return;
         }
 
+        _engine.SetSoftDrop(false);
         _plan = null;
         _engine.HardDrop();
         _cooldownMs = GetThinkDelayMs() * 0.7;

@@ -36,11 +36,11 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
     private static readonly Dictionary<byte, BitmapSource> Sprites = [];
     private double _pulseTime;
     private double _leftCycleFlash;
-    private readonly List<HardDropSlideAnim> _leftHardDropSlides = new(4);
-    private readonly List<HardDropSlideAnim> _rightHardDropSlides = new(4);
+    private readonly List<HardDropSlideAnim>[] _slotHardDropSlides = [new(4), new(4), new(4), new(4)];
 
     public Func<ColumnsSnapshot?>? LeftSnapshotProvider { get; set; }
     public Func<ColumnsSnapshot?>? RightSnapshotProvider { get; set; }
+    public Func<int, ColumnsSnapshot?>? SlotSnapshotProvider { get; set; }
     public ColumnsMovePlan? AiHintPlan { get; set; }
 
     public ColumnsNeonCanvas()
@@ -266,9 +266,15 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
     }
 
     public void TriggerMatchClear(bool isLeft, ColumnsClearEvent ev, int boardW, int boardH)
+        => TriggerSlotMatchClear(isLeft ? 0 : 1, ev, boardW, boardH);
+
+    public void TriggerSlotMatchClear(int slot, ColumnsClearEvent ev, int boardW, int boardH)
     {
-        var rect = isLeft ? LeftBoardRect : RightBoardRect;
-        double cell = isLeft ? LeftCellSize : RightCellSize;
+        if (slot < 0 || slot >= MaxSlots) return;
+        bool isMulti = PlayerCount >= 3;
+        bool isLocal = slot == 0;
+        var rect = isMulti ? SlotRects[slot] : (isLocal ? LeftBoardRect : RightBoardRect);
+        double cell = isMulti ? SlotCellSizes[slot] : (isLocal ? LeftCellSize : RightCellSize);
         if (rect.Width <= 1 || cell <= 1) return;
 
         // Distinct tier driven by MatchLines count, ClearedCount, ChainNumber & MagicGem!
@@ -278,14 +284,14 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
             : ev.ClearedCount >= 4 ? 2 : 1;
         int tier = Math.Clamp(Math.Max(sizeTier, ev.ChainNumber), 1, 5);
 
-        WpfColor primaryCol = Palette[(byte)ColumnsGem.Aqua].Base;
+        WpfColor primaryCol = isMulti && !isLocal ? SlotBorderColors[slot] : Palette[(byte)ColumnsGem.Aqua].Base;
         WpfColor secondaryCol = HsvToColor((HueTime * 55 + 150) % 360, 0.95, 1.0);
 
         if (ev.WasMagicGem)
         {
-            if (!ReducedFlashing) SpotlightDim = Math.Min(0.50, SpotlightDim + 0.36);
+            if (!ReducedFlashing && (!isMulti || isLocal)) SpotlightDim = Math.Min(0.50, SpotlightDim + 0.36);
             var origin = new WpfPoint(rect.Left + (ev.MagicOrigin.X + 0.5) * cell, rect.Top + (ev.MagicOrigin.Y + 0.5) * cell);
-            SpawnImplosionParticles(origin.X, origin.Y, 22, Colors.Cyan, cell * 3.8);
+            if (!isMulti || isLocal) SpawnImplosionParticles(origin.X, origin.Y, 22, Colors.Cyan, cell * 3.8);
             Starbursts.Add(new StarburstGlint { Cx = origin.X, Cy = origin.Y, MaxRadius = cell * 3.6, Life = 0, MaxLife = 0.72, Rot = 0, Color = Colors.Cyan, Points = 8 });
 
             foreach (var (x, y, cid) in ev.VisibleClearedCells)
@@ -293,14 +299,19 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
                 var target = new WpfPoint(rect.Left + (x + 0.5) * cell, rect.Top + (y + 0.5) * cell);
                 var col = Palette.GetValueOrDefault(cid, Palette[(byte)ColumnsGem.Aqua]).Base;
                 primaryCol = col;
-                Lasers.Add(new LaserLineFx { Start = origin, End = target, Life = 0, MaxLife = 0.66, Thickness = 4.4, Color = col, JaggedLightning = true, Seed = Rng.Next(1, 99999) });
-                Lasers.Add(new LaserLineFx { Start = origin, End = target, Life = -0.05, MaxLife = 0.58, Thickness = 2.6, Color = Colors.White, JaggedLightning = true, Seed = Rng.Next(1, 99999) });
-                SpawnRadialSparks(target.X, target.Y, 10, col, 95, 300, kind: 9);
-                Starbursts.Add(new StarburstGlint { Cx = target.X, Cy = target.Y, MaxRadius = cell * 1.4, Life = 0, MaxLife = 0.48, Rot = Rng.NextDouble() * Math.PI, Color = col, Points = 6 });
+                Lasers.Add(new LaserLineFx { Start = origin, End = target, Life = 0, MaxLife = 0.66, Thickness = isMulti && !isLocal ? 2.8 : 4.4, Color = col, JaggedLightning = true, Seed = Rng.Next(1, 99999) });
+                if (!isMulti || isLocal)
+                    Lasers.Add(new LaserLineFx { Start = origin, End = target, Life = -0.05, MaxLife = 0.58, Thickness = 2.6, Color = Colors.White, JaggedLightning = true, Seed = Rng.Next(1, 99999) });
+                SpawnRadialSparks(target.X, target.Y, isMulti && !isLocal ? 4 : 10, col, 95, 300, kind: 9);
+                if (!isMulti || isLocal)
+                    Starbursts.Add(new StarburstGlint { Cx = target.X, Cy = target.Y, MaxRadius = cell * 1.4, Life = 0, MaxLife = 0.48, Rot = Rng.NextDouble() * Math.PI, Color = col, Points = 6 });
             }
-            SpawnCoolParticleBurst(origin.X, origin.Y, 5, primaryCol, Colors.Magenta, rect.Bottom, includeVortex: true);
-            Sweeps.Add(new EnergySweepBand { Rect = new Rect(0, origin.Y - cell, ActualWidth, cell * 2), Life = 0, MaxLife = 0.58, ColorA = Colors.Cyan, ColorB = Colors.Magenta, Vertical = false });
-            TriggerBanner(isLeft, "MAGIC PRISM!!", Colors.Cyan, 38, 4);
+            if (!isMulti || isLocal)
+            {
+                SpawnCoolParticleBurst(origin.X, origin.Y, 5, primaryCol, Colors.Magenta, rect.Bottom, includeVortex: true);
+                Sweeps.Add(new EnergySweepBand { Rect = new Rect(isMulti ? rect.Left - 10 : 0, origin.Y - cell, isMulti ? rect.Width + 20 : ActualWidth, cell * 2), Life = 0, MaxLife = 0.58, ColorA = Colors.Cyan, ColorB = Colors.Magenta, Vertical = false });
+            }
+            TriggerSlotBanner(slot, "MAGIC PRISM!!", Colors.Cyan, isMulti ? 20 : 38, 4);
         }
         else
         {
@@ -310,14 +321,14 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
                 var p2 = new WpfPoint(rect.Left + (ln.X2 + 0.5) * cell, rect.Top + (ln.Y2 + 0.5) * cell);
                 double vx = p2.X - p1.X, vy = p2.Y - p1.Y;
                 double len = Math.Max(1, Math.Sqrt(vx * vx + vy * vy));
-                double ext = cell * (tier >= 4 ? 5.0 : tier >= 2 ? 2.4 : 1.0);
+                double ext = cell * (isMulti && !isLocal ? 0.5 : (tier >= 4 ? 5.0 : tier >= 2 ? 2.4 : 1.0));
                 var col = Palette.GetValueOrDefault(ln.ColorId, Palette[(byte)ColumnsGem.Aqua]).Base;
                 primaryCol = col;
                 Lasers.Add(new LaserLineFx
                 {
                     Start = new WpfPoint(p1.X - vx / len * ext, p1.Y - vy / len * ext),
                     End = new WpfPoint(p2.X + vx / len * ext, p2.Y + vy / len * ext),
-                    Life = 0, MaxLife = 0.52 + tier * 0.06, Thickness = 5.5 + tier * 1.1, Color = col
+                    Life = 0, MaxLife = 0.52 + tier * 0.06, Thickness = (isMulti && !isLocal ? 3.2 : 5.5) + tier * 0.9, Color = col
                 });
             }
 
@@ -332,15 +343,17 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
                     double py = rect.Top + (y + 0.5) * cell;
                     bool isStone = cid == (byte)ColumnsGem.Stone;
                     var col = Palette.GetValueOrDefault(cid, Palette[(byte)ColumnsGem.Aqua]).Base;
-                    SpawnRadialSparks(px, py, isStone ? 12 : 6 + tier, isStone ? WpfColor.FromRgb(255, 165, 130) : col, 75, 285 + tier * 35, kind: isStone ? 10 : 9);
-                    Starbursts.Add(new StarburstGlint { Cx = px, Cy = py, MaxRadius = cell * (0.85 + tier * 0.2), Life = 0, MaxLife = 0.44, Rot = Rng.NextDouble() * Math.PI, Color = isStone ? Colors.OrangeRed : col, Points = tier >= 3 ? 8 : 4 });
+                    int sparkCount = isMulti && !isLocal ? (isStone ? 5 : 3 + tier / 2) : (isStone ? 12 : 6 + tier);
+                    SpawnRadialSparks(px, py, sparkCount, isStone ? WpfColor.FromRgb(255, 165, 130) : col, 75, 285 + tier * 35, kind: isStone ? 10 : 9);
+                    if (!isMulti || isLocal || tier >= 2)
+                        Starbursts.Add(new StarburstGlint { Cx = px, Cy = py, MaxRadius = cell * (0.85 + tier * 0.2), Life = 0, MaxLife = 0.44, Rot = Rng.NextDouble() * Math.PI, Color = isStone ? Colors.OrangeRed : col, Points = tier >= 3 ? 8 : 4 });
                 }
             }
 
-            // Cool 5-species particles!
-            SpawnCoolParticleBurst(avgX, avgY, tier, primaryCol, secondaryCol, rect.Bottom, includeVortex: tier >= 2);
+            if (!isMulti || isLocal || tier >= 3)
+                SpawnCoolParticleBurst(avgX, avgY, isMulti && !isLocal ? Math.Max(1, tier - 2) : tier, primaryCol, secondaryCol, rect.Bottom, includeVortex: isLocal && tier >= 2);
 
-            if (tier >= 3 && !ReducedFlashing)
+            if (tier >= 3 && !ReducedFlashing && (!isMulti || isLocal))
                 SpotlightDim = Math.Min(0.38, SpotlightDim + 0.16 + (tier - 3) * 0.08);
 
             string label = ev.MatchLines.Length >= 3 || ev.ClearedCount >= 7 ? $"PRISM STORM ×{ev.ClearedCount}!"
@@ -349,10 +362,10 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
                 : ev.ClearedCount >= 4 ? $"LONG CUT ×{ev.ClearedCount}!"
                 : ev.ChainNumber >= 2 ? $"{ev.ChainNumber} CHAIN!"
                 : $"MATCH ×{ev.ClearedCount}";
-            TriggerBanner(isLeft, label, tier >= 3 ? Colors.Gold : primaryCol, Math.Min(38, 19 + tier * 3.8), Math.Min(4, tier));
+            TriggerSlotBanner(slot, label, tier >= 3 ? Colors.Gold : primaryCol, Math.Min(isMulti ? 24 : 38, (isMulti ? 12.5 : 19) + tier * (isMulti ? 2.2 : 3.8)), Math.Min(4, tier));
         }
 
-        if (EnableSweepAndRings && ev.VisibleClearedCells.Length > 0)
+        if (EnableSweepAndRings && ev.VisibleClearedCells.Length > 0 && (!isMulti || isLocal))
         {
             double cx = rect.Left + ev.VisibleClearedCells.Average(c => c.X + 0.5) * cell;
             double cy = rect.Top + ev.VisibleClearedCells.Average(c => c.Y + 0.5) * cell;
@@ -372,7 +385,7 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
             }
         }
 
-        AddScreenImpact(isLeft,
+        AddSlotImpact(slot,
             shake: 2.8 + tier * 3.0,
             pulse: 0.32 + tier * 0.30,
             flash: 0.16 + tier * 0.12,
@@ -381,14 +394,19 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
             rainbow: ev.WasMagicGem || tier >= 4);
     }
 
-    public void TriggerStoneRise(bool isLeft, int rows)
+    public void TriggerStoneRise(bool isLeft, int rows) => TriggerSlotStoneRise(isLeft ? 0 : 1, rows);
+
+    public void TriggerSlotStoneRise(int slot, int rows)
     {
-        var rect = isLeft ? LeftBoardRect : RightBoardRect;
+        if (slot < 0 || slot >= MaxSlots) return;
+        bool isMulti = PlayerCount >= 3;
+        var rect = isMulti ? SlotRects[slot] : (slot == 0 ? LeftBoardRect : RightBoardRect);
         if (rect.Width <= 1) return;
-        for (int i = 0; i < 20; i++)
+        int burstLoops = isMulti && slot != 0 ? 8 : 20;
+        for (int i = 0; i < burstLoops; i++)
             SpawnRadialSparks(rect.Left + Rng.NextDouble() * rect.Width, rect.Bottom - 8, 2, WpfColor.FromRgb(215, 195, 215), 40, 145, kind: 10);
-        AddScreenImpact(isLeft, shake: 5.5 + rows * 2, pulse: 0.25, flash: 0.14, hueBoostAdd: 0.15);
-        TriggerBanner(isLeft, $"+{rows} STONE!", WpfColor.FromRgb(255, 95, 120), 22, 2);
+        AddSlotImpact(slot, shake: 5.5 + rows * 2, pulse: 0.25, flash: 0.14, hueBoostAdd: 0.15);
+        TriggerSlotBanner(slot, $"+{rows} STONE!", WpfColor.FromRgb(255, 95, 120), isMulti ? 15 : 22, 2);
     }
 
     public void TriggerPreviewVfx(int tier)
@@ -426,27 +444,28 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
     {
         _pulseTime += dt * 7.5;
         _leftCycleFlash = Math.Max(0, _leftCycleFlash - dt * 4.5);
-        for (int i = _leftHardDropSlides.Count - 1; i >= 0; i--)
+        for (int s = 0; s < MaxSlots; s++)
         {
-            _leftHardDropSlides[i].ElapsedSec += dt;
-            if (_leftHardDropSlides[i].ElapsedSec >= _leftHardDropSlides[i].DurationSec) _leftHardDropSlides.RemoveAt(i);
-        }
-        for (int i = _rightHardDropSlides.Count - 1; i >= 0; i--)
-        {
-            _rightHardDropSlides[i].ElapsedSec += dt;
-            if (_rightHardDropSlides[i].ElapsedSec >= _rightHardDropSlides[i].DurationSec) _rightHardDropSlides.RemoveAt(i);
+            var slides = _slotHardDropSlides[s];
+            for (int i = slides.Count - 1; i >= 0; i--)
+            {
+                slides[i].ElapsedSec += dt;
+                if (slides[i].ElapsedSec >= slides[i].DurationSec) slides.RemoveAt(i);
+            }
         }
     }
 
-    public void TriggerHardDropSlide(bool isLeft, ColumnsPieceState act)
+    public void TriggerHardDropSlide(bool isLeft, ColumnsPieceState act) => TriggerSlotHardDropSlide(isLeft ? 0 : 1, act);
+
+    public void TriggerSlotHardDropSlide(int slot, ColumnsPieceState act)
     {
+        if (slot < 0 || slot >= MaxSlots) return;
         double dropRows = act.GhostBottomY - (act.BottomY + act.FallProgress);
         if (dropRows < 0.45) return;
         var cells = new (int X, int ToY, byte Gem)[act.Cells.Length];
         for (int i = 0; i < act.Cells.Length; i++)
             cells[i] = (act.X + act.Cells[i].Dx, act.GhostBottomY + act.Cells[i].Dy, (byte)act.Cells[i].Gem);
-        var list = isLeft ? _leftHardDropSlides : _rightHardDropSlides;
-        list.Add(new HardDropSlideAnim
+        _slotHardDropSlides[slot].Add(new HardDropSlideAnim
         {
             Cells = cells,
             DropRows = dropRows,
@@ -457,6 +476,25 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
 
     protected override void OnRenderStage(DrawingContext dc, double w, double h, WpfColor gridColor, WpfColor accentColor, double leftAreaW, double rightAreaW)
     {
+        if (PlayerCount >= 3 && SlotSnapshotProvider is not null)
+        {
+            int count = Math.Clamp(PlayerCount, 3, MaxSlots);
+            var snaps = new ColumnsSnapshot?[count];
+            for (int i = 0; i < count; i++) snaps[i] = SlotSnapshotProvider(i);
+            int mCols = snaps[0]?.Width ?? 6;
+            int mRows = snaps[0]?.Height ?? 13;
+            ComputeMultiSlotRects(w, h, mCols, mRows, count);
+            for (int i = 0; i < count; i++)
+            {
+                if (snaps[i] is not { } s || SlotRects[i].Width <= 1) continue;
+                string title = SlotTitleProvider?.Invoke(i) ?? (i == 0 ? LeftTitle : $"AI-{i}");
+                string badge = SlotBadgeProvider?.Invoke(i) ?? $"{s.Score:N0}";
+                string overlay = SlotOverlayProvider?.Invoke(i) ?? string.Empty;
+                DrawSingleBoard(dc, s, SlotRects[i], SlotCellSizes[i], title, badge, i == 0, SlotBorderColors[i], overlay, slotIdx: i);
+            }
+            return;
+        }
+
         var left = LeftSnapshotProvider?.Invoke();
         var right = RightSnapshotProvider?.Invoke();
         int cols = left?.Width ?? 6;
@@ -467,20 +505,21 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
             RightBoardRect = ComputeDualRect(w, h, right?.Width ?? cols, right?.Height ?? rows, false, out RightCellSize);
 
         if (left is not null)
-            DrawSingleBoard(dc, left, LeftBoardRect, LeftCellSize, LeftTitle, $"{left.Width}×{left.Height} | CHAIN {left.MaxChain} | {left.Score:N0}", true, accentColor, LeftStatusOverlay);
+            DrawSingleBoard(dc, left, LeftBoardRect, LeftCellSize, LeftTitle, $"{left.Width}×{left.Height} | CHAIN {left.MaxChain} | {left.Score:N0}", true, accentColor, LeftStatusOverlay, slotIdx: 0);
         if (ShowOpponent && right is not null)
-            DrawSingleBoard(dc, right, RightBoardRect, RightCellSize, RightTitle, string.IsNullOrEmpty(RightBadge) ? $"{right.Score:N0}" : RightBadge, false, accentColor, RightStatusOverlay);
+            DrawSingleBoard(dc, right, RightBoardRect, RightCellSize, RightTitle, string.IsNullOrEmpty(RightBadge) ? $"{right.Score:N0}" : RightBadge, false, accentColor, RightStatusOverlay, slotIdx: 1);
     }
 
     private void DrawSingleBoard(DrawingContext dc, ColumnsSnapshot snap, Rect rect, double cell, string title, string badge,
-        bool isLeft, WpfColor accentColor, string statusOverlay)
+        bool isLeft, WpfColor accentColor, string statusOverlay, int slotIdx = 0)
     {
-        double shake = isLeft ? LeftShake : RightShake;
+        bool multiSlot = PlayerCount >= 3;
+        double shake = multiSlot ? SlotShake[slotIdx] : (isLeft ? LeftShake : RightShake);
         double sx = shake > 0.2 ? (Rng.NextDouble() - 0.5) * shake * 1.45 : 0;
         double sy = shake > 0.2 ? (Rng.NextDouble() - 0.5) * shake * 1.45 : 0;
 
         dc.PushTransform(new TranslateTransform(sx, sy));
-        DrawBoardFrame(dc, rect, title, badge, isLeft, accentColor);
+        DrawBoardFrame(dc, rect, title, badge, isLeft, accentColor, multiSlot ? slotIdx : -1);
 
         var gridPen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(36, 255, 255, 255)), 1.0);
         for (int x = 1; x < snap.Width; x++)
@@ -498,7 +537,7 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
 
         long nowTs = System.Diagnostics.Stopwatch.GetTimestamp();
         double cascadeLag = 1.0 - ColumnsEngine.ComputeCascadeProgress(snap, nowTs);
-        var hdSlides = isLeft ? _leftHardDropSlides : _rightHardDropSlides;
+        var hdSlides = _slotHardDropSlides[Math.Clamp(slotIdx, 0, MaxSlots - 1)];
         var boardClip = new RectangleGeometry(new Rect(rect.Left - 8, rect.Top, rect.Width + 16, rect.Height + 8));
         boardClip.Freeze();
         dc.PushClip(boardClip);
@@ -644,8 +683,8 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
             dc.Pop();
         }
 
-        // Player-only NEXT 1-3 neon glass card on LEFT outer edge (large, crystal clear, never shown for opponent!)
-        if (isLeft && snap.NextQueue.Length > 0)
+        // Player-only NEXT 1-3 neon glass card on LEFT outer edge (hidden in 3-4P Focus mode so it never overlaps AI-1)
+        if (isLeft && snap.NextQueue.Length > 0 && (PlayerCount <= 2 || LayoutRatio == GameLayoutRatio.Equal))
         {
             double availLeft = rect.Left - 22;
             if (availLeft >= 60)

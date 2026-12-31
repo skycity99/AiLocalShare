@@ -2775,6 +2775,16 @@ internal static class Program
         // Garbage receiving & offset check
         aiEng.ReceiveGarbage(6);
         Assert(aiEng.PendingGarbage == 6, "Pending garbage should accumulate");
+
+        // Colored garbage mode (default): drops clearable normal colors 1..ColorCount, zero gray nuisance orbs
+        var colEng = new PuyoEngine(new PuyoConfig(6, 12, 4, 1, Seed: 13579, GarbageMode: GameGarbageMode.Colored));
+        colEng.ReceiveGarbage(30);
+        colEng.HardDrop();
+        for (int i = 0; i < 40 && colEng.Phase != PuyoPhase.DroppingGarbage; i++) colEng.Tick(40);
+        var colSnap = colEng.CreateSnapshot();
+        int coloredCount = colSnap.VisibleCells.Count(c => c >= 1 && c <= 4);
+        int grayCount = colSnap.VisibleCells.Count(c => c == (byte)PuyoColor.Garbage);
+        Assert(grayCount == 0 && coloredCount >= 30, $"Puyo Colored garbage should contain zero gray orbs and >=30 colored orbs (gray={grayCount}, colored={coloredCount})");
     }
 
     private static void TestColumnsEngineAndAi()
@@ -2812,6 +2822,16 @@ internal static class Program
         // Verify bottom-rising stone row queue
         aiEng.ReceiveGarbageRows(2);
         Assert(aiEng.PendingGarbageRows == 2, "Pending stone rows should queue properly");
+
+        // Colored garbage mode (default): rises normal clearable gems 1..ColorCount, zero gray stones
+        var cColEng = new ColumnsEngine(new ColumnsConfig(6, 13, 6, 1, Seed: 24680, EnableMagicGem: false, GarbageMode: GameGarbageMode.Colored));
+        cColEng.ReceiveGarbageRows(2);
+        cColEng.HardDrop();
+        for (int i = 0; i < 40 && cColEng.Phase != ColumnsPhase.ApplyingGarbage; i++) cColEng.Tick(40);
+        var cColSnap = cColEng.CreateSnapshot();
+        int stoneCount = cColSnap.VisibleCells.Count(c => c == (byte)ColumnsGem.Stone);
+        int botGems = cColSnap.VisibleCells.Skip((cColSnap.Height - 2) * cColSnap.Width).Count(c => c >= 1 && c <= 6);
+        Assert(stoneCount == 0 && botGems == cColSnap.Width * 2, $"Columns Colored garbage rows must contain zero stones and all normal gems (stones={stoneCount}, botGems={botGems})");
 
         // Verify Square 10x10 board + 2x2 Square Block + Mixed shape mode AI & cycling
         var sqEng = new ColumnsEngine(new ColumnsConfig(10, 10, 6, 1, Seed: 771122, EnableMagicGem: true, PieceShapeMode: ColumnsPieceShapeMode.Square2x2));
