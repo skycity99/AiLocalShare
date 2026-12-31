@@ -870,9 +870,9 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
     private int _attackSent;
     public int AttackSent { get => _attackSent; private set => SetProperty(ref _attackSent, value); }
 
-    public bool ShowOpponentBoard => IsInMatch && _activeGameKind != GameKind.Gomoku && _activeGameKind != GameKind.Snake && (_isPvp || _isAiEnabledInMatch);
+    public bool ShowOpponentBoard => IsInMatch && _activeGameKind is not (GameKind.Gomoku or GameKind.Snake or GameKind.Reversi or GameKind.DarkChess) && (_isPvp || _isAiEnabledInMatch);
     public bool ShowPureSoloCard => IsInMatch && _activeGameKind == GameKind.Tetris && !_isPvp && !_isAiEnabledInMatch;
-    public bool CanPause => SessionState == GameSessionState.Playing && !_isPvp && _activeGameKind != GameKind.Gomoku;
+    public bool CanPause => SessionState == GameSessionState.Playing && !_isPvp && _activeGameKind is not (GameKind.Gomoku or GameKind.Reversi or GameKind.DarkChess);
     public bool IsPvpMatch => _isPvp;
     public string ActiveMatchRttText
     {
@@ -1057,8 +1057,10 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ColumnsBoardPresets));
         OnPropertyChanged(nameof(ColumnsShapeModes));
         OnPropertyChanged(nameof(GomokuSideOptions));
+        OnPropertyChanged(nameof(DarkChessOrderOptions));
         OnPropertyChanged(nameof(SnakeBoardPresets));
         OnPropertyChanged(nameof(OpponentTitle));
+        OnPropertyChanged(nameof(SelectedGameTitle));
         OnPropertyChanged(nameof(SelectedGameDesc));
         OnPropertyChanged(nameof(PvpPanelTitle));
         OnPropertyChanged(nameof(PvpPanelHint));
@@ -1869,6 +1871,8 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
         if (_activeGameKind == GameKind.Columns) { ColumnsPreviewVfxVisual?.Invoke(lines); return; }
         if (_activeGameKind == GameKind.Snake) { SnakePreviewVfxVisual?.Invoke(lines); return; }
         if (_activeGameKind == GameKind.Game2048) { Game2048PreviewVfxVisual?.Invoke(lines); return; }
+        if (_activeGameKind == GameKind.Reversi) { ReversiPreviewVfxVisual?.Invoke(lines); return; }
+        if (_activeGameKind == GameKind.DarkChess) { DarkChessPreviewVfxVisual?.Invoke(lines); return; }
 
         int w = _activeBoardWidth > 0 ? _activeBoardWidth : SelectedWidth;
         var rows = new int[lines];
@@ -2195,9 +2199,11 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
         if (_rematchReceived)
         {
             if (_activeGameKind == GameKind.Gomoku) GomokuLocalIsBlack = GameMultiplayerPolicy.NextRematchLocalIsBlack(GomokuLocalIsBlack);
+            else if (_activeGameKind == GameKind.Reversi) ReversiLocalIsBlack = GameMultiplayerPolicy.NextRematchLocalIsBlack(ReversiLocalIsBlack);
+            else if (_activeGameKind == GameKind.DarkChess) DarkChessLocalMovesFirst = GameMultiplayerPolicy.NextRematchLocalIsBlack(DarkChessLocalMovesFirst);
             long startUnix = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 2600;
             string extra = BuildCurrentExtraJson(forRecipient: true);
-            int bh = _activeGameKind switch { GameKind.Gomoku => _activeBoardWidth, GameKind.Puyo => 12, GameKind.Columns => _activeColumnsHeight, GameKind.Snake => _activeSnakeHeight, GameKind.Game2048 => _active2048Size, _ => 20 };
+            int bh = _activeGameKind switch { GameKind.Gomoku => _activeBoardWidth, GameKind.Puyo => 12, GameKind.Columns => _activeColumnsHeight, GameKind.Snake => _activeSnakeHeight, GameKind.Game2048 => _active2048Size, GameKind.Reversi => _activeReversiSize, GameKind.DarkChess => DarkChessEngine.Rows, _ => 20 };
             _engine.SendGameStartAsync(_activeOpponentId, new GameStartPayload
             {
                 MatchId = _activeMatchId,
@@ -2502,7 +2508,7 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
 
             CancelInviteTimeoutWatchdog();
             long startUnix = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 2800;
-            int bh = _activeGameKind switch { GameKind.Gomoku => _activeBoardWidth, GameKind.Puyo => 12, GameKind.Columns => _activeColumnsHeight, GameKind.Snake => _activeSnakeHeight, GameKind.Game2048 => _active2048Size, _ => 20 };
+            int bh = _activeGameKind switch { GameKind.Gomoku => _activeBoardWidth, GameKind.Puyo => 12, GameKind.Columns => _activeColumnsHeight, GameKind.Snake => _activeSnakeHeight, GameKind.Game2048 => _active2048Size, GameKind.Reversi => _activeReversiSize, GameKind.DarkChess => DarkChessEngine.Rows, _ => 20 };
             _ = _engine.SendGameStartAsync(peerId, new GameStartPayload
             {
                 MatchId = accept.MatchId,

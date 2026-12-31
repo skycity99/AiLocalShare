@@ -7,7 +7,9 @@ public enum GameKind
     Puyo = 2,
     Columns = 3,
     Snake = 4,
-    Game2048 = 5
+    Game2048 = 5,
+    Reversi = 6,
+    DarkChess = 7
 }
 
 public static class GameKindHelper
@@ -19,6 +21,8 @@ public static class GameKindHelper
         "Columns" or "3" => GameKind.Columns,
         "Snake" or "4" => GameKind.Snake,
         "Game2048" or "2048" or "5" => GameKind.Game2048,
+        "Reversi" or "Othello" or "6" => GameKind.Reversi,
+        "DarkChess" or "Banqi" or "7" => GameKind.DarkChess,
         _ => GameKind.Tetris
     };
 
@@ -29,6 +33,8 @@ public static class GameKindHelper
         GameKind.Columns => "Columns",
         GameKind.Snake => "Snake",
         GameKind.Game2048 => "Game2048",
+        GameKind.Reversi => "Reversi",
+        GameKind.DarkChess => "DarkChess",
         _ => "Tetris"
     };
 
@@ -39,6 +45,8 @@ public static class GameKindHelper
         GameKind.Columns => "Neon Columns",
         GameKind.Snake => "Neon Snake 3D",
         GameKind.Game2048 => "Neon 2048",
+        GameKind.Reversi => "Neon Reversi",
+        GameKind.DarkChess => "Neon Dark Chess",
         _ => "Neon Tetris"
     };
 }

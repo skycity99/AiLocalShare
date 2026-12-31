@@ -155,6 +155,47 @@ public sealed class GameSynthAudio : IDisposable
         SpawnVoice(WaveKind.Triangle, 1180, 740, 0.045, 0.16, attackSec: 0.002);
     }
 
+    public void PlayDominoFlip(int flipCount, bool isCorner)
+    {
+        PlayStoneTap();
+        int n = Math.Clamp(flipCount, 1, 7);
+        for (int i = 0; i < n; i++)
+        {
+            double f = Pentatonic[Math.Clamp(i, 0, Pentatonic.Length - 1)];
+            SpawnVoice(WaveKind.Triangle, f, f * 1.03, 0.11, 0.18, delaySec: 0.042 + i * 0.038, attackSec: 0.003);
+        }
+        if (isCorner || flipCount >= 6)
+        {
+            SpawnVoice(WaveKind.Sine, 155, 52, 0.26, 0.36, delaySec: 0.03, attackSec: 0.004);
+            SpawnVoice(WaveKind.Sine, 1567.98, 2093.0, 0.28, 0.20, delaySec: 0.05);
+        }
+    }
+
+    public void PlayCardFlip(bool isHighRank)
+    {
+        SpawnVoice(WaveKind.Triangle, 420, 780, 0.085, 0.26, attackSec: 0.003);
+        if (isHighRank)
+        {
+            SpawnVoice(WaveKind.Sine, 1046.50, 1567.98, 0.22, 0.24, delaySec: 0.04);
+            SpawnVoice(WaveKind.Sine, 1318.51, 2093.0, 0.26, 0.18, delaySec: 0.08);
+        }
+    }
+
+    public void PlayCannonShot()
+    {
+        SpawnVoice(WaveKind.Square, 980, 210, 0.16, 0.24, attackSec: 0.002);
+        SpawnVoice(WaveKind.Sine, 170, 44, 0.30, 0.44, delaySec: 0.06, attackSec: 0.003);
+        SpawnVoice(WaveKind.Noise, 0, 0, 0.14, 0.22, delaySec: 0.06, attackSec: 0.002);
+    }
+
+    public void PlayGiantSlayer()
+    {
+        SpawnVoice(WaveKind.Sine, 145, 38, 0.38, 0.48, attackSec: 0.004);
+        double[] chord = [523.25, 659.25, 783.99, 1046.50, 1567.98];
+        for (int i = 0; i < chord.Length; i++)
+            SpawnVoice(WaveKind.Triangle, chord[i], chord[i] * 1.01, 0.34, 0.22, delaySec: 0.04 + i * 0.045);
+    }
+
     public void PlayClear(int stepIndex, int tier = 1)
     {
         int idx = Math.Clamp(stepIndex, 0, Pentatonic.Length - 1);

@@ -177,6 +177,8 @@ public sealed partial class GamesViewModel
                 OnPropertyChanged(nameof(IsColumnsSelected));
                 OnPropertyChanged(nameof(IsSnakeSelected));
                 OnPropertyChanged(nameof(Is2048Selected));
+                OnPropertyChanged(nameof(IsReversiSelected));
+                OnPropertyChanged(nameof(IsDarkChessSelected));
                 OnPropertyChanged(nameof(IsMultiAiGameSelected));
                 OnPropertyChanged(nameof(IsMultiPeerCapable));
                 OnPropertyChanged(nameof(SelectedGameModeBadge));
@@ -196,6 +198,8 @@ public sealed partial class GamesViewModel
                 OnPropertyChanged(nameof(ShowSnakeTools));
                 OnPropertyChanged(nameof(Show2048Stage));
                 OnPropertyChanged(nameof(Show2048Tools));
+                OnPropertyChanged(nameof(ShowReversiStage));
+                OnPropertyChanged(nameof(ShowDarkChessStage));
                 OnPropertyChanged(nameof(SelectedGameTitle));
                 OnPropertyChanged(nameof(SelectedGameDesc));
                 OnPropertyChanged(nameof(ActiveControlsHint));
@@ -219,11 +223,13 @@ public sealed partial class GamesViewModel
     {
         GameKind.Gomoku => LocalizationService.Instance["Games.GomokuPvpHint"],
         GameKind.Game2048 => LocalizationService.Instance["Games.Game2048PvpHint"],
+        GameKind.Reversi => LocalizationService.Instance["Games.ReversiPvpHint"],
+        GameKind.DarkChess => LocalizationService.Instance["Games.DarkChessPvpHint"],
         GameKind.Snake => LocalizationService.Instance["Games.SnakePvpHint"],
         _ => LocalizationService.Instance["Games.PvpMultiHint"]
     };
     public string InviteActionButtonText => LocalizationService.Instance[IsMultiPeerCapable ? "Games.CreateRoom" : "Games.Send1v1Invite"];
-    public bool IsFallingGameSelected => SelectedGameKind != GameKind.Gomoku;
+    public bool IsFallingGameSelected => SelectedGameKind is not (GameKind.Gomoku or GameKind.Reversi or GameKind.DarkChess);
 
     public bool ShowTetrisStage => IsInMatch && _activeGameKind == GameKind.Tetris;
     public bool ShowGomokuStage => IsInMatch && _activeGameKind == GameKind.Gomoku;
@@ -240,8 +246,8 @@ public sealed partial class GamesViewModel
         }
     }
 
-    public bool ShowGomokuUndo => IsInMatch && _activeGameKind == GameKind.Gomoku && !_isPvp;
-    public bool ShowGomokuThreatToggle => IsInMatch && _activeGameKind == GameKind.Gomoku;
+    public bool ShowGomokuUndo => IsInMatch && _activeGameKind is GameKind.Gomoku or GameKind.Reversi or GameKind.DarkChess && !_isPvp;
+    public bool ShowGomokuThreatToggle => IsInMatch && _activeGameKind is GameKind.Gomoku or GameKind.DarkChess;
     public bool ShowLiveOpponentAiSelector => IsInMatch && !_isPvp && _isAiEnabledInMatch;
     public bool ShowShiftButton => IsInMatch && _activeGameKind == GameKind.Tetris;
 
@@ -271,7 +277,17 @@ public sealed partial class GamesViewModel
         }
     }
 
-    public string SelectedGameTitle => SelectedGameKind.GetDisplayName().ToUpperInvariant();
+    public string SelectedGameTitle => SelectedGameKind switch
+    {
+        GameKind.Gomoku => LocalizationService.Instance["Games.CardGomokuTitle"],
+        GameKind.Puyo => LocalizationService.Instance["Games.CardPuyoTitle"],
+        GameKind.Columns => LocalizationService.Instance["Games.CardColumnsTitle"],
+        GameKind.Snake => LocalizationService.Instance["Games.CardSnakeTitle"],
+        GameKind.Game2048 => LocalizationService.Instance["Games.Card2048Title"],
+        GameKind.Reversi => LocalizationService.Instance["Games.CardReversiTitle"],
+        GameKind.DarkChess => LocalizationService.Instance["Games.CardDarkChessTitle"],
+        _ => LocalizationService.Instance["Games.CardTetrisTitle"]
+    };
 
     public string SelectedGameDesc => SelectedGameKind switch
     {
@@ -280,6 +296,8 @@ public sealed partial class GamesViewModel
         GameKind.Columns => LocalizationService.Instance["Games.ColumnsDesc"],
         GameKind.Snake => LocalizationService.Instance["Games.SnakeDesc"],
         GameKind.Game2048 => LocalizationService.Instance["Games.Game2048Desc"],
+        GameKind.Reversi => LocalizationService.Instance["Games.ReversiDesc"],
+        GameKind.DarkChess => LocalizationService.Instance["Games.DarkChessDesc"],
         _ => LocalizationService.Instance["Games.TetrisDesc"]
     };
 
@@ -290,6 +308,8 @@ public sealed partial class GamesViewModel
         GameKind.Columns => LocalizationService.Instance["Games.ColumnsControlsHint"],
         GameKind.Snake => LocalizationService.Instance["Games.SnakeControlsHint"],
         GameKind.Game2048 => LocalizationService.Instance["Games.Game2048ControlsHint"],
+        GameKind.Reversi => LocalizationService.Instance["Games.ReversiControlsHint"],
+        GameKind.DarkChess => LocalizationService.Instance["Games.DarkChessControlsHint"],
         _ => LocalizationService.Instance["Games.ControlsHint"]
     };
 
@@ -505,6 +525,8 @@ public sealed partial class GamesViewModel
         GameKind.Columns => GetSelectedColumnsPreset().Width,
         GameKind.Snake => GetSelectedSnakePreset().Width,
         GameKind.Game2048 => Selected2048Size,
+        GameKind.Reversi => SelectedReversiSize,
+        GameKind.DarkChess => DarkChessEngine.Cols,
         _ => SelectedWidth
     };
 
@@ -515,6 +537,8 @@ public sealed partial class GamesViewModel
         GameKind.Columns => GetSelectedColumnsPreset().Height,
         GameKind.Snake => GetSelectedSnakePreset().Height,
         GameKind.Game2048 => Selected2048Size,
+        GameKind.Reversi => SelectedReversiSize,
+        GameKind.DarkChess => DarkChessEngine.Rows,
         _ => 20
     };
 
@@ -530,6 +554,8 @@ public sealed partial class GamesViewModel
         OnPropertyChanged(nameof(ShowSnakeTools));
         OnPropertyChanged(nameof(Show2048Stage));
         OnPropertyChanged(nameof(Show2048Tools));
+        OnPropertyChanged(nameof(ShowReversiStage));
+        OnPropertyChanged(nameof(ShowDarkChessStage));
         OnPropertyChanged(nameof(ShowGomokuUndo));
         OnPropertyChanged(nameof(ShowGomokuThreatToggle));
         OnPropertyChanged(nameof(ShowLiveOpponentAiSelector));
@@ -641,6 +667,10 @@ public sealed partial class GamesViewModel
             {
                 BeginSnakeOr2048Match(kind, boardWidth, startLevel, seed, extra);
             }
+            else if (kind is GameKind.Reversi or GameKind.DarkChess)
+            {
+                BeginBoardGameMatch(kind, boardWidth, seed, extra);
+            }
             else if (kind == GameKind.Columns)
             {
                 Array.Clear(_columnsAiEngines);
@@ -722,7 +752,7 @@ public sealed partial class GamesViewModel
         ResetInputState();
 
         double waitSec = Math.Max(0.4, (startUnixMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) / 1000.0);
-        _countdownRemaining = kind == GameKind.Gomoku ? 0.9 : Math.Min(3.0, waitSec);
+        _countdownRemaining = kind is GameKind.Gomoku or GameKind.Reversi or GameKind.DarkChess ? 0.85 : Math.Min(3.0, waitSec);
         _syncAccumulatorMs = 0;
 
         OnPropertyChanged(nameof(OpponentTitle));
@@ -745,6 +775,11 @@ public sealed partial class GamesViewModel
         if (_activeGameKind is GameKind.Snake or GameKind.Game2048)
         {
             TickSnakeOr2048(deltaMs);
+            return;
+        }
+        if (_activeGameKind is GameKind.Reversi or GameKind.DarkChess)
+        {
+            TickBoardGame(deltaMs);
             return;
         }
 
@@ -936,7 +971,15 @@ public sealed partial class GamesViewModel
         if (key == Key.H && !isRepeat) { ShowAiHint = !ShowAiHint; return true; }
         if (_activeGameKind is GameKind.Snake or GameKind.Game2048)
             return SessionState == GameSessionState.Playing && !IsPaused && HandleSnakeOr2048KeyDown(key, isRepeat);
-        if (_activeGameKind == GameKind.Gomoku) return false;
+        if (_activeGameKind is GameKind.Gomoku or GameKind.Reversi or GameKind.DarkChess)
+        {
+            if (key == Key.Z && !isRepeat && !_isPvp)
+            {
+                ExecuteGomokuUndo();
+                return true;
+            }
+            return false;
+        }
         if (SessionState != GameSessionState.Playing || IsPaused) return false;
 
         switch (key)
@@ -1040,6 +1083,11 @@ public sealed partial class GamesViewModel
 
     private void ExecuteGomokuUndo()
     {
+        if (_activeGameKind is GameKind.Reversi or GameKind.DarkChess)
+        {
+            ExecuteBoardGameUndo();
+            return;
+        }
         if (_activeGameKind != GameKind.Gomoku || _isPvp || _gomokuEngine is null || _gomokuEngine.MoveCount == 0) return;
         _gomokuThinkToken++;
         _gomokuAiThinking = false;
@@ -1384,7 +1432,7 @@ public sealed partial class GamesViewModel
             _engine.SendGameEvent(_activeOpponentId, new GameEventPayload { MatchId = _activeMatchId, EventType = "GameOver", FinalScore = CurrentScore, FinalLines = CurrentLines });
         }
 
-        bool isPureSolo = !_isPvp && !_isAiEnabledInMatch && _activeGameKind != GameKind.Gomoku;
+        bool isPureSolo = !_isPvp && !_isAiEnabledInMatch && _activeGameKind is not (GameKind.Gomoku or GameKind.Reversi or GameKind.DarkChess);
         if (isDraw)
         {
             LeftStatusOverlay = "DRAW";
@@ -1427,6 +1475,8 @@ public sealed partial class GamesViewModel
                 GameKind.Columns => _activeColumnsWidth,
                 GameKind.Snake => _activeSnakeWidth,
                 GameKind.Game2048 => _active2048Size,
+                GameKind.Reversi => _activeReversiSize,
+                GameKind.DarkChess => DarkChessEngine.Cols,
                 _ => 6
             };
             try
@@ -1452,6 +1502,7 @@ public sealed partial class GamesViewModel
         if (_activeGameKind == GameKind.Tetris || string.IsNullOrEmpty(sync.ExtraJson)) return false;
         if (HandleSnakeStateSync(sync)) return true;
         if (Handle2048StateSync(sync)) return true;
+        if (HandleBoardGameStateSync(sync)) return true;
         try
         {
             if (_activeGameKind == GameKind.Puyo)
@@ -1513,6 +1564,7 @@ public sealed partial class GamesViewModel
 
     private bool HandleMultiGameEvent(string peerId, GameEventPayload ge)
     {
+        if (HandleBoardGameEvent(peerId, ge)) return true;
         if (ge.EventType == "GomokuMove" && _activeGameKind == GameKind.Gomoku && _gomokuEngine is not null && !string.IsNullOrEmpty(ge.JsonData))
         {
             try
@@ -1602,6 +1654,7 @@ public sealed partial class GamesViewModel
 
     private void DetachMultiGameEvents()
     {
+        DetachBoardGameEvents();
         if (_gomokuEngine is not null)
         {
             _gomokuEngine.MovePlaced -= OnGomokuMovePlaced;
@@ -1640,6 +1693,14 @@ public sealed partial class GamesViewModel
             SnakeSpecialRate: SelectedSnakeSpecialRate,
             SnakeMode: (int)SelectedSnakeMovementMode)),
         GameKind.Game2048 => JsonSerializer.Serialize(new GameInviteExtraDto(BoardHeight: Selected2048Size)),
+        GameKind.Reversi => JsonSerializer.Serialize(new GameInviteExtraDto(
+            HostIsBlack: GameMultiplayerPolicy.ResolveGomokuExtraHostIsBlack(ReversiLocalIsBlack, forRecipient),
+            BoardWidth: SelectedReversiSize,
+            BoardHeight: SelectedReversiSize)),
+        GameKind.DarkChess => JsonSerializer.Serialize(new GameInviteExtraDto(
+            HostIsBlack: GameMultiplayerPolicy.ResolveGomokuExtraHostIsBlack(DarkChessLocalMovesFirst, forRecipient),
+            BoardWidth: DarkChessEngine.Cols,
+            BoardHeight: DarkChessEngine.Rows)),
         _ => string.Empty
     };
 

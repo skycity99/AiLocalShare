@@ -1113,6 +1113,8 @@ public sealed partial class GamesViewModel
                 GameKind.Columns => _activeColumnsWidth,
                 GameKind.Snake => _activeSnakeWidth,
                 GameKind.Game2048 => _active2048Size,
+                GameKind.Reversi => _activeReversiSize,
+                GameKind.DarkChess => DarkChessEngine.Cols,
                 GameKind.Puyo => 6,
                 _ => _activeBoardWidth
             };

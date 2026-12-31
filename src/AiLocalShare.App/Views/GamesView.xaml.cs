@@ -110,6 +110,12 @@ public partial class GamesView : WpfUserControl
         Game2048Stage.RightSnapshotProvider = vm.Get2048RightSnapshot;
         Game2048Stage.DirectionTriggered += On2048MouseDirection;
         Game2048Stage.UndoRequested += On2048MouseUndo;
+        ReversiStage.SnapshotProvider = vm.GetReversiSnapshot;
+        ReversiStage.HoverFlipsProvider = vm.GetReversiHoverFlips;
+        ReversiStage.CellClicked += vm.HandleReversiCellClick;
+        DarkChessStage.SnapshotProvider = vm.GetDarkChessSnapshot;
+        DarkChessStage.LegalMovesProvider = vm.GetDarkChessLegalMovesForCell;
+        DarkChessStage.MoveRequested += vm.HandleDarkChessMoveRequest;
         GomokuStage.CellClicked += vm.HandleGomokuCellClick;
         SyncStageConfig(vm);
 
@@ -167,6 +173,11 @@ public partial class GamesView : WpfUserControl
         vm.Game2048BoardPopVisual += On2048BoardPop;
         vm.Game2048AttackBeamVisual += On2048AttackBeam;
         vm.Game2048PreviewVfxVisual += On2048Preview;
+        vm.ReversiMoveVisual += OnReversiMove;
+        vm.ReversiPassVisual += OnReversiPass;
+        vm.ReversiPreviewVfxVisual += OnReversiPreview;
+        vm.DarkChessMoveVisual += OnDarkChessMove;
+        vm.DarkChessPreviewVfxVisual += OnDarkChessPreview;
 
         vm.StageConfigChanged += OnStageConfigChanged;
         vm.FocusStageRequested += OnFocusStageRequested;
@@ -180,6 +191,8 @@ public partial class GamesView : WpfUserControl
         if (!_attached) return;
         _attached = false;
         GomokuStage.CellClicked -= vm.HandleGomokuCellClick;
+        ReversiStage.CellClicked -= vm.HandleReversiCellClick;
+        DarkChessStage.MoveRequested -= vm.HandleDarkChessMoveRequest;
         Game2048Stage.DirectionTriggered -= On2048MouseDirection;
         Game2048Stage.UndoRequested -= On2048MouseUndo;
         SnakeDx11Stage.Dx11Unavailable -= OnDx11Unavailable;
@@ -240,6 +253,11 @@ public partial class GamesView : WpfUserControl
         vm.Game2048BoardPopVisual -= On2048BoardPop;
         vm.Game2048AttackBeamVisual -= On2048AttackBeam;
         vm.Game2048PreviewVfxVisual -= On2048Preview;
+        vm.ReversiMoveVisual -= OnReversiMove;
+        vm.ReversiPassVisual -= OnReversiPass;
+        vm.ReversiPreviewVfxVisual -= OnReversiPreview;
+        vm.DarkChessMoveVisual -= OnDarkChessMove;
+        vm.DarkChessPreviewVfxVisual -= OnDarkChessPreview;
 
         vm.StageConfigChanged -= OnStageConfigChanged;
         vm.FocusStageRequested -= OnFocusStageRequested;
@@ -328,6 +346,25 @@ public partial class GamesView : WpfUserControl
             SyncSharedBase(Game2048Stage, vm);
             Game2048Stage.AiHintDir = vm.Game2048HintDir;
             Game2048Stage.AiHintPlan = vm.Game2048HintPlan;
+        }
+        else if (vm.ShowReversiStage)
+        {
+            SyncSharedBase(ReversiStage, vm);
+            ReversiStage.ShowOpponent = false;
+            ReversiStage.LocalDisc = vm.ReversiLocalDisc;
+            ReversiStage.CanLocalMove = vm.ReversiCanLocalMove;
+            ReversiStage.IsAiThinking = vm.ReversiIsAiThinking;
+            ReversiStage.AiHintMove = vm.ReversiHintMove;
+        }
+        else if (vm.ShowDarkChessStage)
+        {
+            SyncSharedBase(DarkChessStage, vm);
+            DarkChessStage.ShowOpponent = false;
+            DarkChessStage.LocalSeat = vm.DarkChessLocalSeat;
+            DarkChessStage.CanLocalMove = vm.DarkChessCanLocalMove;
+            DarkChessStage.IsAiThinking = vm.DarkChessIsAiThinking;
+            DarkChessStage.ShowThreatAlerts = vm.ShowGomokuThreatAlerts;
+            DarkChessStage.AiHintMove = vm.DarkChessHintMove;
         }
     }
 
@@ -550,6 +587,35 @@ public partial class GamesView : WpfUserControl
     private void On2048AttackBeam(bool fromLeft, int power, System.Windows.Media.Color col) => Game2048Stage.TriggerAttackBeam(fromLeft, power, col);
     private void On2048Preview(int tier) => Game2048Stage.TriggerPreviewVfx(tier);
 
+    private void OnReversiMove(Core.Games.ReversiMoveRecord rec)
+    {
+        ReversiStage.TriggerMoveVfx(rec);
+        if (ShouldPlayAudio) GameSynthAudio.Instance.PlayDominoFlip(rec.Flipped.Length, rec.IsCorner);
+    }
+    private void OnReversiPass(Core.Games.ReversiDisc disc)
+    {
+        ReversiStage.TriggerPassVfx(disc);
+        if (ShouldPlayAudio) GameSynthAudio.Instance.PlaySpecial();
+    }
+    private void OnReversiPreview(int tier) => ReversiStage.TriggerPreviewVfx(tier);
+
+    private void OnDarkChessMove(Core.Games.DarkChessMoveRecord rec)
+    {
+        DarkChessStage.TriggerMoveVfx(rec);
+        if (!ShouldPlayAudio) return;
+        if (rec.Action == Core.Games.DarkChessAction.Flip)
+            GameSynthAudio.Instance.PlayCardFlip(rec.Piece.Rank >= Core.Games.DarkChessRank.Advisor);
+        else if (rec.IsGiantSlayer)
+            GameSynthAudio.Instance.PlayGiantSlayer();
+        else if (rec.IsCannonShot)
+            GameSynthAudio.Instance.PlayCannonShot();
+        else if (rec.Action == Core.Games.DarkChessAction.Capture)
+            GameSynthAudio.Instance.PlayLock(hardDrop: true);
+        else
+            GameSynthAudio.Instance.PlayStoneTap();
+    }
+    private void OnDarkChessPreview(int tier) => DarkChessStage.TriggerPreviewVfx(tier);
+
     private void OnVmPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (_vm is null) return;
@@ -575,6 +641,8 @@ public partial class GamesView : WpfUserControl
             ColumnsStage.ResetEffects();
             SnakeStage.ResetEffects();
             Game2048Stage.ResetEffects();
+            ReversiStage.ResetEffects();
+            DarkChessStage.ResetEffects();
         }
         SyncStageConfig(_vm);
     }

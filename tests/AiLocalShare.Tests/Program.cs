@@ -69,6 +69,8 @@ internal static class Program
         await RunTestAsync("43. [Games-Regressions] Multi-Slot Coalescing, Keyframe Guard, FIFO Events, Rematch Reset, Snake KO & Perfect Clear", TestGameMultiplayerRegressionsAsync);
         await RunTestAsync("44. [Games-6Game-E2E] Headless 6-Game LAN Multiplayer E2E (4P Tetris/Puyo/Columns/Snake + 1v1 2048/Gomoku)", TestAllSixGamesMultiplayerEndToEndAsync);
         await RunTestAsync("45. [Games-Snake360] FreeAngle360 Respawn Safety, Tail-Chop Sync, Knockback Shift, Invincible Bounce & Interp", TestSnakeFreeAngle360Mechanics);
+        await RunTestAsync("46. [Games-Reversi] 6/8/10/12 Rules, Auto-Pass, Undo, 4-Tier Bitboard/TT AI, Endgame Solver & 1v1 LAN Sync", TestReversiEngineAiAndLanAsync);
+        await RunTestAsync("47. [Games-DarkChess] 4x8 32-Piece Rules, Pawn-vs-General, Cannon Jump, Zero-Cheat 4-Tier AI & 1v1 LAN Sync", TestDarkChessEngineAiAndLanAsync);
 
         Console.WriteLine();
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
@@ -2964,6 +2966,71 @@ internal static class Program
         Assert(forkEng.Threats.Any(t => t.Owner == GomokuStone.White && t.CriticalCells is not null && t.CriticalCells.Any(c => c.X == 6 && c.Y == 7)),
             "Double live-3 fork point (6,7) must be flagged as critical!");
 
+        // AI broken-4 (●●_●●) instant win & mandatory block across Medium/Hard/Master
+        var b4Board = new byte[15 * 15];
+        b4Board[7 * 15 + 4] = (byte)GomokuStone.Black;
+        b4Board[7 * 15 + 5] = (byte)GomokuStone.Black;
+        b4Board[7 * 15 + 7] = (byte)GomokuStone.Black;
+        b4Board[7 * 15 + 8] = (byte)GomokuStone.Black;
+        b4Board[0 * 15 + 0] = (byte)GomokuStone.White;
+        b4Board[2 * 15 + 0] = (byte)GomokuStone.White;
+        b4Board[4 * 15 + 0] = (byte)GomokuStone.White;
+        b4Board[0 * 15 + 2] = (byte)GomokuStone.White;
+        foreach (var tier in new[] { TetrisAiDifficulty.Medium, TetrisAiDifficulty.Hard, TetrisAiDifficulty.Master })
+        {
+            var winB4 = GomokuAiPlayer.ChooseBestMove(b4Board, 15, GomokuStone.Black, tier, new Random(10));
+            Assert(winB4.X == 6 && winB4.Y == 7 && winB4.IsWinning,
+                $"Gomoku {tier} must win immediately on broken-4 gap (6,7), got ({winB4.X},{winB4.Y})");
+            var blkB4 = GomokuAiPlayer.ChooseBestMove(b4Board, 15, GomokuStone.White, tier, new Random(11));
+            Assert(blkB4.X == 6 && blkB4.Y == 7 && blkB4.IsMustBlock,
+                $"Gomoku {tier} must block opponent broken-4 gap (6,7), got ({blkB4.X},{blkB4.Y})");
+        }
+
+        // AI broken live-3 (_●_●●_) defense: Hard & Master must neutralize the lethal gap/flank
+        var b3Board = new byte[15 * 15];
+        b3Board[7 * 15 + 5] = (byte)GomokuStone.Black;
+        b3Board[7 * 15 + 7] = (byte)GomokuStone.Black;
+        b3Board[7 * 15 + 8] = (byte)GomokuStone.Black;
+        b3Board[0 * 15 + 0] = (byte)GomokuStone.White;
+        b3Board[2 * 15 + 0] = (byte)GomokuStone.White;
+        b3Board[0 * 15 + 2] = (byte)GomokuStone.White;
+        foreach (var tier in new[] { TetrisAiDifficulty.Hard, TetrisAiDifficulty.Master })
+        {
+            var blkB3 = GomokuAiPlayer.ChooseBestMove(b3Board, 15, GomokuStone.White, tier, new Random(12));
+            Assert(blkB3.Y == 7 && (blkB3.X == 6 || blkB3.X == 4 || blkB3.X == 9),
+                $"Gomoku {tier} must neutralize broken live-3 (_●_●●_), got ({blkB3.X},{blkB3.Y})");
+        }
+
+        // Textbook multi-step VCF forced win under opponent live-3 counter-threat:
+        // Black plays (7,7) [Rush-4 on row 7, White forced to (8,7)]
+        // -> Black plays (7,5) [Rush-4 on col 7, White forced to (7,8)]
+        // -> Black plays (8,6) or (4,2) [Open-4 on main diagonal -> unstoppable win!]
+        var vcfBoard = new byte[15 * 15];
+        vcfBoard[7 * 15 + 3] = (byte)GomokuStone.White; // blocks left of row 7
+        vcfBoard[7 * 15 + 4] = (byte)GomokuStone.Black;
+        vcfBoard[7 * 15 + 5] = (byte)GomokuStone.Black;
+        vcfBoard[7 * 15 + 6] = (byte)GomokuStone.Black;
+        vcfBoard[3 * 15 + 7] = (byte)GomokuStone.White; // blocks top of col 7
+        vcfBoard[4 * 15 + 7] = (byte)GomokuStone.Black;
+        vcfBoard[6 * 15 + 7] = (byte)GomokuStone.Black;
+        vcfBoard[3 * 15 + 5] = (byte)GomokuStone.Black; // diagonal (5,3)-(6,4)-(7,5)
+        vcfBoard[4 * 15 + 6] = (byte)GomokuStone.Black;
+        // White has an active live-3 elsewhere so non-VCF play would lose!
+        vcfBoard[2 * 15 + 11] = (byte)GomokuStone.White;
+        vcfBoard[3 * 15 + 11] = (byte)GomokuStone.White;
+        vcfBoard[4 * 15 + 11] = (byte)GomokuStone.White;
+        var vcfMove = GomokuAiPlayer.ChooseBestMove(vcfBoard, 15, GomokuStone.Black, TetrisAiDifficulty.Master, new Random(13));
+        Assert(vcfMove.X == 7 && vcfMove.Y == 7 && vcfMove.IsWinning,
+            $"Gomoku Master must find 5-ply VCF forced win starting at (7,7), got ({vcfMove.X},{vcfMove.Y}) win={vcfMove.IsWinning}");
+
+        // 4-tier smoke check: Easy / Medium / Hard / Master all return legal empty cells
+        foreach (var tier in new[] { TetrisAiDifficulty.Easy, TetrisAiDifficulty.Medium, TetrisAiDifficulty.Hard, TetrisAiDifficulty.Master })
+        {
+            var mv = GomokuAiPlayer.ChooseBestMove(b3Board, 15, GomokuStone.White, tier, new Random(14));
+            Assert(mv.X is >= 0 and < 15 && mv.Y is >= 0 and < 15 && b3Board[mv.Y * 15 + mv.X] == 0,
+                $"Gomoku {tier} must return a legal empty cell");
+        }
+
         // SQLite per-game isolation
         string dir = Path.Combine(Path.GetTempPath(), "ails_test_multi_game_" + Guid.NewGuid().ToString("N"));
         try
@@ -3784,5 +3851,343 @@ internal static class Program
         Assert(totalAiEats >= 10, $"360° AI snakes should actively hunt and eat treasures (got {totalAiEats})");
         Assert(maxSustainedOrbitRad < Math.PI * 2.1,
             $"360° AI must never spin continuously in circles (peak decayed cumulative turn={maxSustainedOrbitRad:0.00} rad)");
+    }
+
+    private static async Task TestReversiEngineAiAndLanAsync()
+    {
+        // 1. Rules, initial state, flips, Undo, and state hash determinism
+        var eng = new ReversiEngine(new ReversiConfig(8));
+        Assert(eng.BlackCount == 2 && eng.WhiteCount == 2 && eng.CurrentTurn == ReversiDisc.Black, "Reversi 8x8 starts 2-2 Black turn");
+        int initHash = eng.ComputeStateHash();
+        var valid0 = eng.GetValidMoves(ReversiDisc.Black);
+        Assert(valid0.Length == 4, $"Opening must have 4 valid Black moves, got {valid0.Length}");
+
+        ReversiMoveRecord? lastRec = null;
+        eng.MovePlaced += r => lastRec = r;
+        Assert(eng.TryPlace(valid0[0].X, valid0[0].Y, ReversiDisc.Black), "Legal opening move succeeds");
+        Assert(lastRec is not null && lastRec.Flipped.Length == 1 && eng.BlackCount == 4 && eng.WhiteCount == 1 && eng.CurrentTurn == ReversiDisc.White,
+            "Opening flip updates counts and switches turn");
+        Assert(!eng.TryPlace(0, 0, ReversiDisc.White), "Illegal corner move with 0 flips rejected");
+        Assert(eng.TryUndo(1) && eng.ComputeStateHash() == initHash && eng.BlackCount == 2 && eng.WhiteCount == 2,
+            "Undo restores exact board & hash");
+
+        // 2. Auto-PASS detection & Corner choice by Bitboard AI
+        var passEng = new ReversiEngine(new ReversiConfig(8));
+        var custom = new byte[64];
+        // Row 0: [Empty, White, Black, Empty...]; Row 1: [Empty, Black, Black...] -> Black plays (0,0) flips (1,0), White has 0 discs left -> Game Over Black wins!
+        custom[1] = (byte)ReversiDisc.White;
+        custom[2] = (byte)ReversiDisc.Black;
+        passEng.LoadAuthoritativeState(custom, ReversiDisc.Black, 10, null);
+        var ai = new ReversiAiPlayer();
+        var cornerPick = ai.ChooseMove(passEng, ReversiDisc.Black, TetrisAiDifficulty.Master);
+        Assert(cornerPick is not null && cornerPick.X == 0 && cornerPick.Y == 0, "Master AI must take winning corner (0,0)");
+        Assert(passEng.TryPlace(0, 0) && passEng.IsGameOver && passEng.Winner == ReversiDisc.Black, "Wiping opponent ends game immediately");
+
+        // Auto-pass check: Black plays (0,0) flipping (1,0); meanwhile col 7 has (7,0)=Black, (7,1)=White, (7,2)=Empty -> White has ZERO moves while Black can play (7,2)!
+        var passEng2 = new ReversiEngine(new ReversiConfig(8));
+        var custom2 = new byte[64];
+        custom2[1] = (byte)ReversiDisc.White;
+        custom2[2] = (byte)ReversiDisc.Black;
+        custom2[7] = (byte)ReversiDisc.Black;   // (7, 0)
+        custom2[15] = (byte)ReversiDisc.White;  // (7, 1)
+        passEng2.LoadAuthoritativeState(custom2, ReversiDisc.Black, 12, null);
+        bool passFired = false;
+        passEng2.TurnPassed += d => { if (d == ReversiDisc.White) passFired = true; };
+        Assert(passEng2.TryPlace(0, 0, ReversiDisc.Black), "Black plays (0,0)");
+        Assert(passFired && passEng2.CurrentTurn == ReversiDisc.Black && !passEng2.IsGameOver,
+            "When White has no legal moves but Black does, White must auto-PASS back to Black");
+
+        // 3. All 4 AI tiers play legal moves on 6x6, 8x8, 10x10, and 12x12!
+        foreach (int sz in new[] { 6, 8, 10, 12 })
+        {
+            var e = new ReversiEngine(new ReversiConfig(sz));
+            foreach (var diff in new[] { TetrisAiDifficulty.Easy, TetrisAiDifficulty.Medium, TetrisAiDifficulty.Hard, TetrisAiDifficulty.Master })
+            {
+                var mv = ai.ChooseMove(e, e.CurrentTurn, diff);
+                Assert(mv is not null && e.TryPlace(mv.X, mv.Y), $"Reversi AI ({diff}) must play legal move on {sz}x{sz}");
+            }
+        }
+
+        // 3b. Exact endgame solver verification on 8x8 (10 empty <= Master 14-empty threshold)
+        //     and 12x12 (6 empty <= Hard/Master generic TT endgame solver threshold):
+        //     Contested corner (0,0) flips a full row for Black or full col for White!
+        var end8 = new ReversiEngine(new ReversiConfig(8));
+        var b8 = new byte[64];
+        for (int y = 0; y < 8; y++)
+            for (int x = 0; x < 8; x++)
+                b8[y * 8 + x] = (byte)(y < 4 ? ReversiDisc.White : ReversiDisc.Black);
+        b8[0] = 0; // (0,0) contested corner
+        b8[7] = (byte)ReversiDisc.Black; // row 0: [., W*6, B]
+        for (int y = 1; y <= 6; y++) b8[y * 8 + 0] = (byte)ReversiDisc.Black;
+        b8[7 * 8 + 0] = (byte)ReversiDisc.White; // col 0: [., B*6, W]
+        b8[1 * 8 + 7] = 0; // decoy (7,1)
+        b8[1 * 8 + 5] = (byte)ReversiDisc.Black; // makes (7,1) flip (6,1)
+        int[] extra8 = [3 * 8 + 3, 3 * 8 + 4, 4 * 8 + 3, 4 * 8 + 4, 2 * 8 + 2, 2 * 8 + 5, 5 * 8 + 2, 5 * 8 + 5];
+        foreach (int idx in extra8) b8[idx] = 0; // total 10 empty cells
+        end8.LoadAuthoritativeState(b8, ReversiDisc.Black, 50, null);
+        var solve8 = ai.ChooseMove(end8, ReversiDisc.Black, TetrisAiDifficulty.Master);
+        Assert(solve8 is not null && solve8.X == 0 && solve8.Y == 0,
+            $"Reversi 8x8 Master 10-empty exact solver must claim decisive corner (0,0), got ({solve8?.X},{solve8?.Y})");
+
+        var end12 = new ReversiEngine(new ReversiConfig(12));
+        var b12 = new byte[144];
+        for (int y = 0; y < 12; y++)
+            for (int x = 0; x < 12; x++)
+                b12[y * 12 + x] = (byte)(y < 6 ? ReversiDisc.White : ReversiDisc.Black);
+        b12[0] = 0; // (0,0) contested corner
+        b12[11] = (byte)ReversiDisc.Black; // row 0: [., W*10, B]
+        for (int y = 1; y <= 10; y++) b12[y * 12 + 0] = (byte)ReversiDisc.Black;
+        b12[11 * 12 + 0] = (byte)ReversiDisc.White; // col 0: [., B*10, W]
+        b12[1 * 12 + 11] = 0; // decoy (11,1)
+        b12[1 * 12 + 9] = (byte)ReversiDisc.Black; // makes (11,1) flip (10,1)
+        b12[5 * 12 + 5] = 0; b12[5 * 12 + 6] = 0; b12[6 * 12 + 5] = 0; b12[6 * 12 + 6] = 0; // total 6 empty cells
+        end12.LoadAuthoritativeState(b12, ReversiDisc.Black, 134, null);
+        foreach (var tier in new[] { TetrisAiDifficulty.Hard, TetrisAiDifficulty.Master })
+        {
+            var solve12 = ai.ChooseMove(end12, ReversiDisc.Black, tier);
+            Assert(solve12 is not null && solve12.X == 0 && solve12.Y == 0,
+                $"Reversi 12x12 {tier} generic TT endgame solver must claim decisive corner (0,0), got ({solve12?.X},{solve12?.Y})");
+        }
+
+        // 4. Real 2-node encrypted 1v1 LAN Reversi sync + strict 1v1 guard + opponent leave win
+        string dirA = Path.Combine(Path.GetTempPath(), $"ails_revA_{Guid.NewGuid():N}");
+        string dirB = Path.Combine(Path.GetTempPath(), $"ails_revB_{Guid.NewGuid():N}");
+        LanMessengerEngine? engA = null, engB = null;
+        GameMatchSession? sesA = null, sesB = null;
+        try
+        {
+            var svcA = new SettingsService(dirA); var stA = svcA.Load();
+            stA.DisplayName = "RevA"; stA.DiscoveryPort = 0; stA.TcpListenPort = 0; stA.UdpTransportPort = 0; stA.MediaUdpPort = 0; stA.MediaTcpPort = 0; stA.EnableDebugLog = false; svcA.Save(stA);
+            var svcB = new SettingsService(dirB); var stB = svcB.Load();
+            stB.DisplayName = "RevB"; stB.DiscoveryPort = 0; stB.TcpListenPort = 0; stB.UdpTransportPort = 0; stB.MediaUdpPort = 0; stB.MediaTcpPort = 0; stB.EnableDebugLog = false; svcB.Save(stB);
+            engA = new LanMessengerEngine(svcA); engB = new LanMessengerEngine(svcB);
+            engA.Start(); engB.Start();
+            sesA = new GameMatchSession(engA); sesB = new GameMatchSession(engB);
+            var peerB = await engA.ConnectPeerAsync(engA.AddManualPeer("127.0.0.1", engB.BoundTcpPort, engB.BoundUdpTransportPort).DeviceId);
+
+            Assert(!GameMultiplayerPolicy.SupportsMultiPeerRoom(GameKind.Reversi), "Reversi must be strictly 1v1");
+            await sesA.CreateMatchAsHostAsync(GameKind.Reversi, [(peerB.DeviceId, "RevB")]);
+            await sesA.StartRoomMatchAsHostAsync();
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            while (sesB.MatchId != sesA.MatchId && sw.ElapsedMilliseconds < 4000) await Task.Delay(15);
+            Assert(sesB.MatchId == sesA.MatchId && !sesA.IsMultiPeerRoom, "Reversi 1v1 LAN match started cleanly");
+
+            var boardA = new ReversiEngine(new ReversiConfig(8));
+            var boardB = new ReversiEngine(new ReversiConfig(8));
+            var mvA = boardA.GetValidMoves(ReversiDisc.Black)[0];
+            Assert(boardA.TryPlace(mvA.X, mvA.Y, ReversiDisc.Black), "A plays opening Black move");
+            string payloadJson = $"{{\"X\":{mvA.X},\"Y\":{mvA.Y},\"Disc\":1,\"Seq\":{boardA.MoveCount},\"Hash\":{boardA.ComputeStateHash()}}}";
+            sesA.SendLocalEvent("ReversiMove", boardA.MoveCount, payloadJson);
+
+            sw.Restart();
+            while (!sesB.ReceivedEvents.Any(e => e.EventType == "ReversiMove") && sw.ElapsedMilliseconds < 4000) await Task.Delay(15);
+            Assert(sesB.ReceivedEvents.Any(e => e.EventType == "ReversiMove" && e.Value == 1), "B received ReversiMove seq=1");
+            Assert(boardB.TryPlace(mvA.X, mvA.Y, ReversiDisc.Black) && boardA.ComputeStateHash() == boardB.ComputeStateHash(),
+                "Both 1v1 Reversi nodes stay in exact hash lockstep");
+
+            engB.SendGameLeave(engA.Settings.DeviceId, new GameLeavePayload { MatchId = sesA.MatchId, Reason = "Left" });
+            sw.Restart();
+            while (!sesA.IsEnded && sw.ElapsedMilliseconds < 4000) await Task.Delay(15);
+            Assert(sesA.IsEnded && sesA.LocalWon == true, "Reversi opponent leave must grant local win");
+        }
+        finally
+        {
+            sesA?.Dispose(); sesB?.Dispose(); engA?.Dispose(); engB?.Dispose();
+            SqliteDatabaseStoreCleanup(dirA); SqliteDatabaseStoreCleanup(dirB);
+        }
+    }
+
+    private static async Task TestDarkChessEngineAiAndLanAsync()
+    {
+        // 1. Deterministic 32-piece shuffle & zero-leak public view
+        var d1 = new DarkChessEngine(new DarkChessConfig(Seed: 20261231));
+        var d2 = new DarkChessEngine(new DarkChessConfig(Seed: 20261231));
+        var pub0 = d1.CreatePublicState();
+        Assert(pub0.Cells.Length == 32 && pub0.Cells.All(c => c.State == DarkChessCellState.FaceDown && c.Piece.IsEmpty),
+            "All 32 face-down squares must leak ZERO hidden piece identities in PublicState");
+        Assert(pub0.RemainingHiddenByType.Sum() == 32, "Remaining hidden bag must total exactly 32 pieces");
+
+        // First flip assigns colors deterministically on both engines!
+        Assert(d1.TryExecute(new DarkChessMove(DarkChessAction.Flip, 3, 1, 3, 1), expectedSeat: 0), "Seat 0 first flip succeeds");
+        Assert(d2.TryExecute(new DarkChessMove(DarkChessAction.Flip, 3, 1, 3, 1), expectedSeat: 0), "Second engine mirrors exact first flip");
+        Assert(d1.Seat0Side != DarkChessSide.None && d1.Seat0Side == d2.Seat0Side && d1.ComputeStateHash() == d2.ComputeStateHash(),
+            "Shared seed produces identical first-flip piece and color assignment");
+
+        // 2. Taiwan capture rules: Pawn slays General, General CANNOT eat Pawn, Cannon 1-screen jump capture!
+        var rules = new DarkChessEngine(new DarkChessConfig(Seed: 99));
+        var packed = new byte[64];
+        // Put Red Pawn at (0,0), Black General at (1,0), Red Cannon at (0,2), FaceDown screen at (1,2), Black Advisor at (4,2), Black General at (5,2)
+        static void Put(byte[] buf, int x, int y, DarkChessCellState st, DarkChessSide side, DarkChessRank rank)
+        {
+            int idx = DarkChessEngine.CellIndex(x, y);
+            buf[idx] = (byte)st;
+            buf[32 + idx] = (byte)(((byte)side << 4) | (byte)rank);
+        }
+        Put(packed, 0, 0, DarkChessCellState.Revealed, DarkChessSide.Red, DarkChessRank.Pawn);
+        Put(packed, 1, 0, DarkChessCellState.Revealed, DarkChessSide.Black, DarkChessRank.General);
+        Put(packed, 0, 2, DarkChessCellState.Revealed, DarkChessSide.Red, DarkChessRank.Cannon);
+        Put(packed, 1, 2, DarkChessCellState.FaceDown, DarkChessSide.Black, DarkChessRank.Pawn); // screen
+        Put(packed, 4, 2, DarkChessCellState.Revealed, DarkChessSide.Black, DarkChessRank.Advisor);
+        Put(packed, 5, 2, DarkChessCellState.Revealed, DarkChessSide.Black, DarkChessRank.Elephant);
+        Put(packed, 7, 3, DarkChessCellState.Revealed, DarkChessSide.Red, DarkChessRank.General);
+        Put(packed, 6, 3, DarkChessCellState.Revealed, DarkChessSide.Black, DarkChessRank.Pawn);
+        Assert(rules.LoadAuthoritativeState(packed, currentSeat: 0, DarkChessSide.Red, DarkChessSide.Black, moveCount: 4, noProgressPlies: 0),
+            "Authoritative custom state loaded");
+
+        // General CANNOT capture Pawn
+        Assert(!rules.TryExecute(new DarkChessMove(DarkChessAction.Capture, 7, 3, 6, 3), 0), "General must NOT be allowed to capture Pawn");
+        // Cannon CANNOT jump 2 screens (to 5,2) and CANNOT capture FaceDown (1,2)
+        Assert(!rules.TryExecute(new DarkChessMove(DarkChessAction.Capture, 0, 2, 5, 2), 0), "Cannon must NOT jump 2 screens");
+        Assert(!rules.TryExecute(new DarkChessMove(DarkChessAction.Capture, 0, 2, 1, 2), 0), "Cannon must NOT capture face-down piece");
+        // Cannon CAN jump 1 screen (1,2) to capture Black Advisor at (4,2)!
+        DarkChessMoveRecord? cannonRec = null;
+        rules.MoveExecuted += r => cannonRec = r;
+        Assert(rules.TryExecute(new DarkChessMove(DarkChessAction.Capture, 0, 2, 4, 2), 0), "Cannon 1-screen jump capture must succeed");
+        Assert(cannonRec is not null && cannonRec.IsCannonShot && cannonRec.CapturedPiece?.Rank == DarkChessRank.Advisor, "Cannon shot flagged cleanly");
+        Assert(rules.TryUndo(1), "Undo restores Cannon & Advisor cleanly");
+
+        // Pawn CAN capture General (Giant Slayer!)
+        DarkChessMoveRecord? slayRec = null;
+        rules.MoveExecuted += r => slayRec = r;
+        Assert(rules.TryExecute(new DarkChessMove(DarkChessAction.Capture, 0, 0, 1, 0), 0), "Red Pawn must be able to capture Black General");
+        Assert(slayRec is not null && slayRec.IsGiantSlayer, "Pawn capturing General must set IsGiantSlayer=true");
+
+        // 3. Fair Zero-Cheating 4-Tier AI verification (AI only sees PublicState!)
+        var ai = new DarkChessAiPlayer();
+        // Put Red General at (0,0) surrounded by FaceDown at (1,0), plus safe isolated FaceDown at (7,3); verify Hard/Master avoids flipping (1,0) right next to its own General!
+        var riskPacked = new byte[64];
+        Put(riskPacked, 0, 0, DarkChessCellState.Revealed, DarkChessSide.Red, DarkChessRank.General);
+        Put(riskPacked, 1, 0, DarkChessCellState.FaceDown, DarkChessSide.Black, DarkChessRank.Pawn); // AI CANNOT see this!
+        Put(riskPacked, 7, 3, DarkChessCellState.FaceDown, DarkChessSide.Red, DarkChessRank.Horse);
+        Put(riskPacked, 7, 0, DarkChessCellState.Revealed, DarkChessSide.Black, DarkChessRank.Horse);
+        var riskEng = new DarkChessEngine(new DarkChessConfig(Seed: 55));
+        riskEng.LoadAuthoritativeState(riskPacked, 0, DarkChessSide.Red, DarkChessSide.Black, 10, 0);
+        var riskPlan = ai.ChooseMove(riskEng.CreatePublicState(), TetrisAiDifficulty.Master);
+        Assert(riskPlan is not null && !(riskPlan.Move.Action == DarkChessAction.Flip && riskPlan.Move.FromX == 1 && riskPlan.Move.FromY == 0),
+            "Master Dark Chess AI should avoid recklessly flipping right next to its own General while Black Pawns remain unrevealed");
+
+        // Tactical IQ test A: Red General at (1,0) threatened by Black Pawn at (2,0) while safe FaceDown tiles exist -> MUST RESCUE General (NOT flip!)
+        var rescuePacked = new byte[64];
+        Put(rescuePacked, 1, 0, DarkChessCellState.Revealed, DarkChessSide.Red, DarkChessRank.General);
+        Put(rescuePacked, 2, 0, DarkChessCellState.Revealed, DarkChessSide.Black, DarkChessRank.Pawn);
+        Put(rescuePacked, 7, 3, DarkChessCellState.FaceDown, DarkChessSide.Red, DarkChessRank.Horse);
+        Put(rescuePacked, 6, 3, DarkChessCellState.FaceDown, DarkChessSide.Black, DarkChessRank.Horse);
+        var rescueEng = new DarkChessEngine(new DarkChessConfig(Seed: 56));
+        rescueEng.LoadAuthoritativeState(rescuePacked, 0, DarkChessSide.Red, DarkChessSide.Black, 10, 0);
+        var rescuePlan = ai.ChooseMove(rescueEng.CreatePublicState(), TetrisAiDifficulty.Hard);
+        Assert(rescuePlan is not null && rescuePlan.Move.Action == DarkChessAction.Move && rescuePlan.Move.FromX == 1 && rescuePlan.Move.FromY == 0,
+            $"Hard AI MUST rescue General from adjacent enemy Pawn instead of flipping (chose {rescuePlan?.Move})");
+
+        // Tactical IQ test B (Quiescence): Red Advisor at (1,0) next to Black Pawn at (2,0) GUARDED by Black General at (3,0) -> MUST NOT blunder Advisor to eat Pawn!
+        var trapPacked = new byte[64];
+        Put(trapPacked, 1, 0, DarkChessCellState.Revealed, DarkChessSide.Red, DarkChessRank.Advisor);
+        Put(trapPacked, 2, 0, DarkChessCellState.Revealed, DarkChessSide.Black, DarkChessRank.Pawn);
+        Put(trapPacked, 3, 0, DarkChessCellState.Revealed, DarkChessSide.Black, DarkChessRank.General);
+        Put(trapPacked, 7, 3, DarkChessCellState.FaceDown, DarkChessSide.Red, DarkChessRank.Horse);
+        var trapEng = new DarkChessEngine(new DarkChessConfig(Seed: 57));
+        trapEng.LoadAuthoritativeState(trapPacked, 0, DarkChessSide.Red, DarkChessSide.Black, 12, 0);
+        var trapPlan = ai.ChooseMove(trapEng.CreatePublicState(), TetrisAiDifficulty.Master);
+        Assert(trapPlan is not null && !(trapPlan.Move.Action == DarkChessAction.Capture && trapPlan.Move.FromX == 1 && trapPlan.Move.ToX == 2),
+            $"Master AI MUST see through poisoned Pawn guarded by Black General (chose {trapPlan?.Move})");
+
+        // Tactical IQ test C: Red Cannon at (0,0) with screen (1,0) aimed at Black General (4,0) -> MUST fire Cannon shot!
+        var shotPacked = new byte[64];
+        Put(shotPacked, 0, 0, DarkChessCellState.Revealed, DarkChessSide.Red, DarkChessRank.Cannon);
+        Put(shotPacked, 1, 0, DarkChessCellState.FaceDown, DarkChessSide.Red, DarkChessRank.Pawn);
+        Put(shotPacked, 4, 0, DarkChessCellState.Revealed, DarkChessSide.Black, DarkChessRank.General);
+        Put(shotPacked, 7, 3, DarkChessCellState.Revealed, DarkChessSide.Black, DarkChessRank.Horse);
+        var shotEng = new DarkChessEngine(new DarkChessConfig(Seed: 58));
+        shotEng.LoadAuthoritativeState(shotPacked, 0, DarkChessSide.Red, DarkChessSide.Black, 12, 0);
+        var shotPlan = ai.ChooseMove(shotEng.CreatePublicState(), TetrisAiDifficulty.Hard);
+        Assert(shotPlan is not null && shotPlan.IsCannonShot && shotPlan.Move.ToX == 4 && shotPlan.Move.ToY == 0,
+            $"Hard AI must take free Cannon shot at Black General (chose {shotPlan?.Move})");
+
+        // Tactical IQ test D (Grandmaster Guard-Flip): Red Cannon at (0,0) with screen (1,0) aimed at FaceDown (4,0),
+        // while an enemy Cannon aims at another FaceDown (7,3) -> Master MUST prefer Guard-Flip (4,0) and NEVER feed (7,3)!
+        var gfPacked = new byte[64];
+        Put(gfPacked, 0, 0, DarkChessCellState.Revealed, DarkChessSide.Red, DarkChessRank.Cannon);
+        Put(gfPacked, 1, 0, DarkChessCellState.Revealed, DarkChessSide.Red, DarkChessRank.Pawn);
+        Put(gfPacked, 4, 0, DarkChessCellState.FaceDown, DarkChessSide.Black, DarkChessRank.Advisor);
+        Put(gfPacked, 0, 3, DarkChessCellState.Revealed, DarkChessSide.Black, DarkChessRank.Cannon);
+        Put(gfPacked, 3, 3, DarkChessCellState.Revealed, DarkChessSide.Black, DarkChessRank.Pawn);
+        Put(gfPacked, 7, 3, DarkChessCellState.FaceDown, DarkChessSide.Red, DarkChessRank.General);
+        var gfEng = new DarkChessEngine(new DarkChessConfig(Seed: 59));
+        gfEng.LoadAuthoritativeState(gfPacked, 0, DarkChessSide.Red, DarkChessSide.Black, 12, 0);
+        var gfPlan = ai.ChooseMove(gfEng.CreatePublicState(), TetrisAiDifficulty.Master);
+        Assert(gfPlan is not null && !(gfPlan.Move.Action == DarkChessAction.Flip && gfPlan.Move.FromX == 7 && gfPlan.Move.FromY == 3),
+            $"Master AI must NEVER flip a dark tile inside enemy Cannon's kill zone (chose {gfPlan?.Move})");
+
+        // Mathematical Zero-Peek Invariance Proof: swap ALL hidden identities under face-down cells ->
+        // CreatePublicState() MUST be 100% identical and Master AI MUST pick the exact same move!
+        var gfPackedSwapped = (byte[])gfPacked.Clone();
+        Put(gfPackedSwapped, 4, 0, DarkChessCellState.FaceDown, DarkChessSide.Red, DarkChessRank.General);
+        Put(gfPackedSwapped, 7, 3, DarkChessCellState.FaceDown, DarkChessSide.Black, DarkChessRank.Advisor);
+        var gfEng2 = new DarkChessEngine(new DarkChessConfig(Seed: 59));
+        gfEng2.LoadAuthoritativeState(gfPackedSwapped, 0, DarkChessSide.Red, DarkChessSide.Black, 12, 0);
+        var pubA = gfEng.CreatePublicState();
+        var pubB = gfEng2.CreatePublicState();
+        Assert(pubA.Cells.SequenceEqual(pubB.Cells) && pubA.RemainingHiddenByType.SequenceEqual(pubB.RemainingHiddenByType)
+            && pubA.RecentStateHashes.SequenceEqual(pubB.RecentStateHashes),
+            "Zero-Peek invariant: swapping hidden face-down pieces must produce bit-for-bit identical PublicState");
+        var gfPlan2 = new DarkChessAiPlayer().ChooseMove(pubB, TetrisAiDifficulty.Master);
+        Assert(gfPlan2 is not null && gfPlan2.Move == gfPlan!.Move,
+            "Zero-Peek invariant: Master AI decision must be 100% invariant to hidden face-down piece identities");
+
+        // Simulate 30 plies of mixed 4-tier AI play to verify zero illegal moves or crashes
+        var sim = new DarkChessEngine(new DarkChessConfig(Seed: 40404));
+        TetrisAiDifficulty[] tiers = [TetrisAiDifficulty.Easy, TetrisAiDifficulty.Medium, TetrisAiDifficulty.Hard, TetrisAiDifficulty.Master];
+        for (int ply = 0; ply < 30 && !sim.IsGameOver; ply++)
+        {
+            var plan = ai.ChooseMove(sim.CreatePublicState(), tiers[ply % tiers.Length]);
+            Assert(plan is not null && sim.TryExecute(plan.Move), $"DarkChess AI ({tiers[ply % tiers.Length]}) must return a legal move at ply {ply}");
+        }
+        Assert(sim.MoveCount >= 10, "DarkChess AI simulation progressed cleanly");
+
+        // 4. Real 2-node encrypted 1v1 LAN DarkChess match + shared seed lockstep + opponent leave win
+        string dirA = Path.Combine(Path.GetTempPath(), $"ails_dcA_{Guid.NewGuid():N}");
+        string dirB = Path.Combine(Path.GetTempPath(), $"ails_dcB_{Guid.NewGuid():N}");
+        LanMessengerEngine? engA = null, engB = null;
+        GameMatchSession? sesA = null, sesB = null;
+        try
+        {
+            var svcA = new SettingsService(dirA); var stA = svcA.Load();
+            stA.DisplayName = "DarkA"; stA.DiscoveryPort = 0; stA.TcpListenPort = 0; stA.UdpTransportPort = 0; stA.MediaUdpPort = 0; stA.MediaTcpPort = 0; stA.EnableDebugLog = false; svcA.Save(stA);
+            var svcB = new SettingsService(dirB); var stB = svcB.Load();
+            stB.DisplayName = "DarkB"; stB.DiscoveryPort = 0; stB.TcpListenPort = 0; stB.UdpTransportPort = 0; stB.MediaUdpPort = 0; stB.MediaTcpPort = 0; stB.EnableDebugLog = false; svcB.Save(stB);
+            engA = new LanMessengerEngine(svcA); engB = new LanMessengerEngine(svcB);
+            engA.Start(); engB.Start();
+            sesA = new GameMatchSession(engA); sesB = new GameMatchSession(engB);
+            var peerB = await engA.ConnectPeerAsync(engA.AddManualPeer("127.0.0.1", engB.BoundTcpPort, engB.BoundUdpTransportPort).DeviceId);
+
+            Assert(!GameMultiplayerPolicy.SupportsMultiPeerRoom(GameKind.DarkChess), "DarkChess must be strictly 1v1");
+            await sesA.CreateMatchAsHostAsync(GameKind.DarkChess, [(peerB.DeviceId, "DarkB")]);
+            await sesA.StartRoomMatchAsHostAsync();
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            while (sesB.MatchId != sesA.MatchId && sw.ElapsedMilliseconds < 4000) await Task.Delay(15);
+            Assert(sesB.MatchId == sesA.MatchId && !sesA.IsMultiPeerRoom, "DarkChess 1v1 LAN match started cleanly");
+
+            var dcA = new DarkChessEngine(new DarkChessConfig(Seed: 987654));
+            var dcB = new DarkChessEngine(new DarkChessConfig(Seed: 987654));
+            var flip0 = new DarkChessMove(DarkChessAction.Flip, 2, 1, 2, 1);
+            Assert(dcA.TryExecute(flip0, 0), "A flips first cell");
+            sesA.SendLocalEvent("DarkChessMove", dcA.MoveCount,
+                $"{{\"Action\":0,\"FromX\":2,\"FromY\":1,\"ToX\":2,\"ToY\":1,\"Seat\":0,\"Seq\":{dcA.MoveCount},\"Hash\":{dcA.ComputeStateHash()}}}");
+
+            sw.Restart();
+            while (!sesB.ReceivedEvents.Any(e => e.EventType == "DarkChessMove") && sw.ElapsedMilliseconds < 4000) await Task.Delay(15);
+            Assert(sesB.ReceivedEvents.Any(e => e.EventType == "DarkChessMove" && e.Value == 1), "B received DarkChessMove seq=1");
+            Assert(dcB.TryExecute(flip0, 0) && dcA.ComputeStateHash() == dcB.ComputeStateHash(),
+                "Both 1v1 DarkChess nodes stay in exact deterministic hash lockstep");
+
+            engB.SendGameLeave(engA.Settings.DeviceId, new GameLeavePayload { MatchId = sesA.MatchId, Reason = "Left" });
+            sw.Restart();
+            while (!sesA.IsEnded && sw.ElapsedMilliseconds < 4000) await Task.Delay(15);
+            Assert(sesA.IsEnded && sesA.LocalWon == true, "DarkChess opponent leave must grant local win");
+        }
+        finally
+        {
+            sesA?.Dispose(); sesB?.Dispose(); engA?.Dispose(); engB?.Dispose();
+            SqliteDatabaseStoreCleanup(dirA); SqliteDatabaseStoreCleanup(dirB);
+        }
     }
 }
