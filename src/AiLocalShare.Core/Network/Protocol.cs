@@ -55,6 +55,7 @@ public enum FrameType : byte
     GameEvent = 66,
     GameRematch = 67,
     GameLeave = 68,
+    GameRoomUpdate = 69,
     MessagePin = 70,
     MessagePinAck = 71,
     ErrorNotice = 99
@@ -444,9 +445,39 @@ public sealed class CallKeyframeReqPayload
     public string CallId { get; set; } = string.Empty;
 }
 
+public sealed class GameRoomSlot
+{
+    public int GlobalSlot { get; set; }
+    public string? DeviceId { get; set; }
+    public string DisplayName { get; set; } = string.Empty;
+    public bool IsAi { get; set; }
+    public int AiDifficulty { get; set; } = 1; // TetrisAiDifficulty
+    public string State { get; set; } = "Empty"; // "Empty" | "Invited" | "Ready" | "Declined" | "Left" | "KO"
+    public int Rank { get; set; }
+}
+
+public sealed class GameRoomUpdatePayload
+{
+    public string RoomId { get; set; } = string.Empty;
+    public string MatchId { get; set; } = string.Empty;
+    public string GameKind { get; set; } = "Tetris";
+    public string HostDeviceId { get; set; } = string.Empty;
+    public int BoardWidth { get; set; } = 10;
+    public int BoardHeight { get; set; } = 20;
+    public int StartLevel { get; set; } = 1;
+    public bool EnableAttacks { get; set; } = true;
+    public int AttackTargetMode { get; set; }
+    public int GarbageMode { get; set; }
+    public List<GameRoomSlot> Slots { get; set; } = [];
+    public string? ExtraJson { get; set; }
+}
+
 public sealed class GameInvitePayload
 {
     public string MatchId { get; set; } = string.Empty;
+    public string? RoomId { get; set; }
+    public string? HostDeviceId { get; set; }
+    public int GlobalSlot { get; set; } = 1;
     public string GameKind { get; set; } = "Tetris";
     public int BoardWidth { get; set; } = 10;
     public int BoardHeight { get; set; } = 20;
@@ -458,12 +489,18 @@ public sealed class GameInvitePayload
     public bool EnableCascadeGravity { get; set; }
     public bool EnablePartialClear { get; set; }
     public int MaxShiftCharges { get; set; } = 3;
+    public bool EnableAttacks { get; set; } = true;
+    public int AttackTargetMode { get; set; }
+    public int GarbageMode { get; set; }
+    public List<GameRoomSlot>? Slots { get; set; }
     public string? ExtraJson { get; set; }
 }
 
 public sealed class GameAcceptPayload
 {
     public string MatchId { get; set; } = string.Empty;
+    public string? RoomId { get; set; }
+    public int GlobalSlot { get; set; } = 1;
     public string GameKind { get; set; } = "Tetris";
     public int BoardWidth { get; set; } = 10;
     public int BoardHeight { get; set; } = 20;
@@ -474,12 +511,16 @@ public sealed class GameAcceptPayload
 public sealed class GameRejectPayload
 {
     public string MatchId { get; set; } = string.Empty;
+    public string? RoomId { get; set; }
+    public int GlobalSlot { get; set; }
     public string Reason { get; set; } = "Declined";
 }
 
 public sealed class GameStartPayload
 {
     public string MatchId { get; set; } = string.Empty;
+    public string? RoomId { get; set; }
+    public string? HostDeviceId { get; set; }
     public string GameKind { get; set; } = "Tetris";
     public int BoardWidth { get; set; } = 10;
     public int BoardHeight { get; set; } = 20;
@@ -492,15 +533,24 @@ public sealed class GameStartPayload
     public bool EnableCascadeGravity { get; set; }
     public bool EnablePartialClear { get; set; }
     public int MaxShiftCharges { get; set; } = 3;
+    public bool EnableAttacks { get; set; } = true;
+    public int AttackTargetMode { get; set; }
+    public int GarbageMode { get; set; }
+    public List<GameRoomSlot>? Slots { get; set; }
     public string? ExtraJson { get; set; }
 }
 
 public sealed class GameStateSyncPayload
 {
     public string MatchId { get; set; } = string.Empty;
+    public uint Seq { get; set; }
+    public byte SlotIndex { get; set; }
+    public bool BoardChanged { get; set; } = true;
+    public float FallProgress { get; set; }
+    public float GravityIntervalMs { get; set; }
     public int Width { get; set; }
     public int Height { get; set; }
-    public string CellsBase64 { get; set; } = string.Empty;
+    public string? CellsBase64 { get; set; }
     public string? SpecialCellsBase64 { get; set; }
     public int ActiveKind { get; set; }
     public int ActiveRotation { get; set; }
@@ -532,6 +582,9 @@ public sealed class GameStateSyncPayload
 public sealed class GameAttackPayload
 {
     public string MatchId { get; set; } = string.Empty;
+    public string? AttackId { get; set; }
+    public byte FromSlot { get; set; }
+    public byte TargetSlot { get; set; } = 255; // 255 = legacy 1v1 unspecified, 0..3 = authoritative target global slot
     public int Lines { get; set; }
     public int AccentColorId { get; set; }
     public int Combo { get; set; }
@@ -540,7 +593,10 @@ public sealed class GameAttackPayload
 public sealed class GameEventPayload
 {
     public string MatchId { get; set; } = string.Empty;
-    public string EventType { get; set; } = string.Empty; // "GameOver" | "LineClear" | "GarbageApplied" | "Shift" | "Skill" | "Zone"
+    public byte SlotIndex { get; set; }
+    public int Rank { get; set; }
+    public string? TargetDeviceId { get; set; }
+    public string EventType { get; set; } = string.Empty; // "GameOver" | "LineClear" | "GarbageApplied" | "Shift" | "Skill" | "Zone" | "KO"
     public int Value { get; set; }
     public double DurationSec { get; set; }
     public string? JsonData { get; set; }
@@ -562,6 +618,8 @@ public sealed class GameRematchPayload
 public sealed class GameLeavePayload
 {
     public string MatchId { get; set; } = string.Empty;
+    public string? RoomId { get; set; }
+    public byte SlotIndex { get; set; }
     public string Reason { get; set; } = "Left";
 }
 

@@ -572,34 +572,97 @@
                                 <TextBlock Text="{Binding [Games.PvpHint], Source={x:Static loc:LocalizationService.Instance}}"
                                            FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,10"/>
 
+                                <TextBlock Text="{Binding [Games.LanMultiHint], Source={x:Static loc:LocalizationService.Instance}}"
+                                           FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+
+                                <!-- Online Peer List (Multi-select up to 3 peers) -->
                                 <ListBox ItemsSource="{Binding OnlinePeers}"
                                          SelectedItem="{Binding SelectedOpponentPeer, Mode=TwoWay}"
                                          MaxHeight="155" Background="{DynamicResource BgPrimaryBrush}"
                                          BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
-                                         Margin="0,0,0,10">
+                                         Margin="0,0,0,10"
+                                         Visibility="{Binding IsWaitingInvite, Converter={StaticResource InvBoolToVis}}">
                                     <ListBox.ItemTemplate>
                                         <DataTemplate>
                                             <Grid Margin="2,3">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="Auto"/>
                                                     <ColumnDefinition Width="*"/>
                                                     <ColumnDefinition Width="Auto"/>
                                                 </Grid.ColumnDefinitions>
-                                                <Ellipse Grid.Column="0" Width="8" Height="8" Fill="{Binding ConnectionStateBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
-                                                <StackPanel Grid.Column="1">
+                                                <CheckBox Grid.Column="0" IsChecked="{Binding IsSelectedForGame, Mode=TwoWay}"
+                                                          VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                                <Ellipse Grid.Column="1" Width="8" Height="8" Fill="{Binding ConnectionStateBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                                <StackPanel Grid.Column="2">
                                                     <TextBlock Text="{Binding EffectiveName}" FontWeight="SemiBold" FontSize="12.5"/>
                                                     <TextBlock Text="{Binding TransportLabel}" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}"/>
                                                 </StackPanel>
-                                                <TextBlock Grid.Column="2" Text="{Binding RttLabel}" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                                <TextBlock Grid.Column="3" Text="{Binding RttLabel}" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
                                             </Grid>
                                         </DataTemplate>
                                     </ListBox.ItemTemplate>
                                 </ListBox>
 
+                                <!-- 4-Slot Room Waiting Lobby -->
+                                <Border Background="{DynamicResource BgPrimaryBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                                        BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,0,0,10"
+                                        Visibility="{Binding IsWaitingInvite, Converter={StaticResource BoolToVis}}">
+                                    <StackPanel>
+                                        <Grid Margin="0,0,0,6">
+                                            <TextBlock Text="{Binding [Games.RoomWaitingTitle], Source={x:Static loc:LocalizationService.Instance}}"
+                                                       FontWeight="Bold" FontSize="12.5"/>
+                                            <TextBlock Text="{Binding RoomSummaryText}" HorizontalAlignment="Right"
+                                                       FontWeight="Bold" FontSize="12" Foreground="{DynamicResource AccentBrush}"/>
+                                        </Grid>
+                                        <ItemsControl ItemsSource="{Binding RoomSlots}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Grid Margin="0,2">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Grid.Column="0" Text="{Binding SlotLabel}" FontWeight="Bold" FontSize="11.5"
+                                                                   Foreground="{Binding BorderHex}" Width="58" VerticalAlignment="Center"/>
+                                                        <TextBlock Grid.Column="1" Text="{Binding DisplayName}" FontSize="11.5"
+                                                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                                        <TextBlock Grid.Column="2" Text="{Binding StateText}" FontSize="10.5"
+                                                                   Foreground="{DynamicResource TextSecondaryBrush}" Margin="6,0" VerticalAlignment="Center"/>
+                                                        <StackPanel Grid.Column="3" Orientation="Horizontal"
+                                                                    Visibility="{Binding CanHostEdit, Converter={StaticResource BoolToVis}}">
+                                                            <Button Content="{Binding [Games.RoomFillAi], Source={x:Static loc:LocalizationService.Instance}}"
+                                                                    Command="{Binding DataContext.FillRoomSlotAiCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                                    CommandParameter="{Binding GlobalSlot}"
+                                                                    Padding="6,2" FontSize="10" Margin="0,0,3,0"/>
+                                                            <Button Content="{Binding [Games.RoomClearSlot], Source={x:Static loc:LocalizationService.Instance}}"
+                                                                    Command="{Binding DataContext.ClearRoomSlotCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                                    CommandParameter="{Binding GlobalSlot}"
+                                                                    Padding="6,2" FontSize="10"/>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                        <Button Style="{StaticResource PrimaryButtonStyle}"
+                                                Command="{Binding StartRoomMatchCommand}"
+                                                Content="{Binding [Games.RoomStartMatch], Source={x:Static loc:LocalizationService.Instance}}"
+                                                Margin="0,8,0,0" Padding="10,6" FontWeight="Bold"
+                                                Visibility="{Binding CanStartRoomMatch, Converter={StaticResource BoolToVis}}"/>
+                                    </StackPanel>
+                                </Border>
+
                                 <Button Style="{StaticResource PrimaryButtonStyle}"
                                         Command="{Binding InvitePeerCommand}"
-                                        Content="{Binding [Games.ChallengePeer], Source={x:Static loc:LocalizationService.Instance}}"
-                                        Padding="14,8" FontWeight="SemiBold"/>
+                                        Content="{Binding [Games.CreateRoom], Source={x:Static loc:LocalizationService.Instance}}"
+                                        Padding="14,8" FontWeight="SemiBold"
+                                        Visibility="{Binding IsWaitingInvite, Converter={StaticResource InvBoolToVis}}"/>
+                                <Button Command="{Binding CancelInviteCommand}"
+                                        Content="{Binding [Common.Cancel], Source={x:Static loc:LocalizationService.Instance}}"
+                                        Padding="14,6" Margin="0,2,0,0"
+                                        Visibility="{Binding IsWaitingInvite, Converter={StaticResource BoolToVis}}"/>
                                 <TextBlock Text="{Binding StatusMessage}" Foreground="{DynamicResource AccentBrush}"
                                            FontSize="12" TextWrapping="Wrap" Margin="0,8,0,0"
                                            Visibility="{Binding StatusMessage, Converter={StaticResource NotEmptyToVis}}"/>
@@ -650,10 +713,94 @@
             </StackPanel>
         </ScrollViewer>
 
-        <!-- ==================== 2. WAITING FOR INVITE RESPONSE ==================== -->
+        <!-- ==================== 2. WAITING FOR INVITE / 4-SLOT ROOM LOBBY ==================== -->
         <Grid Background="#EE070914" Visibility="{Binding IsWaitingInvite, Converter={StaticResource BoolToVis}}">
+            <!-- 4-Slot Multiplayer Room Waiting Lobby (1:1 4-column layout matching 4P in-game stage) -->
+            <Border Background="#F2101424" BorderBrush="#00E0FF" BorderThickness="1.5"
+                    CornerRadius="14" Padding="24" HorizontalAlignment="Center" VerticalAlignment="Center"
+                    MinWidth="680" MaxWidth="980" Margin="24"
+                    Visibility="{Binding IsRoomWaitingOverlay, Converter={StaticResource BoolToVis}}">
+                <StackPanel>
+                    <Grid Margin="0,0,0,16">
+                        <StackPanel>
+                            <TextBlock Text="{Binding SelectedGameTitle}" FontSize="20" FontWeight="Bold" Foreground="#00E0FF"/>
+                            <TextBlock Text="{Binding [Games.RoomWaitingTitle], Source={x:Static loc:LocalizationService.Instance}}"
+                                       FontSize="12.5" Foreground="#B8C7E0" Margin="0,2,0,0"/>
+                        </StackPanel>
+                        <Border HorizontalAlignment="Right" VerticalAlignment="Center"
+                                Background="#2200E0FF" BorderBrush="#6600E0FF" BorderThickness="1"
+                                CornerRadius="8" Padding="12,5">
+                            <TextBlock Text="{Binding RoomSummaryText}" FontWeight="Bold" FontSize="15" Foreground="#00E0FF"/>
+                        </Border>
+                    </Grid>
+
+                    <ItemsControl ItemsSource="{Binding RoomSlots}" Margin="0,0,0,16">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <UniformGrid Columns="4"/>
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Background="#D8070A18" BorderBrush="{Binding BorderHex}" BorderThickness="1.8"
+                                        CornerRadius="10" Padding="12" Margin="6,0" MinHeight="220">
+                                    <DockPanel LastChildFill="True">
+                                        <!-- Top header matching in-game board header -->
+                                        <Grid DockPanel.Dock="Top" Margin="0,0,0,10">
+                                            <TextBlock Text="{Binding SlotLabel}" FontWeight="Bold" FontSize="12.5"
+                                                       Foreground="{Binding BorderHex}" VerticalAlignment="Center"/>
+                                            <TextBlock Text="{Binding StateText}" FontSize="11" FontWeight="SemiBold"
+                                                       HorizontalAlignment="Right" Foreground="#D4E2F8" VerticalAlignment="Center"/>
+                                        </Grid>
+
+                                        <!-- Bottom Host actions -->
+                                        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Center"
+                                                    Margin="0,10,0,0"
+                                                    Visibility="{Binding CanHostEdit, Converter={StaticResource BoolToVis}}">
+                                            <Button Content="{Binding [Games.RoomFillAi], Source={x:Static loc:LocalizationService.Instance}}"
+                                                    Command="{Binding DataContext.FillRoomSlotAiCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding GlobalSlot}"
+                                                    Padding="10,4" FontSize="11.5" Margin="0,0,6,0"/>
+                                            <Button Content="{Binding [Games.RoomClearSlot], Source={x:Static loc:LocalizationService.Instance}}"
+                                                    Command="{Binding DataContext.ClearRoomSlotCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding GlobalSlot}"
+                                                    Padding="10,4" FontSize="11.5"/>
+                                        </StackPanel>
+
+                                        <!-- Centered mini-board slot card -->
+                                        <Border Background="#14FFFFFF" CornerRadius="6" Padding="8">
+                                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                                                <TextBlock Text="{Binding DisplayName}" FontSize="14" FontWeight="Bold"
+                                                           Foreground="White" TextAlignment="Center" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </DockPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <TextBlock Text="{Binding StatusMessage}" FontSize="12.5" Foreground="#D4E2F8"
+                               TextAlignment="Center" TextWrapping="Wrap" Margin="0,0,0,14"/>
+
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                        <Button Style="{StaticResource PrimaryButtonStyle}"
+                                Command="{Binding StartRoomMatchCommand}"
+                                Content="{Binding [Games.RoomStartMatch], Source={x:Static loc:LocalizationService.Instance}}"
+                                Padding="22,9" FontSize="13.5" FontWeight="Bold" Margin="0,0,10,0"
+                                Visibility="{Binding CanStartRoomMatch, Converter={StaticResource BoolToVis}}"/>
+                        <Button Style="{StaticResource SecondaryButtonStyle}"
+                                Command="{Binding CancelInviteCommand}"
+                                Content="{Binding [Common.Cancel], Source={x:Static loc:LocalizationService.Instance}}"
+                                Padding="18,9"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Legacy 1v1 Waiting Card (Gomoku / Snake / 2048) -->
             <Border Background="#F0101424" BorderBrush="#00E0FF" BorderThickness="1.5"
-                    CornerRadius="14" Padding="28" HorizontalAlignment="Center" VerticalAlignment="Center" MinWidth="340">
+                    CornerRadius="14" Padding="28" HorizontalAlignment="Center" VerticalAlignment="Center" MinWidth="340"
+                    Visibility="{Binding IsLegacyWaitingOverlay, Converter={StaticResource BoolToVis}}">
                 <StackPanel HorizontalAlignment="Center">
                     <TextBlock Text="{Binding SelectedGameTitle}" FontSize="20" FontWeight="Bold" Foreground="#00E0FF" HorizontalAlignment="Center"/>
                     <TextBlock Text="{Binding StatusMessage}" FontSize="13.5" Foreground="White" Margin="0,12,0,18" TextAlignment="Center" TextWrapping="Wrap"/>

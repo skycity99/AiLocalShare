@@ -404,7 +404,7 @@ public sealed partial class GamesViewModel
     public PuyoSnapshot? GetPuyoSlotSnapshot(int slot)
     {
         if (slot == 0) return _cachedPuyoLeft;
-        if (_isPvp) return slot == 1 ? _remotePuyoSnap : null;
+        if (_isPvp && !_isMultiPeerRoom) return slot == 1 ? _remotePuyoSnap : null;
         int idx = slot - 1;
         return idx >= 0 && idx < MaxOpponentSlots ? _cachedPuyoOpps[idx] : null;
     }
@@ -412,7 +412,7 @@ public sealed partial class GamesViewModel
     public ColumnsSnapshot? GetColumnsSlotSnapshot(int slot)
     {
         if (slot == 0) return _cachedColumnsLeft;
-        if (_isPvp) return slot == 1 ? _remoteColumnsSnap : null;
+        if (_isPvp && !_isMultiPeerRoom) return slot == 1 ? _remoteColumnsSnap : null;
         int idx = slot - 1;
         return idx >= 0 && idx < MaxOpponentSlots ? _cachedColumnsOpps[idx] : null;
     }
@@ -420,45 +420,62 @@ public sealed partial class GamesViewModel
     public string GetMultiSlotTitle(int slot)
     {
         if (slot == 0) return LocalTitle;
+        if (_isMultiPeerRoom)
+        {
+            int idx = slot - 1;
+            return idx >= 0 && idx < 3 ? _roomOppTitles[idx] : string.Empty;
+        }
         if (_isPvp) return slot == 1 ? _activeOpponentName : string.Empty;
-        int idx = slot - 1;
-        if (idx < 0 || idx >= _activeOpponentCount) return string.Empty;
-        return $"{_oppNames[idx]} ({GetAiLabel(_activeAiDiff)})";
+        int aIdx = slot - 1;
+        if (aIdx < 0 || aIdx >= _activeOpponentCount) return string.Empty;
+        return $"{_oppNames[aIdx]} ({GetAiLabel(_activeAiDiff)})";
     }
 
     public string GetPuyoSlotBadge(int slot)
     {
         if (slot == 0) return _localRank > 0 ? $"#{_localRank}" : string.Empty;
+        if (_isMultiPeerRoom)
+        {
+            int idx = slot - 1;
+            if (idx < 0 || idx >= 3) return string.Empty;
+            return _puyoOppRanks[idx] > 0 ? $"#{_puyoOppRanks[idx]}" : "PVP";
+        }
         if (_isPvp) return slot == 1 ? "PVP" : string.Empty;
-        int idx = slot - 1;
-        if (idx < 0 || idx >= _activeOpponentCount) return string.Empty;
-        return _puyoOppRanks[idx] > 0 ? $"#{_puyoOppRanks[idx]}" : "AI";
+        int aIdx = slot - 1;
+        if (aIdx < 0 || aIdx >= _activeOpponentCount) return string.Empty;
+        return _puyoOppRanks[aIdx] > 0 ? $"#{_puyoOppRanks[aIdx]}" : "AI";
     }
 
     public string GetPuyoSlotOverlay(int slot)
     {
         if (slot == 0) return LeftStatusOverlay;
-        if (_isPvp) return slot == 1 ? RightStatusOverlay : string.Empty;
+        if (_isPvp && !_isMultiPeerRoom) return slot == 1 ? RightStatusOverlay : string.Empty;
         int idx = slot - 1;
-        if (idx < 0 || idx >= _activeOpponentCount) return string.Empty;
+        if (idx < 0 || idx >= MaxOpponentSlots) return string.Empty;
         return _puyoOppRanks[idx] > 0 ? LocalizationService.Instance.Format("Games.KoRankBadge", _puyoOppRanks[idx]) : string.Empty;
     }
 
     public string GetColumnsSlotBadge(int slot)
     {
         if (slot == 0) return _localRank > 0 ? $"#{_localRank}" : string.Empty;
+        if (_isMultiPeerRoom)
+        {
+            int idx = slot - 1;
+            if (idx < 0 || idx >= 3) return string.Empty;
+            return _columnsOppRanks[idx] > 0 ? $"#{_columnsOppRanks[idx]}" : "PVP";
+        }
         if (_isPvp) return slot == 1 ? "PVP" : string.Empty;
-        int idx = slot - 1;
-        if (idx < 0 || idx >= _activeOpponentCount) return string.Empty;
-        return _columnsOppRanks[idx] > 0 ? $"#{_columnsOppRanks[idx]}" : "AI";
+        int aIdx = slot - 1;
+        if (aIdx < 0 || aIdx >= _activeOpponentCount) return string.Empty;
+        return _columnsOppRanks[aIdx] > 0 ? $"#{_columnsOppRanks[aIdx]}" : "AI";
     }
 
     public string GetColumnsSlotOverlay(int slot)
     {
         if (slot == 0) return LeftStatusOverlay;
-        if (_isPvp) return slot == 1 ? RightStatusOverlay : string.Empty;
+        if (_isPvp && !_isMultiPeerRoom) return slot == 1 ? RightStatusOverlay : string.Empty;
         int idx = slot - 1;
-        if (idx < 0 || idx >= _activeOpponentCount) return string.Empty;
+        if (idx < 0 || idx >= MaxOpponentSlots) return string.Empty;
         return _columnsOppRanks[idx] > 0 ? LocalizationService.Instance.Format("Games.KoRankBadge", _columnsOppRanks[idx]) : string.Empty;
     }
 
@@ -594,7 +611,12 @@ public sealed partial class GamesViewModel
                 _remotePuyoSnap = _isPvp ? new PuyoSnapshot(6, 12, new byte[72], null, [], PuyoPhase.Falling, null, 0, 0, 0, 0, startLevel, 0, false, false) : null;
                 _cachedPuyoLeft = _puyoEngine.CreateSnapshot();
                 _cachedPuyoRight = _puyoAiEngine?.CreateSnapshot() ?? _remotePuyoSnap;
-                if (_isPvp) _cachedPuyoOpps[0] = _remotePuyoSnap;
+                if (_isPvp)
+                {
+                    int oppCount = _isMultiPeerRoom ? Math.Clamp(_room.GetActiveParticipants().Count - 1, 1, MaxOpponentSlots) : 1;
+                    for (int i = 0; i < oppCount; i++)
+                        _cachedPuyoOpps[i] = new PuyoSnapshot(6, 12, new byte[72], null, [], PuyoPhase.Falling, null, 0, 0, 0, 0, startLevel, 0, false, false);
+                }
             }
             else if (kind is GameKind.Snake or GameKind.Game2048)
             {
@@ -652,12 +674,17 @@ public sealed partial class GamesViewModel
                 _remoteColumnsSnap = _isPvp ? new ColumnsSnapshot(_activeColumnsWidth, _activeColumnsHeight, new byte[_activeColumnsWidth * _activeColumnsHeight], null, [], ColumnsPhase.Falling, null, 0, 0, 0, 0, startLevel, 0, false, false) : null;
                 _cachedColumnsLeft = _columnsEngine.CreateSnapshot();
                 _cachedColumnsRight = _columnsAiEngine?.CreateSnapshot() ?? _remoteColumnsSnap;
-                if (_isPvp) _cachedColumnsOpps[0] = _remoteColumnsSnap;
+                if (_isPvp)
+                {
+                    int oppCount = _isMultiPeerRoom ? Math.Clamp(_room.GetActiveParticipants().Count - 1, 1, MaxOpponentSlots) : 1;
+                    for (int i = 0; i < oppCount; i++)
+                        _cachedColumnsOpps[i] = new ColumnsSnapshot(_activeColumnsWidth, _activeColumnsHeight, new byte[_activeColumnsWidth * _activeColumnsHeight], null, [], ColumnsPhase.Falling, null, 0, 0, 0, 0, startLevel, 0, false, false);
+                }
             }
         }
 
-        // 3~4 player Puyo / Columns default to 1:1 Equal mode so the canvas picks the largest optimal grid/row!
-        if (!_isPvp && kind is GameKind.Puyo or GameKind.Columns && _activeOpponentCount >= 2)
+        // 3~4 player Puyo / Columns (solo AI or LAN room) default to 1:1 Equal mode so the canvas picks the largest optimal grid/row!
+        if ((kind == GameKind.Puyo && ActivePuyoParticipantCount >= 3) || (kind == GameKind.Columns && ActiveColumnsParticipantCount >= 3))
             SelectedLayoutRatio = GameLayoutRatio.Equal;
 
         OnPropertyChanged(nameof(ShowAttackTargetSelector));
@@ -768,7 +795,7 @@ public sealed partial class GamesViewModel
                 else
                 {
                     rs = _remotePuyoSnap;
-                    if (_isPvp) _cachedPuyoOpps[0] = _remotePuyoSnap;
+                    if (_isPvp && !_isMultiPeerRoom) _cachedPuyoOpps[0] = _remotePuyoSnap;
                 }
                 ls = _puyoEngine.CreateSnapshot();
                 _cachedPuyoLeft = ls;
@@ -791,7 +818,7 @@ public sealed partial class GamesViewModel
                 }
                 else if (_puyoHintPlan is not null) { _puyoHintPlan = null; StageConfigChanged?.Invoke(); }
 
-                if (_isPvp && _activeOpponentId is not null && _activeMatchId is not null)
+                if (_isPvp && (_isMultiPeerRoom || _activeOpponentId is not null) && _activeMatchId is not null)
                 {
                     _syncAccumulatorMs += deltaMs;
                     if (_syncAccumulatorMs >= (IsBrudpWarning ? 220 : 95))
@@ -830,7 +857,7 @@ public sealed partial class GamesViewModel
                 else
                 {
                     rs = _remoteColumnsSnap;
-                    if (_isPvp) _cachedColumnsOpps[0] = _remoteColumnsSnap;
+                    if (_isPvp && !_isMultiPeerRoom) _cachedColumnsOpps[0] = _remoteColumnsSnap;
                 }
                 ls = _columnsEngine.CreateSnapshot();
                 _cachedColumnsLeft = ls;
@@ -854,7 +881,7 @@ public sealed partial class GamesViewModel
                 }
                 else if (_columnsHintPlan is not null) { _columnsHintPlan = null; StageConfigChanged?.Invoke(); }
 
-                if (_isPvp && _activeOpponentId is not null && _activeMatchId is not null)
+                if (_isPvp && (_isMultiPeerRoom || _activeOpponentId is not null) && _activeMatchId is not null)
                 {
                     _syncAccumulatorMs += deltaMs;
                     if (_syncAccumulatorMs >= (IsBrudpWarning ? 220 : 95))
@@ -1121,6 +1148,31 @@ public sealed partial class GamesViewModel
     private void OnPuyoLocalGameOver()
     {
         if (SessionState == GameSessionState.Ended) return;
+        if (_isMultiPeerRoom && _activeMatchId is not null)
+        {
+            if (_cachedPuyoLeft is not null) SendPuyoSnapshot(_cachedPuyoLeft);
+            if (_isRoomHost)
+            {
+                HandleRoomSlotEliminated(0, "KO");
+                if (SessionState != GameSessionState.Ended)
+                    LeftStatusOverlay = LocalizationService.Instance.Format("Games.KoRankBadge", Math.Max(1, _localRank));
+                return;
+            }
+            if (_activeOpponentId is not null)
+            {
+                _engine.SendGameEvent(_activeOpponentId, new GameEventPayload
+                {
+                    MatchId = _activeMatchId,
+                    SlotIndex = (byte)Math.Max(0, _room.FindGlobalSlotByDevice(_engine.Settings.DeviceId)),
+                    EventType = "GameOver",
+                    FinalScore = _puyoEngine?.Score ?? 0,
+                    FinalLines = _puyoEngine?.ChainsCleared ?? 0
+                });
+            }
+            LeftStatusOverlay = LocalizationService.Instance["Games.YouLose"];
+            StageConfigChanged?.Invoke();
+            return;
+        }
         int alive = 0;
         for (int i = 0; i < _activeOpponentCount; i++) if (_puyoAiEngines[i] is { IsGameOver: false }) alive++;
         _localRank = _isPvp ? 2 : Math.Max(1, alive + 1);
@@ -1147,6 +1199,31 @@ public sealed partial class GamesViewModel
     private void OnColumnsLocalGameOver()
     {
         if (SessionState == GameSessionState.Ended) return;
+        if (_isMultiPeerRoom && _activeMatchId is not null)
+        {
+            if (_cachedColumnsLeft is not null) SendColumnsSnapshot(_cachedColumnsLeft);
+            if (_isRoomHost)
+            {
+                HandleRoomSlotEliminated(0, "KO");
+                if (SessionState != GameSessionState.Ended)
+                    LeftStatusOverlay = LocalizationService.Instance.Format("Games.KoRankBadge", Math.Max(1, _localRank));
+                return;
+            }
+            if (_activeOpponentId is not null)
+            {
+                _engine.SendGameEvent(_activeOpponentId, new GameEventPayload
+                {
+                    MatchId = _activeMatchId,
+                    SlotIndex = (byte)Math.Max(0, _room.FindGlobalSlotByDevice(_engine.Settings.DeviceId)),
+                    EventType = "GameOver",
+                    FinalScore = _columnsEngine?.Score ?? 0,
+                    FinalLines = _columnsEngine?.GemsCleared ?? 0
+                });
+            }
+            LeftStatusOverlay = LocalizationService.Instance["Games.YouLose"];
+            StageConfigChanged?.Invoke();
+            return;
+        }
         int alive = 0;
         for (int i = 0; i < _activeOpponentCount; i++) if (_columnsAiEngines[i] is { IsGameOver: false }) alive++;
         _localRank = _isPvp ? 2 : Math.Max(1, alive + 1);
@@ -1188,11 +1265,26 @@ public sealed partial class GamesViewModel
 
     private void OnPuyoLocalAttack(int atk, byte colorId)
     {
-        if (_isPvp && _activeOpponentId is not null && _activeMatchId is not null)
+        if (_isPvp && _activeMatchId is not null)
         {
-            PuyoAttackBeamVisual?.Invoke(true, atk, PuyoAccentColor(colorId));
-            PuyoSlotAttackBeamVisual?.Invoke(0, 1, atk, PuyoAccentColor(colorId));
-            _engine.SendGameAttack(_activeOpponentId, new GameAttackPayload { MatchId = _activeMatchId, Lines = atk, AccentColorId = colorId });
+            if (_isMultiPeerRoom && _isRoomHost)
+            {
+                RouteMultiRoomAttackFromHost(0, atk, colorId, Guid.NewGuid().ToString("N"));
+            }
+            else if (_activeOpponentId is not null)
+            {
+                if (!_activeGarbageAttacksEnabled) return;
+                PuyoAttackBeamVisual?.Invoke(true, atk, PuyoAccentColor(colorId));
+                PuyoSlotAttackBeamVisual?.Invoke(0, 1, atk, PuyoAccentColor(colorId));
+                _engine.SendGameAttack(_activeOpponentId, new GameAttackPayload
+                {
+                    MatchId = _activeMatchId,
+                    AttackId = Guid.NewGuid().ToString("N"),
+                    FromSlot = (byte)Math.Max(0, _room.FindGlobalSlotByDevice(_engine.Settings.DeviceId)),
+                    Lines = atk,
+                    AccentColorId = colorId
+                });
+            }
         }
         else if (_isAiEnabledInMatch)
         {
@@ -1219,11 +1311,26 @@ public sealed partial class GamesViewModel
 
     private void OnColumnsLocalAttack(int rows, byte colorId)
     {
-        if (_isPvp && _activeOpponentId is not null && _activeMatchId is not null)
+        if (_isPvp && _activeMatchId is not null)
         {
-            ColumnsAttackBeamVisual?.Invoke(true, rows, ColumnsAccentColor(colorId));
-            ColumnsSlotAttackBeamVisual?.Invoke(0, 1, rows, ColumnsAccentColor(colorId));
-            _engine.SendGameAttack(_activeOpponentId, new GameAttackPayload { MatchId = _activeMatchId, Lines = rows, AccentColorId = colorId });
+            if (_isMultiPeerRoom && _isRoomHost)
+            {
+                RouteMultiRoomAttackFromHost(0, rows, colorId, Guid.NewGuid().ToString("N"));
+            }
+            else if (_activeOpponentId is not null)
+            {
+                if (!_activeGarbageAttacksEnabled) return;
+                ColumnsAttackBeamVisual?.Invoke(true, rows, ColumnsAccentColor(colorId));
+                ColumnsSlotAttackBeamVisual?.Invoke(0, 1, rows, ColumnsAccentColor(colorId));
+                _engine.SendGameAttack(_activeOpponentId, new GameAttackPayload
+                {
+                    MatchId = _activeMatchId,
+                    AttackId = Guid.NewGuid().ToString("N"),
+                    FromSlot = (byte)Math.Max(0, _room.FindGlobalSlotByDevice(_engine.Settings.DeviceId)),
+                    Lines = rows,
+                    AccentColorId = colorId
+                });
+            }
         }
         else if (_isAiEnabledInMatch)
         {
@@ -1300,46 +1407,15 @@ public sealed partial class GamesViewModel
     }
 
     private void SendPuyoSnapshot(PuyoSnapshot s)
-    {
-        var dto = new PuyoStateDto(
-            s.Width, s.Height, Convert.ToBase64String(s.VisibleCells),
-            (int)(s.Active?.PivotColor ?? PuyoColor.Empty), (int)(s.Active?.SubColor ?? PuyoColor.Empty),
-            s.Active?.PivotX ?? 0, s.Active?.PivotY ?? 0, s.Active?.Rotation ?? 0,
-            s.Active?.GhostPivotY ?? 0, s.Active?.GhostSubY ?? 0,
-            (int)s.Phase,
-            s.FlashingVisibleMask is null ? null : Convert.ToBase64String(s.FlashingVisibleMask.Select(b => (byte)(b ? 1 : 0)).ToArray()),
-            s.Score, s.ChainsCleared, s.MaxChain, s.CurrentChain, s.Level, s.PendingGarbage, s.IsGameOver);
-
-        _engine.SendGameStateSync(_activeOpponentId!, new GameStateSyncPayload
-        {
-            MatchId = _activeMatchId!, Width = s.Width, Height = s.Height,
-            Score = s.Score, Lines = s.ChainsCleared, Level = s.Level, IsGameOver = s.IsGameOver,
-            ExtraJson = JsonSerializer.Serialize(dto)
-        });
-    }
+        => SendPuyoSnapshotForSlot(s, (byte)Math.Max(0, _room.FindGlobalSlotByDevice(_engine.Settings.DeviceId)), isAi: false, aiIdx: 0);
 
     private void SendColumnsSnapshot(ColumnsSnapshot s)
-    {
-        var dto = new ColumnsStateDto(
-            s.Width, s.Height, Convert.ToBase64String(s.VisibleCells),
-            (int)(s.Active?.Kind ?? ColumnsPieceKind.Bar3),
-            s.Active?.Cells.Select(c => new ColumnsPieceCellDto(c.Dx, c.Dy, (int)c.Gem)).ToArray(),
-            s.Active?.X ?? 0, s.Active?.BottomY ?? 0, s.Active?.GhostBottomY ?? 0,
-            (int)s.Phase,
-            s.FlashingVisibleMask is null ? null : Convert.ToBase64String(s.FlashingVisibleMask.Select(b => (byte)(b ? 1 : 0)).ToArray()),
-            s.Score, s.GemsCleared, s.MaxChain, s.CurrentChain, s.Level, s.PendingGarbageRows, s.IsGameOver);
-
-        _engine.SendGameStateSync(_activeOpponentId!, new GameStateSyncPayload
-        {
-            MatchId = _activeMatchId!, Width = s.Width, Height = s.Height,
-            Score = s.Score, Lines = s.GemsCleared, Level = s.Level, IsGameOver = s.IsGameOver,
-            ExtraJson = JsonSerializer.Serialize(dto)
-        });
-    }
+        => SendColumnsSnapshotForSlot(s, (byte)Math.Max(0, _room.FindGlobalSlotByDevice(_engine.Settings.DeviceId)), isAi: false, aiIdx: 0);
 
     private bool HandleMultiGameStateSync(GameStateSyncPayload sync)
     {
         if (_activeGameKind == GameKind.Tetris || string.IsNullOrEmpty(sync.ExtraJson)) return false;
+        if (HandleSnakeStateSync(sync)) return true;
         if (Handle2048StateSync(sync)) return true;
         try
         {
@@ -1347,26 +1423,52 @@ public sealed partial class GamesViewModel
             {
                 var d = JsonSerializer.Deserialize<PuyoStateDto>(sync.ExtraJson);
                 if (d is null) return true;
-                var cells = Convert.FromBase64String(d.CellsBase64);
+                byte[]? cells = null;
+                if (!string.IsNullOrEmpty(sync.CellsBase64) || sync.Seq > 0)
+                {
+                    if (!_room.TryApplyStateSync(sync, out cells, out _) || cells is null) return true;
+                }
+                else
+                {
+                    cells = Convert.FromBase64String(d.CellsBase64);
+                }
                 bool[]? flash = string.IsNullOrEmpty(d.FlashBase64) ? null : Convert.FromBase64String(d.FlashBase64).Select(x => x != 0).ToArray();
-                var act = d.ActivePivot > 0 ? new PuyoPairState((PuyoColor)d.ActivePivot, (PuyoColor)d.ActiveSub, d.PivotX, d.PivotY, d.Rotation, d.GhostPivotY, d.GhostSubY) : null;
-                var snap = new PuyoSnapshot(d.Width, d.Height, cells, act, [], (PuyoPhase)d.Phase, flash, d.Score, d.ChainsCleared, d.MaxChain, d.CurrentChain, d.Level, d.PendingGarbage, d.IsGameOver, false);
-                lock (_stateLock) { _remotePuyoSnap = snap; _cachedPuyoRight = snap; }
+                var act = d.ActivePivot > 0 ? new PuyoPairState((PuyoColor)d.ActivePivot, (PuyoColor)d.ActiveSub, d.PivotX, d.PivotY, d.Rotation, d.GhostPivotY, d.GhostSubY, sync.FallProgress) : null;
+                var snap = new PuyoSnapshot(d.Width, d.Height, cells, act, [], (PuyoPhase)d.Phase, flash, d.Score, d.ChainsCleared, d.MaxChain, d.CurrentChain, d.Level, d.PendingGarbage, d.IsGameOver, false, sync.GravityIntervalMs > 1 ? sync.GravityIntervalMs : 680.0);
+                int localSlot = _isMultiPeerRoom ? _globalToLocalMap[Math.Clamp((int)sync.SlotIndex, 0, 3)] : 1;
+                lock (_stateLock)
+                {
+                    if (localSlot == 1) { _remotePuyoSnap = snap; _cachedPuyoRight = snap; }
+                    if (localSlot is >= 1 and <= 3) _cachedPuyoOpps[localSlot - 1] = snap;
+                }
                 return true;
             }
             if (_activeGameKind == GameKind.Columns)
             {
                 var d = JsonSerializer.Deserialize<ColumnsStateDto>(sync.ExtraJson);
                 if (d is null) return true;
-                var cells = Convert.FromBase64String(d.CellsBase64);
+                byte[]? cells = null;
+                if (!string.IsNullOrEmpty(sync.CellsBase64) || sync.Seq > 0)
+                {
+                    if (!_room.TryApplyStateSync(sync, out cells, out _) || cells is null) return true;
+                }
+                else
+                {
+                    cells = Convert.FromBase64String(d.CellsBase64);
+                }
                 bool[]? flash = string.IsNullOrEmpty(d.FlashBase64) ? null : Convert.FromBase64String(d.FlashBase64).Select(x => x != 0).ToArray();
                 ColumnsPieceState? act = d.ActiveCells is { Length: > 0 }
                     ? new ColumnsPieceState((ColumnsPieceKind)d.PieceKind,
                         d.ActiveCells.Select(c => new ColumnsPieceCell(c.Dx, c.Dy, (ColumnsGem)c.Gem)).ToArray(),
-                        d.ActiveX, d.BottomY, d.GhostBottomY)
+                        d.ActiveX, d.BottomY, d.GhostBottomY, sync.FallProgress)
                     : null;
-                var snap = new ColumnsSnapshot(d.Width, d.Height, cells, act, [], (ColumnsPhase)d.Phase, flash, d.Score, d.GemsCleared, d.MaxChain, d.CurrentChain, d.Level, d.PendingGarbageRows, d.IsGameOver, false);
-                lock (_stateLock) { _remoteColumnsSnap = snap; _cachedColumnsRight = snap; }
+                var snap = new ColumnsSnapshot(d.Width, d.Height, cells, act, [], (ColumnsPhase)d.Phase, flash, d.Score, d.GemsCleared, d.MaxChain, d.CurrentChain, d.Level, d.PendingGarbageRows, d.IsGameOver, false, sync.GravityIntervalMs > 1 ? sync.GravityIntervalMs : 690.0);
+                int localSlot = _isMultiPeerRoom ? _globalToLocalMap[Math.Clamp((int)sync.SlotIndex, 0, 3)] : 1;
+                lock (_stateLock)
+                {
+                    if (localSlot == 1) { _remoteColumnsSnap = snap; _cachedColumnsRight = snap; }
+                    if (localSlot is >= 1 and <= 3) _cachedColumnsOpps[localSlot - 1] = snap;
+                }
                 return true;
             }
         }
@@ -1394,7 +1496,14 @@ public sealed partial class GamesViewModel
         }
         if (ge.EventType == "SnakeDir" && _activeGameKind == GameKind.Snake && _snakeEngine is not null)
         {
-            _snakeEngine.QueueDirection(_snakeRemoteId, (SnakeDir)ge.Value);
+            int targetSnakeId = _snakeRemoteId;
+            if (_isMultiPeerRoom && _isRoomHost)
+            {
+                int gSlot = ge.SlotIndex;
+                if (gSlot is >= 0 and <= 3 && _snakeIdByGlobalSlot[gSlot] > 0)
+                    targetSnakeId = _snakeIdByGlobalSlot[gSlot];
+            }
+            _snakeEngine.QueueDirection(targetSnakeId, (SnakeDir)ge.Value);
             return true;
         }
         if (ge.EventType == "SnakeSpeed" && _activeGameKind == GameKind.Snake && _snakeEngine is not null)

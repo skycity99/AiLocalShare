@@ -87,6 +87,13 @@ public sealed class PeerViewModel : ObservableObject
         set => SetProperty(ref _isSelectedForBroadcast, value);
     }
 
+    private bool _isSelectedForGame;
+    public bool IsSelectedForGame
+    {
+        get => _isSelectedForGame;
+        set => SetProperty(ref _isSelectedForGame, value);
+    }
+
     private string _lastMessagePreview = string.Empty;
     public string LastMessagePreview
     {

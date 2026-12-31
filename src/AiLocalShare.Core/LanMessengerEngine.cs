@@ -88,6 +88,14 @@ public sealed class LanMessengerEngine : IDisposable
     public event Action<string, GameEventPayload>? GameEventReceived;
     public event Action<string, GameRematchPayload>? GameRematchReceived;
     public event Action<string, GameLeavePayload>? GameLeaveReceived;
+    public event Action<string, GameRoomUpdatePayload>? GameRoomUpdateReceived;
+
+    private sealed class StateSyncSlot
+    {
+        public GameStateSyncPayload? Latest;
+        public bool Sending;
+    }
+    private readonly ConcurrentDictionary<string, StateSyncSlot> _gameStateSyncSlots = new(StringComparer.OrdinalIgnoreCase);
 
     public WhiteboardDocument GetWhiteboard(string peerDeviceId) => _whiteboards.GetOrCreateBoard(peerDeviceId);
 
@@ -1755,6 +1763,13 @@ public sealed class LanMessengerEngine : IDisposable
                         GameLeaveReceived?.Invoke(session.RemoteDeviceId, leave);
                     break;
                 }
+                case FrameType.GameRoomUpdate:
+                {
+                    var roomUpdate = FrameCodec.DeserializeJson<GameRoomUpdatePayload>(payload);
+                    if (roomUpdate is not null)
+                        GameRoomUpdateReceived?.Invoke(session.RemoteDeviceId, roomUpdate);
+                    break;
+                }
             }
         }
         catch (Exception ex)
@@ -2193,10 +2208,63 @@ public sealed class LanMessengerEngine : IDisposable
     {
         var session = _connManager.GetActiveSession(peerDeviceId);
         if (session is null || !session.IsAlive) return;
+
+        // Latest-wins coalescing queue per peer: eliminates ThreadPool spam, backlog delay, and out-of-order overwrites.
+        var slot = _gameStateSyncSlots.GetOrAdd(peerDeviceId, _ => new StateSyncSlot());
+        bool startPump = false;
+        lock (slot)
+        {
+            slot.Latest = sync;
+            if (!slot.Sending)
+            {
+                slot.Sending = true;
+                startPump = true;
+            }
+        }
+        if (!startPump) return;
+
         _ = Task.Run(async () =>
         {
-            try { await session.SendControlAsync(FrameType.GameStateSync, sync).ConfigureAwait(false); } catch { }
+            while (true)
+            {
+                GameStateSyncPayload? next;
+                lock (slot)
+                {
+                    next = slot.Latest;
+                    slot.Latest = null;
+                    if (next is null)
+                    {
+                        slot.Sending = false;
+                        return;
+                    }
+                }
+                var cur = _connManager.GetActiveSession(peerDeviceId);
+                if (cur is null || !cur.IsAlive)
+                {
+                    lock (slot) { slot.Latest = null; slot.Sending = false; }
+                    return;
+                }
+                try { await cur.SendControlAsync(FrameType.GameStateSync, next).ConfigureAwait(false); }
+                catch { lock (slot) { slot.Latest = null; slot.Sending = false; } return; }
+            }
         });
+    }
+
+    public void SendGameRoomUpdate(string peerDeviceId, GameRoomUpdatePayload update)
+    {
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is null || !session.IsAlive) return;
+        _ = Task.Run(async () =>
+        {
+            try { await session.SendControlAsync(FrameType.GameRoomUpdate, update).ConfigureAwait(false); } catch { }
+        });
+    }
+
+    public async Task SendGameRoomUpdateAsync(string peerDeviceId, GameRoomUpdatePayload update, CancellationToken ct = default)
+    {
+        var session = _connManager.GetActiveSession(peerDeviceId);
+        if (session is null || !session.IsAlive) return;
+        try { await session.SendControlAsync(FrameType.GameRoomUpdate, update, ct).ConfigureAwait(false); } catch { }
     }
 
     public void SendGameAttack(string peerDeviceId, GameAttackPayload attack)

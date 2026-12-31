@@ -65,6 +65,7 @@ internal static class Program
         await RunTestAsync("39. [Games-Columns] Cycle Swap, 4-Axis Match, Magic Gem, Stone Rise & AI", TestColumnsEngineAndAi);
         await RunTestAsync("40. [Games-Snake] Mega Arenas (80x45/100x50), Multi-Snake, BumperRam Physics & Tail-Chop, AI & SQLite", TestSnakeEngineAndAi);
         await RunTestAsync("41. [Games-2048] Deterministic Seed, Merge/Ice Attack & Melt, Undo, Expectimax AI & SQLite", TestGame2048EngineAndAi);
+        await RunTestAsync("42. [Games-4P-LAN] Host-Relayed 4-Peer Room, Seq Guard, Delta Sync, Coalescing, Attack Authority & KO", TestGamePvp4PlayerLanAsync);
 
         Console.WriteLine();
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
@@ -2401,7 +2402,7 @@ internal static class Program
                 Score = 1200, Lines = 4, Level = 2
             });
             var rxSync = await syncTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert(rxSync.Width == 20 && rxSync.Score == 1200 && Convert.FromBase64String(rxSync.CellsBase64)[399] == (byte)TetrominoKind.T,
+            Assert(rxSync.Width == 20 && rxSync.Score == 1200 && Convert.FromBase64String(rxSync.CellsBase64!)[399] == (byte)TetrominoKind.T,
                 "StateSync payload mismatch");
 
             engineA.SendGameAttack(connectedB.DeviceId, new GameAttackPayload
@@ -2426,6 +2427,234 @@ internal static class Program
         {
             SqliteDatabaseStoreCleanup(dirA);
             SqliteDatabaseStoreCleanup(dirB);
+        }
+    }
+
+    private static async Task TestGamePvp4PlayerLanAsync()
+    {
+        var dirs = new[]
+        {
+            Path.Combine(Path.GetTempPath(), "ails_4p_A_" + Guid.NewGuid().ToString("N")),
+            Path.Combine(Path.GetTempPath(), "ails_4p_B_" + Guid.NewGuid().ToString("N")),
+            Path.Combine(Path.GetTempPath(), "ails_4p_C_" + Guid.NewGuid().ToString("N")),
+            Path.Combine(Path.GetTempPath(), "ails_4p_D_" + Guid.NewGuid().ToString("N"))
+        };
+        var engines = new List<LanMessengerEngine>(4);
+        try
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                var svc = new SettingsService(dirs[i]);
+                var s = svc.Load();
+                s.DisplayName = $"Player{(char)('A' + i)}";
+                s.DiscoveryPort = 0;
+                s.TcpListenPort = 0;
+                s.UdpTransportPort = 0;
+                s.MediaUdpPort = 0;
+                s.MediaTcpPort = 0;
+                s.EnableEncryption = true;
+                s.EnableDebugLog = false;
+                svc.Save(s);
+                var eng = new LanMessengerEngine(svc);
+                eng.Start();
+                engines.Add(eng);
+            }
+
+            var engA = engines[0]; // Host
+            var engB = engines[1];
+            var engC = engines[2];
+            var engD = engines[3];
+
+            // Host-Relayed Star: B, C, D each connect to Host A (encrypted)
+            var peerB = engA.AddManualPeer("127.0.0.1", engB.BoundTcpPort, engB.BoundUdpTransportPort);
+            var cB = await engA.ConnectPeerAsync(peerB.DeviceId);
+            var peerC = engA.AddManualPeer("127.0.0.1", engC.BoundTcpPort, engC.BoundUdpTransportPort);
+            var cC = await engA.ConnectPeerAsync(peerC.DeviceId);
+            var peerD = engA.AddManualPeer("127.0.0.1", engD.BoundTcpPort, engD.BoundUdpTransportPort);
+            var cD = await engA.ConnectPeerAsync(peerD.DeviceId);
+            Assert(cB.IsEncrypted && cC.IsEncrypted && cD.IsEncrypted, "All 3 star connections must be encrypted");
+
+            string roomId = Guid.NewGuid().ToString("N");
+            string matchId = Guid.NewGuid().ToString("N");
+            var hostCoord = new GameRoomCoordinator(rngSeed: 42);
+            hostCoord.EnableAttacks = true;
+            hostCoord.AttackTargetMode = GameAttackTargetMode.All;
+            hostCoord.GarbageMode = GameGarbageMode.Colored;
+            hostCoord.ResetAsHost(roomId, matchId, engA.Settings.DeviceId, "PlayerA");
+            hostCoord.SetSlot(1, engB.Settings.DeviceId, "PlayerB", false, 0, "Invited");
+            hostCoord.SetSlot(2, engC.Settings.DeviceId, "PlayerC", false, 0, "Invited");
+            hostCoord.SetSlot(3, engD.Settings.DeviceId, "PlayerD", false, 0, "Invited");
+
+            // 1. Invite roundtrip: B & C accept, D declines -> Host fills slot 3 with AI -> broadcast GameRoomUpdate
+            var roomUpdB = new TaskCompletionSource<GameRoomUpdatePayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var roomUpdC = new TaskCompletionSource<GameRoomUpdatePayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+            engB.GameRoomUpdateReceived += (_, p) => roomUpdB.TrySetResult(p);
+            engC.GameRoomUpdateReceived += (_, p) => roomUpdC.TrySetResult(p);
+
+            var accB = new TaskCompletionSource<GameAcceptPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var accC = new TaskCompletionSource<GameAcceptPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var rejD = new TaskCompletionSource<GameRejectPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+            engA.GameAccepted += (pid, p) => { if (pid == engB.Settings.DeviceId) accB.TrySetResult(p); else if (pid == engC.Settings.DeviceId) accC.TrySetResult(p); };
+            engA.GameRejected += (pid, p) => { if (pid == engD.Settings.DeviceId) rejD.TrySetResult(p); };
+
+            await engA.SendGameInviteAsync(cB.DeviceId, new GameInvitePayload { MatchId = matchId, RoomId = roomId, HostDeviceId = engA.Settings.DeviceId, GlobalSlot = 1, GameKind = "Puyo", EnableAttacks = true, GarbageMode = (int)GameGarbageMode.Colored, Slots = hostCoord.GetSlotsSnapshot().ToList() });
+            await engA.SendGameInviteAsync(cC.DeviceId, new GameInvitePayload { MatchId = matchId, RoomId = roomId, HostDeviceId = engA.Settings.DeviceId, GlobalSlot = 2, GameKind = "Puyo", EnableAttacks = true, GarbageMode = (int)GameGarbageMode.Colored, Slots = hostCoord.GetSlotsSnapshot().ToList() });
+            await engA.SendGameInviteAsync(cD.DeviceId, new GameInvitePayload { MatchId = matchId, RoomId = roomId, HostDeviceId = engA.Settings.DeviceId, GlobalSlot = 3, GameKind = "Puyo", EnableAttacks = true, GarbageMode = (int)GameGarbageMode.Colored, Slots = hostCoord.GetSlotsSnapshot().ToList() });
+
+            await engB.SendGameAcceptAsync(engA.Settings.DeviceId, new GameAcceptPayload { MatchId = matchId, RoomId = roomId, GlobalSlot = 1, GameKind = "Puyo" });
+            await engC.SendGameAcceptAsync(engA.Settings.DeviceId, new GameAcceptPayload { MatchId = matchId, RoomId = roomId, GlobalSlot = 2, GameKind = "Puyo" });
+            await engD.SendGameRejectAsync(engA.Settings.DeviceId, new GameRejectPayload { MatchId = matchId, RoomId = roomId, GlobalSlot = 3, Reason = "Declined" });
+
+            await Task.WhenAll(accB.Task, accC.Task, rejD.Task).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(hostCoord.TryUpdateSlotStateByDevice(engB.Settings.DeviceId, "Ready", out int sB) && sB == 1, "B should be Ready at slot 1");
+            Assert(hostCoord.TryUpdateSlotStateByDevice(engC.Settings.DeviceId, "Ready", out int sC) && sC == 2, "C should be Ready at slot 2");
+            Assert(hostCoord.TryUpdateSlotStateByDevice(engD.Settings.DeviceId, "Declined", out int sD) && sD == 3, "D should be Declined at slot 3");
+
+            // Host replaces declined D with AI-3
+            hostCoord.SetSlot(3, null, "AI-3 (Hard)", isAi: true, (int)TetrisAiDifficulty.Hard, "Ready");
+            Assert(hostCoord.ReadyParticipantCount() == 4, "Room should have 4 ready participants (3H + 1AI)");
+
+            var roomUpdate = new GameRoomUpdatePayload
+            {
+                RoomId = roomId, MatchId = matchId, GameKind = "Puyo", HostDeviceId = engA.Settings.DeviceId,
+                EnableAttacks = true, AttackTargetMode = (int)GameAttackTargetMode.TopScore, GarbageMode = (int)GameGarbageMode.Colored,
+                Slots = hostCoord.GetSlotsSnapshot().ToList()
+            };
+            await engA.SendGameRoomUpdateAsync(cB.DeviceId, roomUpdate);
+            await engA.SendGameRoomUpdateAsync(cC.DeviceId, roomUpdate);
+            var rxUpdB = await roomUpdB.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var rxUpdC = await roomUpdC.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(rxUpdB.Slots[3].IsAi && rxUpdC.Slots[3].IsAi && rxUpdB.GarbageMode == (int)GameGarbageMode.Colored, "All clients must see identical AI-3 slot and rules");
+
+            // 2. Local-first visual slot mapping check
+            var mapB = hostCoord.BuildGlobalToLocalMap(engB.Settings.DeviceId);
+            var mapC = hostCoord.BuildGlobalToLocalMap(engC.Settings.DeviceId);
+            Assert(mapB[1] == 0 && mapB[0] != 0 && mapC[2] == 0 && mapC[0] != 0, "Each client must map itself to LocalSlot 0");
+
+            // 3. Monotonic Seq guard & BoardChanged=false delta reconstruction
+            var fullBoard = new byte[10 * 20];
+            fullBoard[199] = (byte)TetrominoKind.I;
+            var fullSync = new GameStateSyncPayload
+            {
+                MatchId = matchId, Seq = 20, SlotIndex = 0, BoardChanged = true,
+                Width = 10, Height = 20, CellsBase64 = Convert.ToBase64String(fullBoard),
+                ActiveKind = (int)TetrominoKind.T, ActiveX = 4, ActiveY = 3, Score = 500
+            };
+            var staleSync = new GameStateSyncPayload
+            {
+                MatchId = matchId, Seq = 10, SlotIndex = 0, BoardChanged = true,
+                Width = 10, Height = 20, CellsBase64 = Convert.ToBase64String(new byte[200]),
+                ActiveX = 0, ActiveY = 0, Score = 10
+            };
+            var deltaSync = new GameStateSyncPayload
+            {
+                MatchId = matchId, Seq = 21, SlotIndex = 0, BoardChanged = false,
+                FallProgress = 0.65f, GravityIntervalMs = 600f,
+                Width = 10, Height = 20, CellsBase64 = null,
+                ActiveKind = (int)TetrominoKind.T, ActiveX = 4, ActiveY = 4, Score = 520
+            };
+            Assert(hostCoord.TryApplyStateSync(fullSync, out var outFull, out _) && outFull![199] == (byte)TetrominoKind.I, "Full sync Seq=20 must apply");
+            Assert(!hostCoord.TryApplyStateSync(staleSync, out _, out _), "Stale sync Seq=10 must be rejected");
+            Assert(hostCoord.TryApplyStateSync(deltaSync, out var outDelta, out _) && outDelta![199] == (byte)TetrominoKind.I, "Delta sync Seq=21 must preserve previous board bytes");
+
+            var fullBytes = FrameCodec.SerializeJson(fullSync).Length;
+            var deltaBytes = FrameCodec.SerializeJson(deltaSync).Length;
+            Assert(deltaBytes < fullBytes * 0.72, $"Delta wire payload should be noticeably smaller than full board (full={fullBytes}, delta={deltaBytes})");
+
+            // 4. Coalescing burst + reliable interleaved attack (100 rapid updates -> Seq=100 arrives, attack never lost)
+            var latestSeq = 0u;
+            var rxAttackTcs = new TaskCompletionSource<GameAttackPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var reached100 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            engB.GameStateSyncReceived += (_, p) =>
+            {
+                if (p.Seq > latestSeq) latestSeq = p.Seq;
+                if (p.Seq == 100) reached100.TrySetResult(true);
+            };
+            engB.GameAttackReceived += (_, p) =>
+            {
+                if (p.AttackId == "atk-burst-1") rxAttackTcs.TrySetResult(p);
+            };
+            for (uint seq = 1; seq <= 100; seq++)
+            {
+                engA.SendGameStateSync(cB.DeviceId, new GameStateSyncPayload { MatchId = matchId, Seq = seq, SlotIndex = 0, BoardChanged = false, Width = 10, Height = 20, Score = (int)seq * 10 });
+                if (seq == 50)
+                    engA.SendGameAttack(cB.DeviceId, new GameAttackPayload { MatchId = matchId, AttackId = "atk-burst-1", FromSlot = 0, TargetSlot = 1, Lines = 4 });
+            }
+            await Task.WhenAll(reached100.Task, rxAttackTcs.Task).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(latestSeq == 100, $"Expected latest coalesced Seq=100, got {latestSeq}");
+
+            // 5. Authoritative attack routing, dedupe & EnableAttacks=false
+            Assert(hostCoord.TryRecordAttackId("atk-burst-1") && !hostCoord.TryRecordAttackId("atk-burst-1"), "Duplicate AttackId must be rejected");
+            hostCoord.AttackTargetMode = GameAttackTargetMode.All;
+            var allTargets = hostCoord.ResolveAuthoritativeAttackTargets(0);
+            Assert(allTargets.Count == 3 && allTargets.Contains(1) && allTargets.Contains(2) && allTargets.Contains(3), "All mode should hit slots 1, 2, 3");
+
+            hostCoord.AttackTargetMode = GameAttackTargetMode.RandomAlive;
+            for (int r = 0; r < 12; r++)
+            {
+                var rt = hostCoord.ResolveAuthoritativeAttackTargets(0);
+                Assert(rt.Count == 1 && rt[0] is >= 1 and <= 3, "RandomAlive must target exactly 1 alive non-self slot");
+            }
+
+            hostCoord.TryApplyStateSync(new GameStateSyncPayload { MatchId = matchId, Seq = 1, SlotIndex = 2, BoardChanged = false, Score = 9999 }, out _, out _);
+            hostCoord.AttackTargetMode = GameAttackTargetMode.TopScore;
+            var topTargets = hostCoord.ResolveAuthoritativeAttackTargets(0);
+            Assert(topTargets.Count == 1 && topTargets[0] == 2, "TopScore mode must target slot 2 (score 9999)");
+
+            // 5b. Real Host-to-Client network relay: B sends Sync + Attack + GameOver -> Host A relays to C
+            var relaySyncC = new TaskCompletionSource<GameStateSyncPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var relayAtkC = new TaskCompletionSource<GameAttackPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var relayKoC = new TaskCompletionSource<GameEventPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+            engC.GameStateSyncReceived += (_, p) => { if (p.SlotIndex == 1 && p.Seq == 7) relaySyncC.TrySetResult(p); };
+            engC.GameAttackReceived += (_, p) => { if (p.AttackId == "relay-atk-2") relayAtkC.TrySetResult(p); };
+            engC.GameEventReceived += (_, p) => { if (p.EventType == "KO" && p.SlotIndex == 1) relayKoC.TrySetResult(p); };
+
+            engA.GameStateSyncReceived += (senderId, p) =>
+            {
+                if (senderId == engB.Settings.DeviceId && p.SlotIndex == 1 && p.Seq == 7)
+                    engA.SendGameStateSync(cC.DeviceId, p);
+            };
+            engA.GameAttackReceived += (senderId, p) =>
+            {
+                if (senderId == engB.Settings.DeviceId && p.AttackId == "relay-atk-2")
+                    engA.SendGameAttack(cC.DeviceId, new GameAttackPayload { MatchId = p.MatchId, AttackId = p.AttackId, FromSlot = 1, TargetSlot = 2, Lines = p.Lines });
+            };
+            engA.GameEventReceived += (senderId, p) =>
+            {
+                if (senderId == engB.Settings.DeviceId && p.EventType == "GameOver")
+                    engA.SendGameEvent(cC.DeviceId, new GameEventPayload { MatchId = p.MatchId, SlotIndex = 1, EventType = "KO", Rank = 4 });
+            };
+
+            engB.SendGameStateSync(engA.Settings.DeviceId, new GameStateSyncPayload { MatchId = matchId, Seq = 7, SlotIndex = 1, BoardChanged = false, Width = 6, Height = 12, Score = 777, FallProgress = 0.5f, GravityIntervalMs = 680f });
+            engB.SendGameAttack(engA.Settings.DeviceId, new GameAttackPayload { MatchId = matchId, AttackId = "relay-atk-2", FromSlot = 1, Lines = 3 });
+            engB.SendGameEvent(engA.Settings.DeviceId, new GameEventPayload { MatchId = matchId, SlotIndex = 1, EventType = "GameOver" });
+
+            var rSync = await relaySyncC.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var rAtk = await relayAtkC.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var rKo = await relayKoC.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(rSync.Score == 777 && rSync.FallProgress == 0.5f, "Host must relay B's state sync and FallProgress to C");
+            Assert(rAtk.FromSlot == 1 && rAtk.TargetSlot == 2 && rAtk.Lines == 3, "Host must relay authoritative Attack to C");
+            Assert(rKo.Rank == 4 && rKo.SlotIndex == 1, "Host must relay KO rank to C");
+
+            // 5c. Puyo/Columns BoardChanged=false delta sync roundtrip on slot 3
+            var puyoBoard = new byte[6 * 12];
+            puyoBoard[71] = (byte)PuyoColor.Red;
+            Assert(hostCoord.TryApplyStateSync(new GameStateSyncPayload { MatchId = matchId, Seq = 1, SlotIndex = 3, BoardChanged = true, Width = 6, Height = 12, CellsBase64 = Convert.ToBase64String(puyoBoard) }, out var pFull, out _) && pFull![71] == (byte)PuyoColor.Red, "Puyo full sync must cache board");
+            Assert(hostCoord.TryApplyStateSync(new GameStateSyncPayload { MatchId = matchId, Seq = 2, SlotIndex = 3, BoardChanged = false, Width = 6, Height = 12, FallProgress = 0.4f }, out var pDelta, out _) && pDelta![71] == (byte)PuyoColor.Red, "Puyo delta sync must preserve cached board");
+
+            hostCoord.EnableAttacks = false;
+            Assert(hostCoord.ResolveAuthoritativeAttackTargets(0).Count == 0, "EnableAttacks=false must produce zero targets");
+
+            // 6. KO / Disconnect authoritative ranking: C KO (#4) -> B Left (#3) -> AI-3 KO (#2) -> A wins (#1)
+            Assert(!hostCoord.MarkEliminated(2, "KO", out int rankC, out int win1) && rankC == 4 && win1 == -1, "First eliminated gets #4");
+            Assert(!hostCoord.MarkEliminated(1, "Left", out int rankB, out int win2) && rankB == 3 && win2 == -1, "Second eliminated (disconnect) gets #3");
+            Assert(hostCoord.MarkEliminated(3, "KO", out int rankAi, out int win3) && rankAi == 2 && win3 == 0, "Third eliminated gets #2 and slot 0 wins #1");
+            Assert(hostCoord.GetSlotRank(0) == 1, "Winner slot 0 must hold rank #1");
+        }
+        finally
+        {
+            foreach (var eng in engines) eng.Dispose();
+            foreach (var d in dirs) SqliteDatabaseStoreCleanup(d);
         }
     }
 
@@ -2872,6 +3101,21 @@ internal static class Program
         var hd = new SnakeEngine(new SnakeConfig(80, 45, AiSnakeCount: 3, WrapWalls: false, EnablePortals: true, Seed: 654321), TetrisAiDifficulty.Medium);
         var hdSnap = hd.CreateSnapshot();
         Assert(hd.Width == 80 && hd.Height == 45 && hdSnap.Snakes.Length == 4, "80x45 HD arena spawns 4 snakes");
+
+        // Verify 4-player LAN Snake modes (2H+2AI and 4H with named players & independent direction queuing)
+        var s2h2ai = new SnakeEngine(new SnakeConfig(80, 45, AiSnakeCount: 2, WrapWalls: true, EnablePortals: true, Seed: 4444, HumanCount: 2, PlayerNames: ["HostA", "PeerB"]), TetrisAiDifficulty.Hard);
+        var s2Snap = s2h2ai.CreateSnapshot();
+        Assert(s2Snap.Snakes.Length == 4 && s2Snap.Snakes.Count(s => s.IsHuman) == 2 && s2Snap.Snakes[1].Name == "PeerB",
+            "Snake 2H+2AI mode should spawn 2 named human snakes + 2 AI snakes");
+        var s4h = new SnakeEngine(new SnakeConfig(80, 45, AiSnakeCount: 0, WrapWalls: true, EnablePortals: true, Seed: 5555, HumanCount: 4, PlayerNames: ["P1", "P2", "P3", "P4"]), TetrisAiDifficulty.Medium);
+        var s4Snap = s4h.CreateSnapshot();
+        Assert(s4Snap.Snakes.Length == 4 && s4Snap.Snakes.All(s => s.IsHuman), "Snake 4H mode should spawn 4 human snakes");
+        s4h.QueueDirection(3, SnakeDir.Up);
+        s4h.QueueDirection(4, SnakeDir.Down);
+        for (int i = 0; i < 6; i++) s4h.Tick(40);
+        var s4After = s4h.CreateSnapshot();
+        Assert(s4After.Snakes[2].Direction == SnakeDir.Up && s4After.Snakes[3].Direction == SnakeDir.Down,
+            "Snakes 3 & 4 must respond independently to queued directions");
         Assert(hdSnap.Treasures.Count(t => t.Kind == SnakeTreasureKind.EnergyOrb) >= 30,
             $"80x45 arena should spawn abundant energy orbs (got {hdSnap.Treasures.Count(t => t.Kind == SnakeTreasureKind.EnergyOrb)})");
         var specials = hdSnap.Treasures.Where(t => t.Kind != SnakeTreasureKind.EnergyOrb).ToArray();

@@ -39,12 +39,15 @@ public sealed record SnakeConfig(
     int Seed = 0,
     bool IncludeSecondHuman = false,
     double SpeedMultiplier = 1.20,
-    int HumanLives = 3)
+    int HumanLives = 3,
+    int HumanCount = 0,
+    string[]? PlayerNames = null)
 {
     public int NormalizedWidth => Math.Clamp(Width, 24, 120);
     public int NormalizedHeight => Math.Clamp(Height, 16, 70);
     public double NormalizedSpeed => Math.Clamp(SpeedMultiplier, 0.40, 4.00);
     public int NormalizedHumanLives => Math.Clamp(HumanLives, 1, 9);
+    public int NormalizedHumanCount => HumanCount >= 2 ? Math.Clamp(HumanCount, 2, 4) : (IncludeSecondHuman ? 2 : 1);
 
     public static readonly SnakeBoardPreset[] Presets =
     [
@@ -251,30 +254,62 @@ public sealed class SnakeEngine
         IsRunning = true;
         WinnerSnakeId = -1;
 
-        // Spawn Player 1 (Cyan Neon)
-        SpawnSnake(id: 1, name: "YOU", colorTheme: 0, isHuman: true, isAi: false,
-            startX: Width / 5, startY: Height / 2, dir: SnakeDir.Right);
-
-        int aiCount = Math.Clamp(cfg.AiSnakeCount, 0, cfg.IncludeSecondHuman ? 3 : 4);
-        if (cfg.IncludeSecondHuman)
+        int humanCount = cfg.NormalizedHumanCount;
+        if (humanCount >= 2)
         {
-            SpawnSnake(id: 2, name: "P2", colorTheme: 1, isHuman: true, isAi: false,
-                startX: Width - Width / 5, startY: Height / 2, dir: SnakeDir.Left);
+            int rowTop = humanCount == 2 ? Height / 2 : Height / 3;
+            (int Sx, int Sy, SnakeDir Dir, int Theme)[] humanSpawns =
+            [
+                (Width / 5, rowTop, SnakeDir.Right, 0),                        // P1 Cyan
+                (Width - Width / 5, rowTop, SnakeDir.Left, 1),                 // P2 Pink
+                (Width / 5, Height - Height / 3, SnakeDir.Right, 2),           // P3 Lime
+                (Width - Width / 5, Height - Height / 3, SnakeDir.Left, 4)     // P4 Amber
+            ];
+            for (int h = 0; h < humanCount; h++)
+            {
+                var sp = humanSpawns[h];
+                string pName = cfg.PlayerNames is not null && h < cfg.PlayerNames.Length && !string.IsNullOrWhiteSpace(cfg.PlayerNames[h])
+                    ? cfg.PlayerNames[h]
+                    : (h == 0 ? "YOU" : $"P{h + 1}");
+                SpawnSnake(id: h + 1, name: pName, colorTheme: sp.Theme, isHuman: true, isAi: false, sp.Sx, sp.Sy, sp.Dir);
+            }
+
+            (string Name, int Theme, int Sx, int Sy, SnakeDir Dir)[] extraAiSlots =
+            [
+                ("AI-1", 2, Width / 2, Height / 5, SnakeDir.Down),
+                ("AI-2", 4, Width / 2, Height - Height / 5, SnakeDir.Up),
+                ("AI-3", 3, Width - Width / 5, Height / 2, SnakeDir.Left)
+            ];
+            int maxAi = Math.Max(0, MaxTotalSnakes - humanCount);
+            int aiCount = Math.Clamp(cfg.AiSnakeCount, 0, maxAi);
+            int nextId = humanCount + 1;
+            for (int i = 0; i < aiCount && nextId <= MaxTotalSnakes; i++)
+            {
+                var slot = extraAiSlots[i % extraAiSlots.Length];
+                SpawnSnake(nextId++, slot.Name, slot.Theme, isHuman: false, isAi: true, slot.Sx, slot.Sy, slot.Dir);
+            }
         }
-
-        (string Name, int Theme, int Sx, int Sy, SnakeDir Dir)[] aiSlots =
-        [
-            ("AI-PINK", 1, Width - Width / 5, Height / 2, SnakeDir.Left),
-            ("AI-LIME", 2, Width / 2, Height / 5, SnakeDir.Down),
-            ("AI-GOLD", 4, Width / 2, Height - Height / 5, SnakeDir.Up),
-            ("AI-BLUE", 3, Width - Width / 5, Height / 4, SnakeDir.Left)
-        ];
-
-        int nextId = cfg.IncludeSecondHuman ? 3 : 2;
-        for (int i = 0; i < aiCount && nextId <= MaxTotalSnakes; i++)
+        else
         {
-            var slot = aiSlots[cfg.IncludeSecondHuman ? i + 1 : i];
-            SpawnSnake(nextId++, slot.Name, slot.Theme, isHuman: false, isAi: true, slot.Sx, slot.Sy, slot.Dir);
+            // Spawn Player 1 (Cyan Neon)
+            SpawnSnake(id: 1, name: "YOU", colorTheme: 0, isHuman: true, isAi: false,
+                startX: Width / 5, startY: Height / 2, dir: SnakeDir.Right);
+
+            int aiCount = Math.Clamp(cfg.AiSnakeCount, 0, 4);
+            (string Name, int Theme, int Sx, int Sy, SnakeDir Dir)[] aiSlots =
+            [
+                ("AI-PINK", 1, Width - Width / 5, Height / 2, SnakeDir.Left),
+                ("AI-LIME", 2, Width / 2, Height / 5, SnakeDir.Down),
+                ("AI-GOLD", 4, Width / 2, Height - Height / 5, SnakeDir.Up),
+                ("AI-BLUE", 3, Width - Width / 5, Height / 4, SnakeDir.Left)
+            ];
+
+            int nextId = 2;
+            for (int i = 0; i < aiCount && nextId <= MaxTotalSnakes; i++)
+            {
+                var slot = aiSlots[i];
+                SpawnSnake(nextId++, slot.Name, slot.Theme, isHuman: false, isAi: true, slot.Sx, slot.Sy, slot.Dir);
+            }
         }
 
         if (EnablePortals && Width >= 48)
