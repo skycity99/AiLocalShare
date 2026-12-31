@@ -69,7 +69,15 @@ public sealed class SnakeNeonCanvas : NeonStageBase
     private static readonly StreamGeometry UnitTriGeo;
     private static readonly WpfPen WhiteThinPen;
     private static readonly WpfPen RamOuterPen;
+    private static readonly WpfPen RamGlowPen;
     private static readonly WpfPen RamCorePen;
+    private static readonly WpfBrush RamArmorFill;
+    private static readonly WpfPen RamArmorPen;
+    private static readonly WpfPen FrostSpikePen;
+    private static readonly WpfBrush FrostRingFill;
+    private static readonly WpfPen FrostRingPen;
+    private static readonly WpfPen ShieldHexPen;
+    private static readonly WpfBrush ShieldHexFill;
     private static readonly WpfPen MagnetPen;
     private static readonly WpfBrush MagnetFill;
     private static readonly WpfBrush ShieldFill;
@@ -97,8 +105,16 @@ public sealed class SnakeNeonCanvas : NeonStageBase
     static SnakeNeonCanvas()
     {
         WhiteThinPen = FreezePen(WpfColor.FromArgb(220, 255, 255, 255), 1.1);
-        RamOuterPen = FreezePen(WpfColor.FromRgb(255, 118, 28), 3.2);
-        RamCorePen = FreezePen(Colors.White, 1.4);
+        RamOuterPen = FreezePen(WpfColor.FromRgb(255, 118, 28), 3.6);
+        RamGlowPen = FreezePen(WpfColor.FromArgb(145, 255, 72, 18), 7.2);
+        RamCorePen = FreezePen(WpfColor.FromRgb(255, 250, 210), 1.8);
+        RamArmorFill = FreezeBrush(WpfColor.FromArgb(110, 255, 110, 24));
+        RamArmorPen = FreezePen(WpfColor.FromArgb(225, 255, 224, 102), 1.4);
+        FrostSpikePen = FreezePen(WpfColor.FromArgb(215, 200, 248, 255), 1.5);
+        FrostRingFill = FreezeBrush(WpfColor.FromArgb(30, 175, 242, 255));
+        FrostRingPen = FreezePen(WpfColor.FromArgb(185, 205, 250, 255), 1.4);
+        ShieldHexPen = FreezePen(WpfColor.FromArgb(230, 130, 225, 255), 1.8);
+        ShieldHexFill = FreezeBrush(WpfColor.FromArgb(46, 95, 205, 255));
         MagnetFill = FreezeBrush(WpfColor.FromArgb(24, 0, 240, 255));
         MagnetPen = new WpfPen(FreezeBrush(WpfColor.FromArgb(165, 0, 244, 255)), 1.6) { DashStyle = DashStyles.Dash };
         MagnetPen.Freeze();
@@ -160,9 +176,9 @@ public sealed class SnakeNeonCanvas : NeonStageBase
         for (int i = 0; i < FixedOrbPalette.Length; i++)
         {
             var c = FixedOrbPalette[i];
-            OrbHaloBrushes[i] = FreezeBrush(WpfColor.FromArgb(54, c.R, c.G, c.B));
-            OrbFaceBrushes[i] = FreezeBrush(WpfColor.FromArgb(228, c.R, c.G, c.B));
-            OrbCagePens[i] = FreezePen(WpfColor.FromArgb(222, c.R, c.G, c.B), 1.65);
+            OrbHaloBrushes[i] = FreezeBrush(WpfColor.FromArgb(42, c.R, c.G, c.B));
+            OrbFaceBrushes[i] = FreezeBrush(WpfColor.FromArgb(138, c.R, c.G, c.B));
+            OrbCagePens[i] = FreezePen(WpfColor.FromArgb(178, c.R, c.G, c.B), 1.4);
         }
 
         (SnakeTreasureKind Kind, WpfColor Col)[] specials =
@@ -182,12 +198,12 @@ public sealed class SnakeNeonCanvas : NeonStageBase
         foreach (var (kind, c) in specials)
         {
             SpecialBrushes[kind] = (
-                FreezeBrush(WpfColor.FromArgb(62, c.R, c.G, c.B)),
-                FreezeBrush(WpfColor.FromArgb(225, (byte)(c.R * 0.62), (byte)(c.G * 0.62), (byte)(c.B * 0.62))),
-                FreezeBrush(WpfColor.FromArgb(228, (byte)(c.R * 0.80), (byte)(c.G * 0.80), (byte)(c.B * 0.80))),
-                FreezeBrush(WpfColor.FromArgb(238, (byte)Math.Min(255, c.R + 40), (byte)Math.Min(255, c.G + 40), (byte)Math.Min(255, c.B + 40))),
-                FreezePen(WpfColor.FromArgb(225, c.R, c.G, c.B), 1.8),
-                FreezePen(WpfColor.FromArgb(232, c.R, c.G, c.B), 2.4)
+                FreezeBrush(WpfColor.FromArgb(48, c.R, c.G, c.B)),
+                FreezeBrush(WpfColor.FromArgb(118, (byte)(c.R * 0.72), (byte)(c.G * 0.72), (byte)(c.B * 0.72))),
+                FreezeBrush(WpfColor.FromArgb(145, (byte)(c.R * 0.90), (byte)(c.G * 0.90), (byte)(c.B * 0.90))),
+                FreezeBrush(WpfColor.FromArgb(172, (byte)Math.Min(255, c.R + 48), (byte)Math.Min(255, c.G + 48), (byte)Math.Min(255, c.B + 48))),
+                FreezePen(WpfColor.FromArgb(188, c.R, c.G, c.B), 1.5),
+                FreezePen(WpfColor.FromArgb(212, c.R, c.G, c.B), 1.95)
             );
         }
     }
@@ -838,8 +854,10 @@ public sealed class SnakeNeonCanvas : NeonStageBase
 
         if (tr.Kind != SnakeTreasureKind.EnergyOrb && IconGlyphCache.TryGetValue(tr.Kind, out var glyph))
         {
-            double gSz = Math.Max(14, radius * 1.2);
+            double gSz = Math.Max(13, radius * 1.12);
+            dc.PushOpacity(0.96);
             dc.DrawImage(glyph, new Rect(cx - gSz * 0.5, cy - gSz * 0.5, gSz, gSz));
+            dc.Pop();
         }
     }
 
@@ -873,43 +891,164 @@ public sealed class SnakeNeonCanvas : NeonStageBase
         // Classic zero-layer arcade blink during invincibility (NO PushOpacity!)
         if (s.InvincibleSec > 0 && (((int)(_animTime * 14.0)) & 1) == 1) return;
 
-        int themeIdx = s.OverdriveSec > 0 ? 4 : Math.Clamp(s.ColorTheme, 0, SnakeThemes.Length - 1);
+        bool isLocal = s.Id == LocalSnakeId;
+        bool isHumanRival = s.IsHuman && !isLocal;
+        int baseThemeIdx = Math.Clamp(s.ColorTheme, 0, SnakeThemes.Length - 1);
+        int themeIdx = s.OverdriveSec > 0 ? 4 : (s.RamSec > 0 ? 4 : baseThemeIdx);
+        var baseCol = SnakeThemes[baseThemeIdx].Bright;
         if (!CubeSpriteTiers.TryGetValue(themeIdx, out var tiers)) return;
         int len = s.Body.Length;
         double baseOffX = s.VisualOffsetX * _cellSize, baseOffY = s.VisualOffsetY * _cellSize;
+        double sizeBoost = (isLocal ? 1.16 : (isHumanRival ? 1.04 : 0.94)) * (s.RamSec > 0 ? 1.14 : 1.0);
+        double snakeAlpha = isLocal ? 1.0 : (isHumanRival ? 0.92 : 0.62);
+        if (s.ShieldSec > 0) snakeAlpha *= 0.78;
+        bool ramBlink = s.RamSec > 0 && s.RamSec < 2.0 && (((int)(_animTime * 12.0)) & 1) == 1;
+        bool shieldBlink = s.ShieldSec > 0 && s.ShieldSec < 2.0 && (((int)(_animTime * 10.0)) & 1) == 1;
 
-        // ZERO PushOpacity — glass alpha is pre-baked inside the 4-tier sprites!
+        if (snakeAlpha < 0.99) dc.PushOpacity(snakeAlpha);
         for (int i = len - 1; i >= 0; i--)
         {
             double u = len > 1 ? i / (double)(len - 1) : 0.0;
-            double sz = Math.Max(6.5, _cellSize * (1.85 - u * 1.03));
+            double waveScale = s.OverdriveSec > 0 ? (1.0 + 0.16 * Math.Sin(_animTime * 14.0 - i * 0.6)) : 1.0;
+            double sz = Math.Max(6.5, _cellSize * (1.85 - u * 1.03) * sizeBoost * waveScale);
             var bmp = tiers[Math.Clamp((int)(u * (SpriteTiers - 0.01)), 0, SpriteTiers - 1)];
             var (ix, iy) = GetInterpolatedCell(s, i, t);
             double whip = s.StunSec > 0 ? Math.Sin(s.WhipPhase - i * 0.55) * _cellSize * 0.35 * (s.StunSec / 0.6) : 0;
             double cx = _arenaRect.Left + (ix + 0.5) * _cellSize + baseOffX + whip;
             double cy = _arenaRect.Top + (iy + 0.5) * _cellSize + baseOffY;
+
+            // Special power-up body transformations!
+            if (s.OverdriveSec > 0)
+            {
+                var rCol = HsvToColor((_animTime * 240.0 - i * 24.0) % 360.0, 0.92, 1.0);
+                dc.DrawEllipse(FreezeBrush(WpfColor.FromArgb(145, rCol.R, rCol.G, rCol.B)), null, new WpfPoint(cx, cy), sz * 0.66, sz * 0.66);
+            }
             dc.DrawImage(bmp, new Rect(cx - sz * 0.5, cy - sz * 0.5, sz, sz));
+
+            if (s.RamSec > 0 && (i % 2 == 0) && !ramBlink)
+            {
+                double ar = sz * 0.54;
+                dc.PushTransform(new TranslateTransform(cx, cy));
+                dc.PushTransform(new RotateTransform(45));
+                dc.DrawRectangle(RamArmorFill, RamArmorPen, new Rect(-ar * 0.72, -ar * 0.72, ar * 1.44, ar * 1.44));
+                dc.Pop();
+                dc.Pop();
+            }
+            else if (s.ShieldSec > 0 && (i % 2 == 0) && !shieldBlink)
+            {
+                double hr = sz * 0.62;
+                dc.DrawEllipse(ShieldHexFill, ShieldHexPen, new WpfPoint(cx, cy), hr, hr);
+            }
+            if (s.FrostSec > 0 && (i % 2 == 0))
+            {
+                double sp = sz * 0.70;
+                dc.DrawLine(FrostSpikePen, new WpfPoint(cx - sp, cy), new WpfPoint(cx + sp, cy));
+                dc.DrawLine(FrostSpikePen, new WpfPoint(cx, cy - sp), new WpfPoint(cx, cy + sp));
+            }
         }
+        if (snakeAlpha < 0.99) dc.Pop();
 
         var (ihx, ihy) = GetInterpolatedCell(s, 0, t);
         double hx = _arenaRect.Left + (ihx + 0.5) * _cellSize + baseOffX;
         double hy = _arenaRect.Top + (ihy + 0.5) * _cellSize + baseOffY;
         var (dx, dy) = SnakeEngine.DirDelta(s.Direction);
-        if (s.RamSec > 0)
+
+        // Local player pulsing double halo + forward direction chevron (keeps slot color even during Overdrive!)
+        if (isLocal)
         {
+            double pulse = 1.0 + 0.14 * Math.Sin(_animTime * 6.5);
+            dc.DrawEllipse(null, FreezePen(WpfColor.FromArgb(225, baseCol.R, baseCol.G, baseCol.B), 2.5), new WpfPoint(hx, hy), _cellSize * 1.65 * pulse, _cellSize * 1.65 * pulse);
+            dc.DrawEllipse(null, FreezePen(WpfColor.FromArgb(145, 255, 255, 255), 1.4), new WpfPoint(hx, hy), _cellSize * 2.15 * pulse, _cellSize * 2.15 * pulse);
+            double chevDist = _cellSize * 2.45;
+            double chx = hx + dx * chevDist, chy = hy + dy * chevDist;
+            double px = -dy * _cellSize * 0.55, py2 = dx * _cellSize * 0.55;
+            var chevPen = FreezePen(Colors.White, 2.0);
+            dc.DrawLine(chevPen, new WpfPoint(chx + dx * _cellSize * 0.45, chy + dy * _cellSize * 0.45), new WpfPoint(chx - dx * _cellSize * 0.25 + px, chy - dy * _cellSize * 0.25 + py2));
+            dc.DrawLine(chevPen, new WpfPoint(chx + dx * _cellSize * 0.45, chy + dy * _cellSize * 0.45), new WpfPoint(chx - dx * _cellSize * 0.25 - px, chy - dy * _cellSize * 0.25 - py2));
+        }
+        else if (isHumanRival)
+        {
+            // Distinct crisp tracking ring for real human rivals so they stand out from AI bots
+            dc.DrawEllipse(null, FreezePen(WpfColor.FromArgb(205, baseCol.R, baseCol.G, baseCol.B), 1.8), new WpfPoint(hx, hy), _cellSize * 1.55, _cellSize * 1.55);
+        }
+
+        // High-clarity tiered name tag above head: ★ YOU > 👤 Human Rival > AI Bot
+        string rawName = string.IsNullOrEmpty(s.Name) ? $"P{s.Id}" : s.Name;
+        string hearts = s.MaxLives > 1 && (isLocal || isHumanRival) ? $" {new string('♥', Math.Max(0, s.Lives))}" : string.Empty;
+        string tag = isLocal ? $"★ YOU{hearts}" : (isHumanRival ? $"👤 {rawName}{hearts}" : rawName);
+        double fontSize = isLocal ? 11.5 : (isHumanRival ? 10.0 : 8.5);
+        var txtCol = isLocal ? Colors.White : (isHumanRival ? WpfColor.FromArgb(245, 250, 252, 255) : WpfColor.FromArgb(185, 210, 222, 240));
+        var ft = CreateText(tag, fontSize, FreezeBrush(txtCol), HudTypeface);
+        double pw = ft.Width + (isLocal ? 14 : 10), ph = ft.Height + (isLocal ? 4 : 2);
+        double py = hy - _cellSize * (isLocal ? 2.3 : isHumanRival ? 1.95 : 1.55) - ph;
+        var pillRect = new Rect(hx - pw * 0.5, py, pw, ph);
+        byte bgAlpha = isLocal ? (byte)235 : (isHumanRival ? (byte)205 : (byte)130);
+        byte brAlpha = isLocal ? (byte)250 : (isHumanRival ? (byte)220 : (byte)115);
+        double brThick = isLocal ? 2.0 : (isHumanRival ? 1.5 : 0.9);
+        dc.DrawRoundedRectangle(FreezeBrush(WpfColor.FromArgb(bgAlpha, 8, 12, 28)),
+            FreezePen(WpfColor.FromArgb(brAlpha, baseCol.R, baseCol.G, baseCol.B), brThick),
+            pillRect, ph * 0.5, ph * 0.5);
+        dc.DrawText(ft, new WpfPoint(pillRect.Left + (isLocal ? 7 : 5), pillRect.Top + (isLocal ? 2 : 1)));
+
+        // Compact active power-up badge right above the name tag (shows capability + remaining seconds!)
+        string buffTag = s.RamSec > 0 ? $"RAM {s.RamSec:0.0}s"
+            : s.OverdriveSec > 0 ? $"⚡ OD {s.OverdriveSec:0.0}s"
+            : s.ShieldSec > 0 ? $"🛡 {s.ShieldSec:0.0}s"
+            : s.MagnetSec > 0 ? $"MAG {s.MagnetSec:0.0}s"
+            : s.FrostSec > 0 ? $"❄ {s.FrostSec:0.0}s"
+            : string.Empty;
+        if (buffTag.Length > 0)
+        {
+            var bCol = s.RamSec > 0 ? WpfColor.FromRgb(255, 118, 28)
+                : s.OverdriveSec > 0 ? WpfColor.FromRgb(255, 224, 56)
+                : s.ShieldSec > 0 ? WpfColor.FromRgb(110, 215, 255)
+                : s.MagnetSec > 0 ? WpfColor.FromRgb(0, 244, 255)
+                : WpfColor.FromRgb(195, 248, 255);
+            var bft = CreateText(buffTag, 8.8, FreezeBrush(Colors.White), HudTypeface);
+            double bw = bft.Width + 10, bh = bft.Height + 2;
+            var bRect = new Rect(hx - bw * 0.5, py - bh - 2, bw, bh);
+            dc.DrawRoundedRectangle(FreezeBrush(WpfColor.FromArgb(215, (byte)(bCol.R * 0.25), (byte)(bCol.G * 0.25), (byte)(bCol.B * 0.25))),
+                FreezePen(bCol, 1.3), bRect, bh * 0.5, bh * 0.5);
+            dc.DrawText(bft, new WpfPoint(bRect.Left + 5, bRect.Top + 1));
+        }
+
+        if (s.RamSec > 0 && !ramBlink)
+        {
+            // Heavy armored double-layer V-ram plasma drill!
             dc.PushTransform(new TranslateTransform(hx, hy));
             dc.PushTransform(new RotateTransform(Math.Atan2(dy, dx) * 180.0 / Math.PI));
-            double br = _cellSize * 1.48;
-            dc.DrawLine(RamOuterPen, new WpfPoint(br * 0.9, 0), new WpfPoint(-br * 0.3, -br * 0.9));
-            dc.DrawLine(RamOuterPen, new WpfPoint(br * 0.9, 0), new WpfPoint(-br * 0.3, br * 0.9));
-            dc.DrawLine(RamCorePen, new WpfPoint(br * 0.9, 0), new WpfPoint(-br * 0.3, -br * 0.9));
-            dc.DrawLine(RamCorePen, new WpfPoint(br * 0.9, 0), new WpfPoint(-br * 0.3, br * 0.9));
+            double br = _cellSize * 2.15;
+            dc.DrawLine(RamGlowPen, new WpfPoint(br * 1.12, 0), new WpfPoint(-br * 0.25, -br * 0.92));
+            dc.DrawLine(RamGlowPen, new WpfPoint(br * 1.12, 0), new WpfPoint(-br * 0.25, br * 0.92));
+            dc.DrawLine(RamOuterPen, new WpfPoint(br * 1.12, 0), new WpfPoint(-br * 0.25, -br * 0.92));
+            dc.DrawLine(RamOuterPen, new WpfPoint(br * 1.12, 0), new WpfPoint(-br * 0.25, br * 0.92));
+            dc.DrawLine(RamCorePen, new WpfPoint(br * 1.12, 0), new WpfPoint(-br * 0.25, -br * 0.92));
+            dc.DrawLine(RamCorePen, new WpfPoint(br * 1.12, 0), new WpfPoint(-br * 0.25, br * 0.92));
+            double br2 = _cellSize * 1.45;
+            dc.DrawLine(RamCorePen, new WpfPoint(br2 * 0.95, 0), new WpfPoint(-br2 * 0.15, -br2 * 0.65));
+            dc.DrawLine(RamCorePen, new WpfPoint(br2 * 0.95, 0), new WpfPoint(-br2 * 0.15, br2 * 0.65));
             dc.Pop();
             dc.Pop();
         }
-        if (s.MagnetSec > 0) dc.DrawEllipse(MagnetFill, MagnetPen, new WpfPoint(hx, hy), _cellSize * 6.5, _cellSize * 6.5);
-        if (s.ShieldSec > 0) dc.DrawEllipse(ShieldFill, ShieldPen, new WpfPoint(hx, hy), _cellSize * 1.65, _cellSize * 1.65);
-        else if (s.InvincibleSec > 0) dc.DrawEllipse(InvincFill, InvincPen, new WpfPoint(hx, hy), _cellSize * 1.65, _cellSize * 1.65);
+        if (s.MagnetSec > 0)
+        {
+            double ph1 = 1.0 - ((_animTime * 1.45) % 1.0);
+            double ph2 = 1.0 - (((_animTime * 1.45) + 0.5) % 1.0);
+            dc.DrawEllipse(MagnetFill, MagnetPen, new WpfPoint(hx, hy), _cellSize * (1.8 + ph1 * 4.8), _cellSize * (1.8 + ph1 * 4.8));
+            dc.DrawEllipse(null, MagnetPen, new WpfPoint(hx, hy), _cellSize * (1.8 + ph2 * 4.8), _cellSize * (1.8 + ph2 * 4.8));
+        }
+        if (s.ShieldSec > 0 && !shieldBlink)
+        {
+            double sr = _cellSize * 1.95;
+            dc.DrawEllipse(ShieldHexFill, ShieldHexPen, new WpfPoint(hx, hy), sr, sr);
+            dc.DrawEllipse(null, ShieldPen, new WpfPoint(hx, hy), sr * 0.82, sr * 0.82);
+        }
+        else if (s.InvincibleSec > 0)
+        {
+            dc.DrawEllipse(InvincFill, InvincPen, new WpfPoint(hx, hy), _cellSize * 1.75, _cellSize * 1.75);
+        }
+        if (s.FrostSec > 0)
+            dc.DrawEllipse(FrostRingFill, FrostRingPen, new WpfPoint(hx, hy), _cellSize * 2.1, _cellSize * 2.1);
 
         double eyeOff = Math.Max(2.6, _cellSize * 0.34), eyeR = Math.Max(1.8, _cellSize * 0.19);
         dc.DrawEllipse(System.Windows.Media.Brushes.White, null, new WpfPoint(hx + dx * eyeOff - dy * eyeOff * 0.65, hy + dy * eyeOff + dx * eyeOff * 0.65), eyeR, eyeR);

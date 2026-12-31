@@ -324,13 +324,31 @@
                                     <CheckBox IsChecked="{Binding SnakeUseDx11, Mode=TwoWay}" Foreground="#7DF9FF" FontWeight="SemiBold"
                                               Content="{Binding [Games.SnakeDx11Label], Source={x:Static loc:LocalizationService.Instance}}" Margin="0,0,0,4"/>
                                 </WrapPanel>
-                                <Grid>
+                                <Grid Margin="0,0,0,6">
                                     <TextBlock Text="{Binding [Games.SnakeSpeedLabel], Source={x:Static loc:LocalizationService.Instance}}"
                                                FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                                         <Slider Minimum="0.4" Maximum="4.0" Value="{Binding SelectedSnakeSpeed, Mode=TwoWay}"
                                                 Width="130" IsSnapToTickEnabled="True" TickFrequency="0.1" VerticalAlignment="Center"/>
                                         <TextBlock Text="{Binding SelectedSnakeSpeedLabel}" FontWeight="Bold" Width="44" TextAlignment="Right" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Grid>
+                                <Grid Margin="0,0,0,6">
+                                    <TextBlock Text="{Binding [Games.SnakeTreasureRateLabel], Source={x:Static loc:LocalizationService.Instance}}"
+                                               FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                        <Slider Minimum="0.2" Maximum="2.0" Value="{Binding SelectedSnakeTreasureRate, Mode=TwoWay}"
+                                                Width="130" IsSnapToTickEnabled="True" TickFrequency="0.1" VerticalAlignment="Center"/>
+                                        <TextBlock Text="{Binding SelectedSnakeTreasureRateLabel}" FontWeight="Bold" Width="44" TextAlignment="Right" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Grid>
+                                <Grid>
+                                    <TextBlock Text="{Binding [Games.SnakeSpecialRateLabel], Source={x:Static loc:LocalizationService.Instance}}"
+                                               FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                        <Slider Minimum="0.2" Maximum="5.0" Value="{Binding SelectedSnakeSpecialRate, Mode=TwoWay}"
+                                                Width="130" IsSnapToTickEnabled="True" TickFrequency="0.1" VerticalAlignment="Center"/>
+                                        <TextBlock Text="{Binding SelectedSnakeSpecialRateLabel}" FontWeight="Bold" Width="44" TextAlignment="Right" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </Grid>
                             </StackPanel>

@@ -41,12 +41,16 @@ public sealed record SnakeConfig(
     double SpeedMultiplier = 1.20,
     int HumanLives = 3,
     int HumanCount = 0,
-    string[]? PlayerNames = null)
+    string[]? PlayerNames = null,
+    double TreasureRateMultiplier = 0.60,
+    double SpecialTreasureRateMultiplier = 1.60)
 {
     public int NormalizedWidth => Math.Clamp(Width, 24, 120);
     public int NormalizedHeight => Math.Clamp(Height, 16, 70);
     public double NormalizedSpeed => Math.Clamp(SpeedMultiplier, 0.40, 4.00);
     public int NormalizedHumanLives => Math.Clamp(HumanLives, 1, 9);
+    public double NormalizedTreasureRate => Math.Clamp(TreasureRateMultiplier, 0.20, 2.00);
+    public double NormalizedSpecialTreasureRate => Math.Clamp(SpecialTreasureRateMultiplier, 0.20, 5.00);
     public int NormalizedHumanCount => HumanCount >= 2 ? Math.Clamp(HumanCount, 2, 4) : (IncludeSecondHuman ? 2 : 1);
 
     public static readonly SnakeBoardPreset[] Presets =
@@ -196,8 +200,21 @@ public sealed class SnakeEngine
     public bool IsGameOver { get; private set; }
     public bool IsRunning { get; private set; }
     public int WinnerSnakeId { get; private set; } = -1;
-    public int TargetOrbCount => Math.Clamp((Width * Height) / 110, 14, 48);
-    public int MaxSpecialTreasures => Width >= 72 ? 16 : 14;
+    private double _treasureRateMultiplier = 0.60;
+    public double TreasureRateMultiplier
+    {
+        get => _treasureRateMultiplier;
+        set => _treasureRateMultiplier = Math.Clamp(value, 0.20, 2.00);
+    }
+    private double _specialTreasureRateMultiplier = 1.60;
+    public double SpecialTreasureRateMultiplier
+    {
+        get => _specialTreasureRateMultiplier;
+        set => _specialTreasureRateMultiplier = Math.Clamp(value, 0.20, 5.00);
+    }
+    public int TargetOrbCount => Math.Max(6, (int)Math.Round(Math.Clamp((Width * Height) / 110, 14, 48) * _treasureRateMultiplier));
+    // Decoupled from TreasureRateMultiplier so players can keep ordinary orbs uncluttered while cranking special combat items up!
+    public int MaxSpecialTreasures => Math.Clamp((int)Math.Round((Width >= 72 ? 12 : 10) * _specialTreasureRateMultiplier), 2, 36);
     private double _speedMultiplier = 1.20;
     public double SpeedMultiplier
     {
@@ -242,6 +259,8 @@ public sealed class SnakeEngine
     {
         var cfg = config ?? new SnakeConfig(Width, Height, Math.Max(0, _snakes.Count - 1), WrapWalls, EnablePortals, _startLevel, Seed);
         _rngState = cfg.Seed == 0 ? 0x51A2B3C4 : cfg.Seed;
+        _treasureRateMultiplier = cfg.NormalizedTreasureRate;
+        _specialTreasureRateMultiplier = cfg.NormalizedSpecialTreasureRate;
         _snakes.Clear();
         _treasures.Clear();
         _portals.Clear();
@@ -320,7 +339,8 @@ public sealed class SnakeEngine
         }
 
         EnsureBaseTreasures();
-        for (int i = 0; i < 5; i++) SpawnSpecialTreasure();
+        int initialSpecials = Math.Clamp((int)Math.Round(4 * _specialTreasureRateMultiplier), 1, 14);
+        for (int i = 0; i < initialSpecials; i++) SpawnSpecialTreasure();
         AiBrain = new SnakeAiPlayer(Width, Height);
     }
 
@@ -438,7 +458,7 @@ public sealed class SnakeEngine
         _specialSpawnTimer -= dtSec;
         if (_specialSpawnTimer <= 0)
         {
-            _specialSpawnTimer = 1.8 + NextRng(14) * 0.1;
+            _specialSpawnTimer = (2.2 + NextRng(14) * 0.1) / Math.Max(0.20, _specialTreasureRateMultiplier);
             SpawnSpecialTreasure();
         }
         EnsureBaseTreasures();
@@ -1142,18 +1162,17 @@ public sealed class SnakeEngine
         int roll = NextRng(100);
         var kind = roll switch
         {
-            < 13 => SnakeTreasureKind.GoldenStar,
-            < 25 => SnakeTreasureKind.BumperRam,
-            < 36 => SnakeTreasureKind.ShockBomb,
-            < 45 => SnakeTreasureKind.PlasmaBeam,
-            < 53 => SnakeTreasureKind.TreasureRain,
-            < 62 => SnakeTreasureKind.Magnet,
-            < 70 => SnakeTreasureKind.TailScissors,
-            < 78 => SnakeTreasureKind.Overdrive,
-            < 85 => SnakeTreasureKind.PhaseShield,
-            < 91 => SnakeTreasureKind.FrostClock,
-            < 96 => SnakeTreasureKind.PrismGem,
-            _ => _treasures.Any(t => t.Kind == SnakeTreasureKind.ExtraLife) ? SnakeTreasureKind.GoldenStar : SnakeTreasureKind.ExtraLife
+            < 22 => SnakeTreasureKind.BumperRam,     // 22% knockback ram!
+            < 40 => SnakeTreasureKind.ShockBomb,     // 18% AoE blast!
+            < 54 => SnakeTreasureKind.PlasmaBeam,    // 14% tail-slice laser!
+            < 64 => SnakeTreasureKind.GoldenStar,    // 10%
+            < 72 => SnakeTreasureKind.Magnet,        // 8%
+            < 79 => SnakeTreasureKind.Overdrive,     // 7%
+            < 85 => SnakeTreasureKind.TreasureRain,  // 6%
+            < 90 => SnakeTreasureKind.TailScissors,  // 5%
+            < 94 => SnakeTreasureKind.PhaseShield,   // 4%
+            < 97 => SnakeTreasureKind.FrostClock,    // 3%
+            _ => _treasures.Any(t => t.Kind == SnakeTreasureKind.ExtraLife) ? SnakeTreasureKind.PrismGem : SnakeTreasureKind.ExtraLife // 3%
         };
         double life = 45.0 + NextRng(16); // 45s - 60s generous lifetime!
         float scale = kind is SnakeTreasureKind.GoldenStar or SnakeTreasureKind.PrismGem or SnakeTreasureKind.ShockBomb or SnakeTreasureKind.TreasureRain or SnakeTreasureKind.ExtraLife

@@ -608,6 +608,8 @@
   "Games.SnakeWrapWalls": "穿墙循环",
   "Games.SnakePortals": "开启双向传送门",
   "Games.SnakeSpeedLabel": "速度",
+  "Games.SnakeTreasureRateLabel": "宝物出现机率",
+  "Games.SnakeSpecialRateLabel": "特殊宝物机率",
   "Games.SnakeDx11Label": "DirectX 11 模式 (HLSL 辉光)",
   "Games.SnakeDx11Fallback": "DirectX 11 初始化失败，已自动切回 WPF 2D 极速模式",
   "Games.TargetFpsLabel": "帧率上限 (FPS)",

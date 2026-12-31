@@ -3098,9 +3098,15 @@ internal static class Program
             $"100x50 arena should spawn 1 player + 4 AI snakes (got {snap0.Width}x{snap0.Height}, {snap0.Snakes.Length} snakes)");
         Assert(snap0.Portals.Length == 2, "100x50 arena should initialize 2 bidirectional portal pairs");
 
-        var hd = new SnakeEngine(new SnakeConfig(80, 45, AiSnakeCount: 3, WrapWalls: false, EnablePortals: true, Seed: 654321), TetrisAiDifficulty.Medium);
+        var hd = new SnakeEngine(new SnakeConfig(80, 45, AiSnakeCount: 3, WrapWalls: false, EnablePortals: true, Seed: 654321, TreasureRateMultiplier: 1.0, SpecialTreasureRateMultiplier: 1.0), TetrisAiDifficulty.Medium);
         var hdSnap = hd.CreateSnapshot();
         Assert(hd.Width == 80 && hd.Height == 45 && hdSnap.Snakes.Length == 4, "80x45 HD arena spawns 4 snakes");
+
+        // Verify default treasure density (60%) & boosted special rate (160%)
+        var defRate = new SnakeEngine(new SnakeConfig(80, 45, AiSnakeCount: 2, WrapWalls: true, EnablePortals: false, Seed: 777), TetrisAiDifficulty.Medium);
+        Assert(Math.Abs(defRate.TreasureRateMultiplier - 0.60) < 0.001 && Math.Abs(defRate.SpecialTreasureRateMultiplier - 1.60) < 0.001,
+            "Default Snake treasure rates must be 60% density and 160% special rate");
+        Assert(defRate.TargetOrbCount < 25, $"Default 60% density on 80x45 should stay well below 25 orbs (got {defRate.TargetOrbCount})");
 
         // Verify 4-player LAN Snake modes (2H+2AI and 4H with named players & independent direction queuing)
         var s2h2ai = new SnakeEngine(new SnakeConfig(80, 45, AiSnakeCount: 2, WrapWalls: true, EnablePortals: true, Seed: 4444, HumanCount: 2, PlayerNames: ["HostA", "PeerB"]), TetrisAiDifficulty.Hard);

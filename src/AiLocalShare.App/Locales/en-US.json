@@ -608,6 +608,8 @@
   "Games.SnakeWrapWalls": "Wrap Walls",
   "Games.SnakePortals": "Warp Portals",
   "Games.SnakeSpeedLabel": "Speed",
+  "Games.SnakeTreasureRateLabel": "Treasure Density",
+  "Games.SnakeSpecialRateLabel": "Special Item Rate",
   "Games.SnakeDx11Label": "DirectX 11 Mode (HLSL Bloom)",
   "Games.SnakeDx11Fallback": "DirectX 11 unavailable, switched back to fast WPF 2D mode",
   "Games.TargetFpsLabel": "Frame Rate Limit (FPS)",

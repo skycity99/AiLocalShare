@@ -211,6 +211,40 @@ public sealed partial class GamesViewModel
     }
     public string SelectedSnakeSpeedLabel => $"{SelectedSnakeSpeed:0.00}×";
 
+    private double _selectedSnakeTreasureRate = 0.60;
+    public double SelectedSnakeTreasureRate
+    {
+        get => _selectedSnakeTreasureRate;
+        set
+        {
+            double clamped = Math.Round(Math.Clamp(value, 0.20, 2.00), 2);
+            if (SetProperty(ref _selectedSnakeTreasureRate, clamped))
+            {
+                OnPropertyChanged(nameof(SelectedSnakeTreasureRateLabel));
+                if (_snakeEngine is not null && (!_isPvp || _snakeLocalId == 1))
+                    _snakeEngine.TreasureRateMultiplier = clamped;
+            }
+        }
+    }
+    public string SelectedSnakeTreasureRateLabel => $"{Math.Round(SelectedSnakeTreasureRate * 100)}%";
+
+    private double _selectedSnakeSpecialRate = 1.60;
+    public double SelectedSnakeSpecialRate
+    {
+        get => _selectedSnakeSpecialRate;
+        set
+        {
+            double clamped = Math.Round(Math.Clamp(value, 0.20, 5.00), 2);
+            if (SetProperty(ref _selectedSnakeSpecialRate, clamped))
+            {
+                OnPropertyChanged(nameof(SelectedSnakeSpecialRateLabel));
+                if (_snakeEngine is not null && (!_isPvp || _snakeLocalId == 1))
+                    _snakeEngine.SpecialTreasureRateMultiplier = clamped;
+            }
+        }
+    }
+    public string SelectedSnakeSpecialRateLabel => $"{Math.Round(SelectedSnakeSpecialRate * 100)}%";
+
     private int _selected2048Size = 4;
     public int Selected2048Size
     {
@@ -336,7 +370,9 @@ public sealed partial class GamesViewModel
             OnPropertyChanged(nameof(SnakeLocalId));
             _isAiEnabledInMatch = !_isPvp && _activeSnakeAiCount > 0;
 
-            var cfg = new SnakeConfig(_activeSnakeWidth, _activeSnakeHeight, _activeSnakeAiCount, _activeSnakeWrap, _activeSnakePortals, startLevel, seed, _isPvp, matchSpeed, HumanLives: 3, HumanCount: humanCount, PlayerNames: playerNames);
+            double matchTreasureRate = _isPvp ? Math.Clamp(extra.SnakeTreasureRate > 0 ? extra.SnakeTreasureRate : 0.60, 0.20, 2.00) : SelectedSnakeTreasureRate;
+            double matchSpecialRate = _isPvp ? Math.Clamp(extra.SnakeSpecialRate > 0 ? extra.SnakeSpecialRate : 1.60, 0.20, 5.00) : SelectedSnakeSpecialRate;
+            var cfg = new SnakeConfig(_activeSnakeWidth, _activeSnakeHeight, _activeSnakeAiCount, _activeSnakeWrap, _activeSnakePortals, startLevel, seed, _isPvp, matchSpeed, HumanLives: 3, HumanCount: humanCount, PlayerNames: playerNames, TreasureRateMultiplier: matchTreasureRate, SpecialTreasureRateMultiplier: matchSpecialRate);
             _snakeEngine = new SnakeEngine(cfg, _activeAiDiff);
             _snakeEngine.TreasureEaten += ev => SnakeEatVisual?.Invoke(ev);
             _snakeEngine.TreasureExpired += tr => SnakeExpiredVisual?.Invoke(tr);

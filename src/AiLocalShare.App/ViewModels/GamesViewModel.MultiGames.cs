@@ -46,7 +46,9 @@ public sealed record GameInviteExtraDto(
     int BoardWidth = 0,
     bool SnakeWrap = false,
     bool SnakePortals = true,
-    double SnakeSpeed = 1.20);
+    double SnakeSpeed = 1.20,
+    double SnakeTreasureRate = 0.60,
+    double SnakeSpecialRate = 1.60);
 
 public sealed record ColumnsPresetOption(string Id, int Width, int Height, string LabelKey)
 {
@@ -1563,7 +1565,9 @@ public sealed partial class GamesViewModel
             BoardWidth: GetSelectedSnakePreset().Width,
             SnakeWrap: SnakeWrapWalls,
             SnakePortals: SnakeEnablePortals,
-            SnakeSpeed: SelectedSnakeSpeed)),
+            SnakeSpeed: SelectedSnakeSpeed,
+            SnakeTreasureRate: SelectedSnakeTreasureRate,
+            SnakeSpecialRate: SelectedSnakeSpecialRate)),
         GameKind.Game2048 => JsonSerializer.Serialize(new GameInviteExtraDto(BoardHeight: Selected2048Size)),
         _ => string.Empty
     };

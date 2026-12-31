@@ -80,6 +80,7 @@ public sealed unsafe class SnakeDx11HwndHost : HwndHost
     ];
 
     public Func<SnakeSnapshot?>? SnapshotProvider { get; set; }
+    public int LocalSnakeId { get; set; } = 1;
     public event Action<string>? Dx11Unavailable;
 
     public volatile int LiveFps;
@@ -655,11 +656,11 @@ public sealed unsafe class SnakeDx11HwndHost : HwndHost
             {
                 float wx = (-spanX + (tr.X + 0.5f) * cellW) * aspect;
                 float wy = spanY - (tr.Y + 0.5f) * cellH;
-                float szMul = tr.Scale >= 1.8f ? 3.10f : tr.Scale >= 1.3f ? 2.25f : 1.55f;
+                float szMul = tr.Scale >= 1.8f ? 2.72f : tr.Scale >= 1.3f ? 1.98f : 1.36f;
                 float t = (float)time + tr.Id * 1.37f;
                 var c = GetKindRgb(tr.Kind, tr.Id, time);
-                if (nCube < MaxCubes) _cubes[nCube++] = new() { PX = wx, PY = wy, PZ = -0.04f, Scale = baseScale * szMul * 0.56f, RX = -t * 1.1f, RY = t * 1.45f, Glow = 0.35f, R = c[0], G = c[1], B = c[2], A = 0.94f };
-                if (nWire < MaxWires) _wires[nWire++] = new() { PX = wx, PY = wy, PZ = -0.04f, Scale = baseScale * szMul * 0.98f, RX = t * 0.65f, RY = t * 0.92f, Glow = 0.55f, R = c[0], G = c[1], B = c[2], A = 0.95f };
+                if (nCube < MaxCubes) _cubes[nCube++] = new() { PX = wx, PY = wy, PZ = -0.04f, Scale = baseScale * szMul * 0.56f, RX = -t * 1.1f, RY = t * 1.45f, Glow = 0.36f, R = c[0], G = c[1], B = c[2], A = 0.58f };
+                if (nWire < MaxWires) _wires[nWire++] = new() { PX = wx, PY = wy, PZ = -0.04f, Scale = baseScale * szMul * 0.96f, RX = t * 0.65f, RY = t * 0.92f, Glow = 0.52f, R = c[0], G = c[1], B = c[2], A = 0.72f };
             }
 
             // Tapered pastel-bright 3D cube snakes with continuous sub-frame interpolation!
@@ -673,8 +674,31 @@ public sealed unsafe class SnakeDx11HwndHost : HwndHost
                 if (_monoInterp.TryGetValue(s.Id, out var prev) && prev.Head.X == head.X && prev.Head.Y == head.Y) shownT = Math.Max(prev.ShownT, rawT);
                 _monoInterp[s.Id] = (head, shownT);
 
+                bool isLocal = s.Id == LocalSnakeId;
+                var baseTh = ThemeCols[Math.Clamp(s.ColorTheme, 0, ThemeCols.Length - 1)];
                 var th = ThemeCols[s.OverdriveSec > 0 ? 4 : Math.Clamp(s.ColorTheme, 0, ThemeCols.Length - 1)];
                 int len = s.Body.Length;
+                if (isLocal && nWire < MaxWires)
+                {
+                    var ch = s.Body[0];
+                    double hx0 = ch.X, hy0 = ch.Y;
+                    if (s.PrevBody is not null && s.PrevBody.Length > 0 && Math.Abs(ch.X - s.PrevBody[0].X) <= 1.5 && Math.Abs(ch.Y - s.PrevBody[0].Y) <= 1.5)
+                    { hx0 = s.PrevBody[0].X + (ch.X - s.PrevBody[0].X) * shownT; hy0 = s.PrevBody[0].Y + (ch.Y - s.PrevBody[0].Y) * shownT; }
+                    float hwx = (-spanX + ((float)(hx0 + s.VisualOffsetX) + 0.5f) * cellW) * aspect;
+                    float hwy = spanY - ((float)(hy0 + s.VisualOffsetY) + 0.5f) * cellH;
+                    float pMul = 2.8f + 0.40f * (float)Math.Sin(time * 6.5);
+                    _wires[nWire++] = new() { PX = hwx, PY = hwy, PZ = -0.02f, Scale = baseScale * pMul, RX = (float)time * 1.4f, RY = (float)time * 1.9f, Glow = 1.0f, R = baseTh.HeadHot[0], G = baseTh.HeadHot[1], B = baseTh.HeadHot[2], A = 1.0f };
+                }
+                else if (s.IsHuman && !isLocal && nWire < MaxWires)
+                {
+                    var ch = s.Body[0];
+                    double hx0 = ch.X, hy0 = ch.Y;
+                    if (s.PrevBody is not null && s.PrevBody.Length > 0 && Math.Abs(ch.X - s.PrevBody[0].X) <= 1.5 && Math.Abs(ch.Y - s.PrevBody[0].Y) <= 1.5)
+                    { hx0 = s.PrevBody[0].X + (ch.X - s.PrevBody[0].X) * shownT; hy0 = s.PrevBody[0].Y + (ch.Y - s.PrevBody[0].Y) * shownT; }
+                    float hwx = (-spanX + ((float)(hx0 + s.VisualOffsetX) + 0.5f) * cellW) * aspect;
+                    float hwy = spanY - ((float)(hy0 + s.VisualOffsetY) + 0.5f) * cellH;
+                    _wires[nWire++] = new() { PX = hwx, PY = hwy, PZ = -0.02f, Scale = baseScale * 2.35f, RX = (float)time * 0.9f, RY = (float)time * 1.1f, Glow = 0.78f, R = baseTh.HeadHot[0], G = baseTh.HeadHot[1], B = baseTh.HeadHot[2], A = 0.85f };
+                }
                 for (int i = len - 1; i >= 0 && nCube < MaxCubes; i--)
                 {
                     float u = len > 1 ? i / (float)(len - 1) : 0f;
@@ -690,9 +714,35 @@ public sealed unsafe class SnakeDx11HwndHost : HwndHost
                     float wx = (-spanX + ((float)(ix + s.VisualOffsetX + whip) + 0.5f) * cellW) * aspect;
                     float wy = spanY - ((float)(iy + s.VisualOffsetY) + 0.5f) * cellH;
                     float r, g, b;
-                    if (u < 0.35f) { float k = u / 0.35f; r = th.HeadHot[0] * 0.6f + th.Mid[0] * 0.4f + (th.Mid[0] - (th.HeadHot[0] * 0.6f + th.Mid[0] * 0.4f)) * k; g = th.HeadHot[1] * 0.6f + th.Mid[1] * 0.4f + (th.Mid[1] - (th.HeadHot[1] * 0.6f + th.Mid[1] * 0.4f)) * k; b = th.HeadHot[2] * 0.6f + th.Mid[2] * 0.4f + (th.Mid[2] - (th.HeadHot[2] * 0.6f + th.Mid[2] * 0.4f)) * k; }
+                    if (s.OverdriveSec > 0)
+                    {
+                        float hue = ((float)time * 240f - i * 24f) % 360f;
+                        if (hue < 0) hue += 360f;
+                        float hsvSector = hue / 60f, f = hsvSector - (int)hsvSector, q = 1f - f;
+                        (r, g, b) = ((int)hsvSector % 6) switch { 0 => (1f, f, 0f), 1 => (q, 1f, 0f), 2 => (0f, 1f, f), 3 => (0f, q, 1f), 4 => (f, 0f, 1f), _ => (1f, 0f, q) };
+                    }
+                    else if (s.RamSec > 0)
+                    {
+                        r = 1.0f; g = 0.45f + (1f - u) * 0.42f; b = 0.08f + (i == 0 ? 0.45f : 0f);
+                    }
+                    else if (s.FrostSec > 0)
+                    {
+                        r = 0.72f; g = 0.94f; b = 1.0f;
+                    }
+                    else if (u < 0.35f) { float k = u / 0.35f; r = th.HeadHot[0] * 0.6f + th.Mid[0] * 0.4f + (th.Mid[0] - (th.HeadHot[0] * 0.6f + th.Mid[0] * 0.4f)) * k; g = th.HeadHot[1] * 0.6f + th.Mid[1] * 0.4f + (th.Mid[1] - (th.HeadHot[1] * 0.6f + th.Mid[1] * 0.4f)) * k; b = th.HeadHot[2] * 0.6f + th.Mid[2] * 0.4f + (th.Mid[2] - (th.HeadHot[2] * 0.6f + th.Mid[2] * 0.4f)) * k; }
                     else { float k = (u - 0.35f) / 0.65f; r = th.Mid[0] + (th.TailDeep[0] - th.Mid[0]) * k; g = th.Mid[1] + (th.TailDeep[1] - th.Mid[1]) * k; b = th.Mid[2] + (th.TailDeep[2] - th.Mid[2]) * k; }
-                    _cubes[nCube++] = new() { PX = wx, PY = wy, PZ = -0.02f + u * 0.04f, Scale = baseScale * (1.62f - u * 0.82f), RX = 0.05f, RY = -0.08f, Glow = i == 0 ? 0.35f : 0.10f, R = r, G = g, B = b, A = 0.96f - u * 0.24f };
+
+                    float buffScale = s.RamSec > 0 ? 1.20f : (s.OverdriveSec > 0 ? (1.0f + 0.14f * (float)Math.Sin(time * 14.0 - i * 0.6)) : 1.0f);
+                    float sizeRole = isLocal ? 1.14f : (s.IsHuman ? 1.04f : 0.92f);
+                    float alpha = (s.ShieldSec > 0 ? 0.68f : 0.96f - u * 0.24f) * (isLocal ? 1.0f : (s.IsHuman ? 0.94f : 0.70f));
+                    _cubes[nCube++] = new() { PX = wx, PY = wy, PZ = -0.02f + u * 0.04f, Scale = baseScale * (1.62f - u * 0.82f) * buffScale * sizeRole, RX = s.RamSec > 0 ? 0.78f : 0.05f, RY = s.RamSec > 0 ? 0.78f : -0.08f, Glow = i == 0 || s.RamSec > 0 || s.OverdriveSec > 0 ? 0.52f : 0.12f, R = r, G = g, B = b, A = alpha };
+
+                    // Outer wireframe armor/shield cage on alternating segments for dramatic buff silhouettes!
+                    if (nWire < MaxWires && (i % 2 == 0) && (s.RamSec > 0 || s.ShieldSec > 0 || s.FrostSec > 0))
+                    {
+                        float wr = s.RamSec > 0 ? 1.0f : 0.60f, wg = s.RamSec > 0 ? 0.72f : 0.94f, wb = s.RamSec > 0 ? 0.18f : 1.0f;
+                        _wires[nWire++] = new() { PX = wx, PY = wy, PZ = -0.02f, Scale = baseScale * (1.95f - u * 0.80f) * sizeRole, RX = (float)time * 1.2f + i * 0.3f, RY = (float)time * 1.6f, Glow = 0.72f, R = wr, G = wg, B = wb, A = 0.72f };
+                    }
                 }
             }
         }

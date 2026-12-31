@@ -608,6 +608,8 @@
   "Games.SnakeWrapWalls": "壁ワープ循環",
   "Games.SnakePortals": "ワープポータル有効",
   "Games.SnakeSpeedLabel": "速度",
+  "Games.SnakeTreasureRateLabel": "アイテム出現率",
+  "Games.SnakeSpecialRateLabel": "特殊アイテム率",
   "Games.SnakeDx11Label": "DirectX 11 モード (HLSL ブルーム)",
   "Games.SnakeDx11Fallback": "DirectX 11 を初期化できないため WPF 2D に切り替えました",
   "Games.TargetFpsLabel": "フレームレート上限 (FPS)",

@@ -147,6 +147,7 @@ public sealed unsafe class SnakeDx11Control : FrameworkElement, IDisposable
     private string _lastBannerStr = "", _lastOverlayStr = "";
 
     public Func<SnakeSnapshot?>? SnapshotProvider { get; set; }
+    public int LocalSnakeId { get; set; } = 1;
     public SnakeDir? AiHintDir { get; set; }
     public bool ShowAiHint { get; set; }
     public string LeftTitle { get; set; } = "NEON SNAKE 3D";

@@ -249,6 +249,7 @@ public partial class GamesView : WpfUserControl
         SnakeDx11Stage.RenderScale = vm.SelectedSnakeRenderScale;
         SnakeDx11Stage.VSyncEnabled = vm.SnakeVSync;
         SnakeDx11Stage.TargetFps = vm.SelectedTargetFps;
+        SnakeDx11Stage.LocalSnakeId = vm.SnakeLocalId;
         if (vm.ShowSnakeDx11Stage)
         {
             var s = vm.GetSnakeSnapshot();
