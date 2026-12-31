@@ -141,6 +141,12 @@ public abstract class NeonStageBase : FrameworkElement
     protected double SpotlightDim;
     protected double RainbowFrameTimer;
     protected double LevelShiftHue;
+    protected double FeverLevel;      // 0..1 dynamic combo/chain heat (drives tunnel speed, speed lines & border chase)
+    protected double DangerLevel;     // 0..1 crisis proximity (drives crimson heartbeat edge vignette)
+    private double _prevDangerLevel;
+    private double _victoryFireworkTimer;
+    private double _victoryNextBurst;
+    private double _borderChasePhase;
 
     protected const int MaxSlots = 4;
     protected static readonly WpfColor[] SlotBorderColors =
@@ -422,16 +428,75 @@ public abstract class NeonStageBase : FrameworkElement
         RightCellSize = count > 1 ? SlotCellSizes[1] : 0;
     }
 
+    public void BoostFever(double amount)
+    {
+        FeverLevel = Math.Clamp(FeverLevel + amount, 0, 1.0);
+    }
+
+    public void UpdateDangerState(double level)
+    {
+        double clamped = Math.Clamp(level, 0, 1.0);
+        if (_prevDangerLevel >= 0.72 && clamped <= 0.25 && LeftBoardRect.Width > 1)
+        {
+            // Survived a clutch crisis!
+            TriggerBanner(true, "CLUTCH SAVE!", WpfColor.FromRgb(64, 255, 170), 22, tier: 3);
+            SpawnRadialSparks(LeftBoardRect.Left + LeftBoardRect.Width * 0.5, LeftBoardRect.Top + LeftBoardRect.Height * 0.35, 18, WpfColor.FromRgb(64, 255, 170), 100, 260, kind: 8);
+        }
+        _prevDangerLevel = DangerLevel;
+        DangerLevel = clamped;
+    }
+
+    public void TriggerVictoryCelebration()
+    {
+        _victoryFireworkTimer = 4.2;
+        _victoryNextBurst = 0.05;
+        RainbowFrameTimer = Math.Max(RainbowFrameTimer, 4.2);
+        BoostFever(1.0);
+    }
+
+    public void ResetEffects()
+    {
+        FeverLevel = 0;
+        DangerLevel = 0;
+        _prevDangerLevel = 0;
+        _victoryFireworkTimer = 0;
+        RainbowFrameTimer = 0;
+        SpotlightDim = 0;
+        GlobalScreenFlash = 0;
+    }
+
+    public void TriggerBoardKoShatter(int slot)
+    {
+        var rect = (PlayerCount >= 3 && slot >= 0 && slot < MaxSlots) ? SlotRects[slot] : (slot == 0 ? LeftBoardRect : RightBoardRect);
+        if (rect.Width <= 1) return;
+        double cx = rect.Left + rect.Width * 0.5;
+        double cy = rect.Top + rect.Height * 0.5;
+        var col = slot >= 0 && slot < MaxSlots ? SlotBorderColors[slot] : WpfColor.FromRgb(255, 70, 110);
+        SpawnRadialSparks(cx, cy, 38, col, 90, 360, kind: 9);
+        SpawnRadialSparks(cx, cy, 22, Colors.White, 60, 240, kind: 10);
+        Rings.Add(new ShockwaveRing { Cx = cx, Cy = cy, StartRadius = 10, EndRadius = Math.Max(rect.Width, rect.Height) * 0.85, Life = 0, MaxLife = 0.58, Thickness = 4.0, Color = WpfColor.FromRgb(255, 65, 105), Diamond = true });
+    }
+
     public void TriggerOffsetClash(WpfColor colorA, WpfColor colorB)
     {
         double cx = (LeftBoardRect.Right + RightBoardRect.Left) * 0.5;
         double cy = LeftBoardRect.Top + LeftBoardRect.Height * 0.4;
         if (cx <= 0) { cx = ActualWidth * 0.5; cy = ActualHeight * 0.45; }
-        Rings.Add(new ShockwaveRing { Cx = cx, Cy = cy, StartRadius = 8, EndRadius = 110, Life = 0, MaxLife = 0.42, Thickness = 5, Color = Colors.White });
-        Rings.Add(new ShockwaveRing { Cx = cx, Cy = cy, StartRadius = 12, EndRadius = 160, Life = -0.05, MaxLife = 0.52, Thickness = 3.5, Color = colorA });
-        SpawnRadialSparks(cx, cy, 26, colorA, 220, 420);
-        SpawnRadialSparks(cx, cy, 26, colorB, 220, 420);
-        Popups.Add(new FloatingText { Text = "OFFSET!", X = cx, Y = cy - 16, Vy = -38, Life = 0, MaxLife = 0.95, Color = Colors.Cyan, Size = 22, Tier = 3 });
+        if (LeftBoardRect.Width > 1 && RightBoardRect.Width > 1)
+        {
+            var lOrigin = new WpfPoint(LeftBoardRect.Right, LeftBoardRect.Top + LeftBoardRect.Height * 0.42);
+            var rOrigin = new WpfPoint(RightBoardRect.Left, RightBoardRect.Top + RightBoardRect.Height * 0.42);
+            var mid = new WpfPoint(cx, cy);
+            Lasers.Add(new LaserLineFx { Start = lOrigin, End = mid, Life = 0, MaxLife = 0.36, Thickness = 4.5, Color = colorA, JaggedLightning = true, Seed = Rng.Next(1, 99999) });
+            Lasers.Add(new LaserLineFx { Start = rOrigin, End = mid, Life = 0, MaxLife = 0.36, Thickness = 4.5, Color = colorB, JaggedLightning = true, Seed = Rng.Next(1, 99999) });
+        }
+        Rings.Add(new ShockwaveRing { Cx = cx, Cy = cy, StartRadius = 8, EndRadius = 125, Life = 0, MaxLife = 0.44, Thickness = 5.5, Color = Colors.White, Diamond = true });
+        Rings.Add(new ShockwaveRing { Cx = cx, Cy = cy, StartRadius = 12, EndRadius = 175, Life = -0.05, MaxLife = 0.54, Thickness = 3.8, Color = colorA });
+        Rings.Add(new ShockwaveRing { Cx = cx, Cy = cy, StartRadius = 14, EndRadius = 155, Life = -0.08, MaxLife = 0.52, Thickness = 3.2, Color = colorB });
+        Starbursts.Add(new StarburstGlint { Cx = cx, Cy = cy, MaxRadius = 85, Life = 0, MaxLife = 0.42, Rot = Rng.NextDouble() * Math.PI, Color = Colors.White, Points = 8 });
+        SpawnRadialSparks(cx, cy, 32, colorA, 220, 460, kind: 7);
+        SpawnRadialSparks(cx, cy, 32, colorB, 220, 460, kind: 7);
+        Popups.Add(new FloatingText { Text = "⚡ OFFSET CLASH!", X = cx, Y = cy - 18, Vy = -42, Life = 0, MaxLife = 1.05, Color = Colors.Cyan, Size = 24, Tier = 4 });
     }
 
     protected void SpawnRadialSparks(double cx, double cy, int count, WpfColor color, double minSpeed, double maxSpeed, int kind = 3)
@@ -667,9 +732,11 @@ public abstract class NeonStageBase : FrameworkElement
         _lastSeconds = now;
 
         double cycleMult = ColorCycleEnabled ? Math.Clamp(ColorCycleSpeed, 0.3, 2.5) : 0;
-        HueTime += dt * (cycleMult + HueBoost * 0.9);
-        GridScroll = (GridScroll + dt * (0.28 + PulseIntensity * 0.55)) % 1.0;
+        HueTime += dt * (cycleMult + HueBoost * 0.9 + FeverLevel * 0.65);
+        GridScroll = (GridScroll + dt * (0.28 + PulseIntensity * 0.55 + FeverLevel * 0.85)) % 1.0;
+        _borderChasePhase = (_borderChasePhase + dt * (0.65 + FeverLevel * 1.45)) % 1.0;
 
+        FeverLevel = Math.Max(0, FeverLevel - dt * 0.14);
         PulseIntensity = Math.Max(0, PulseIntensity - dt * 1.9);
         HueBoost = Math.Max(0, HueBoost - dt * 3.0);
         LeftShake = Math.Max(0, LeftShake - dt * 32);
@@ -683,6 +750,25 @@ public abstract class NeonStageBase : FrameworkElement
         GlobalScreenFlash = Math.Max(0, GlobalScreenFlash - dt * 2.6);
         SpotlightDim = Math.Max(0, SpotlightDim - dt * 1.9);
         RainbowFrameTimer = Math.Max(0, RainbowFrameTimer - dt);
+
+        if (_victoryFireworkTimer > 0 && ActualWidth > 40 && ActualHeight > 40)
+        {
+            _victoryFireworkTimer -= dt;
+            _victoryNextBurst -= dt;
+            if (_victoryNextBurst <= 0)
+            {
+                _victoryNextBurst = 0.28 + Rng.NextDouble() * 0.26;
+                double fx = ActualWidth * (0.14 + Rng.NextDouble() * 0.72);
+                double fy = ActualHeight * (0.14 + Rng.NextDouble() * 0.48);
+                var c1 = HsvToColor(Rng.NextDouble() * 360, 0.95, 1.0);
+                var c2 = HsvToColor((Rng.NextDouble() * 360), 0.85, 1.0);
+                Starbursts.Add(new StarburstGlint { Cx = fx, Cy = fy, MaxRadius = 56 + Rng.NextDouble() * 44, Life = 0, MaxLife = 0.55, Rot = Rng.NextDouble() * Math.PI, Color = c1, Points = 8 });
+                Rings.Add(new ShockwaveRing { Cx = fx, Cy = fy, StartRadius = 6, EndRadius = 95 + Rng.NextDouble() * 60, Life = 0, MaxLife = 0.55, Thickness = 2.8, Color = c1 });
+                SpawnRadialSparks(fx, fy, 16, c1, 120, 320, kind: 7);
+                SpawnRadialSparks(fx, fy, 14, c2, 70, 220, kind: 8);
+                SpawnRadialSparks(fx, fy, 10, Colors.Gold, 90, 240, kind: 5);
+            }
+        }
         for (int s = 0; s < MaxSlots; s++)
         {
             SlotShake[s] = Math.Max(0, SlotShake[s] - dt * 30);
@@ -690,7 +776,7 @@ public abstract class NeonStageBase : FrameworkElement
             SlotClearFlash[s] = Math.Max(0, SlotClearFlash[s] - dt * 2.8);
         }
 
-        double speedBoost = 1.0 + PulseIntensity * 2.4;
+        double speedBoost = 1.0 + PulseIntensity * 2.4 + FeverLevel * 1.85;
         for (int i = 0; i < Shards.Length; i++)
         {
             ref var s = ref Shards[i];
@@ -843,10 +929,15 @@ public abstract class NeonStageBase : FrameworkElement
         dc.DrawRectangle(bgGrad, null, new Rect(0, 0, w, h));
         DrawPerspectiveTunnel(dc, w, h, gridColor, accentColor);
         DrawBackgroundShards(dc, w, h, accentHue);
+        if (FeverLevel > 0.22 && !ReducedFlashing)
+            DrawFeverSpeedLines(dc, w, h, accentColor);
 
         // Compute dual-board or solo layout
         ComputeBoardLayout(w, h, out double leftTargetW, out double rightTargetW);
         OnRenderStage(dc, w, h, gridColor, accentColor, leftTargetW, rightTargetW);
+
+        if (DangerLevel > 0.08 && !ReducedFlashing)
+            DrawDangerVignette(dc, w, h);
 
         if (SpotlightDim > 0.01)
         {
@@ -1010,6 +1101,10 @@ public abstract class NeonStageBase : FrameworkElement
             new WpfPen(new SolidColorBrush(WpfColor.FromArgb(245, borderColor.R, borderColor.G, borderColor.B)), 2.0),
             rect, 6, 6);
 
+        // Fever border energy chaser orb racing along the player's board perimeter!
+        if (isLeft && FeverLevel > 0.25 && rect.Width > 20 && rect.Height > 20)
+            DrawBorderEnergyChaser(dc, rect, borderColor, FeverLevel);
+
         // Flash overlay
         double flash = multiSlot ? SlotClearFlash[slotIdx] : (isLeft ? LeftClearFlash : RightClearFlash);
         if (flash > 0.02)
@@ -1038,9 +1133,120 @@ public abstract class NeonStageBase : FrameworkElement
     protected void DrawStatusOverlay(DrawingContext dc, Rect rect, string text, WpfColor accent)
     {
         if (string.IsNullOrEmpty(text)) return;
-        dc.DrawRoundedRectangle(new SolidColorBrush(WpfColor.FromArgb(175, 4, 6, 16)), null, rect, 6, 6);
-        double sz = Math.Clamp(rect.Width * 0.14, 16, 44);
-        DrawCenterBadge(dc, rect.Left + rect.Width * 0.5, rect.Top + rect.Height * 0.5, text, accent, Colors.White, sz);
+        bool isEliminated = text.Contains("KO", StringComparison.OrdinalIgnoreCase)
+                            || text.Contains("LOSE", StringComparison.OrdinalIgnoreCase)
+                            || text.Contains("OVER", StringComparison.OrdinalIgnoreCase)
+                            || text.Contains("落敗", StringComparison.OrdinalIgnoreCase)
+                            || text.Contains("淘汰", StringComparison.OrdinalIgnoreCase);
+        dc.DrawRoundedRectangle(new SolidColorBrush(WpfColor.FromArgb(isEliminated ? (byte)195 : (byte)165, isEliminated ? (byte)10 : (byte)4, isEliminated ? (byte)12 : (byte)6, isEliminated ? (byte)20 : (byte)16)), null, rect, 6, 6);
+        if (isEliminated)
+            DrawBoardShatterCracks(dc, rect, WpfColor.FromRgb(255, 72, 118));
+        double sz = Math.Clamp(rect.Width * 0.14, 15, 42);
+        var badgeCol = isEliminated ? WpfColor.FromRgb(255, 72, 118) : accent;
+        DrawCenterBadge(dc, rect.Left + rect.Width * 0.5, rect.Top + rect.Height * 0.5, text, badgeCol, Colors.White, sz);
+    }
+
+    protected static void DrawBoardShatterCracks(DrawingContext dc, Rect rect, WpfColor tint)
+    {
+        double cx = rect.Left + rect.Width * 0.5;
+        double cy = rect.Top + rect.Height * 0.46;
+        double maxR = Math.Sqrt(rect.Width * rect.Width + rect.Height * rect.Height) * 0.56;
+        var clip = new RectangleGeometry(rect, 6, 6);
+        clip.Freeze();
+        dc.PushClip(clip);
+
+        var glowPen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(115, tint.R, tint.G, tint.B)), 3.2);
+        var corePen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(195, 255, 240, 248)), 1.0);
+        double[] angles = [0.22, 0.88, 1.54, 2.25, 2.95, 3.68, 4.35, 5.18, 5.82];
+        for (int i = 0; i < angles.Length; i++)
+        {
+            double ang = angles[i];
+            var p0 = new WpfPoint(cx, cy);
+            double step = maxR * 0.34;
+            for (int seg = 1; seg <= 3; seg++)
+            {
+                double jitter = ((i * 37 + seg * 19) % 11 - 5) * 0.045;
+                double r = step * seg;
+                var p1 = new WpfPoint(cx + Math.Cos(ang + jitter) * r, cy + Math.Sin(ang + jitter) * r);
+                dc.DrawLine(glowPen, p0, p1);
+                dc.DrawLine(corePen, p0, p1);
+                p0 = p1;
+            }
+        }
+        // Inner web ring connecting cracks
+        var webPen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(110, 255, 210, 230)), 0.9);
+        double wr = Math.Min(rect.Width, rect.Height) * 0.22;
+        for (int i = 0; i < angles.Length; i++)
+        {
+            double a1 = angles[i], a2 = angles[(i + 1) % angles.Length];
+            dc.DrawLine(webPen,
+                new WpfPoint(cx + Math.Cos(a1) * wr, cy + Math.Sin(a1) * wr),
+                new WpfPoint(cx + Math.Cos(a2) * wr * 1.12, cy + Math.Sin(a2) * wr * 1.12));
+        }
+        dc.Pop();
+    }
+
+    private void DrawFeverSpeedLines(DrawingContext dc, double w, double h, WpfColor accent)
+    {
+        double cx = w * 0.5, cy = h * 0.48;
+        double maxR = Math.Sqrt(cx * cx + cy * cy);
+        double str = Math.Clamp((FeverLevel - 0.22) / 0.78, 0, 1);
+        int count = 26;
+        for (int i = 0; i < count; i++)
+        {
+            double ang = (i / (double)count) * Math.PI * 2.0 + HueTime * 0.25;
+            double phase = (GridScroll * 1.7 + i * 0.137) % 1.0;
+            double r0 = maxR * (0.58 + phase * 0.22);
+            double r1 = maxR * (0.92 + phase * 0.25);
+            var col = i % 2 == 0 ? accent : HsvToColor((HueTime * 90 + i * 18) % 360, 0.95, 1.0);
+            byte a = (byte)(str * (1.0 - phase * 0.45) * 115);
+            var pen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(a, col.R, col.G, col.B)), 1.2 + str * 1.6);
+            dc.DrawLine(pen, new WpfPoint(cx + Math.Cos(ang) * r0, cy + Math.Sin(ang) * r0),
+                new WpfPoint(cx + Math.Cos(ang) * r1, cy + Math.Sin(ang) * r1));
+        }
+    }
+
+    private void DrawDangerVignette(DrawingContext dc, double w, double h)
+    {
+        double beat = 0.45 + 0.55 * Math.Pow(Math.Max(0, Math.Sin(_clock.Elapsed.TotalSeconds * 5.2)), 2.0);
+        double alpha = Math.Clamp(DangerLevel * beat * 0.44, 0, 0.46);
+        byte a = (byte)(alpha * 255);
+        if (a < 4) return;
+        double band = Math.Min(w, h) * 0.13;
+        var topG = new LinearGradientBrush(WpfColor.FromArgb(a, 255, 18, 62), WpfColor.FromArgb(0, 255, 18, 62), new WpfPoint(0, 0), new WpfPoint(0, 1));
+        var botG = new LinearGradientBrush(WpfColor.FromArgb(0, 255, 18, 62), WpfColor.FromArgb(a, 255, 18, 62), new WpfPoint(0, 0), new WpfPoint(0, 1));
+        var leftG = new LinearGradientBrush(WpfColor.FromArgb(a, 255, 18, 62), WpfColor.FromArgb(0, 255, 18, 62), new WpfPoint(0, 0), new WpfPoint(1, 0));
+        var rightG = new LinearGradientBrush(WpfColor.FromArgb(0, 255, 18, 62), WpfColor.FromArgb(a, 255, 18, 62), new WpfPoint(0, 0), new WpfPoint(1, 0));
+        dc.DrawRectangle(topG, null, new Rect(0, 0, w, band));
+        dc.DrawRectangle(botG, null, new Rect(0, h - band, w, band));
+        dc.DrawRectangle(leftG, null, new Rect(0, 0, band, h));
+        dc.DrawRectangle(rightG, null, new Rect(w - band, 0, band, h));
+    }
+
+    private void DrawBorderEnergyChaser(DrawingContext dc, Rect r, WpfColor col, double fever)
+    {
+        double perim = 2 * (r.Width + r.Height);
+        for (int orb = 0; orb < 2; orb++)
+        {
+            double dist = ((_borderChasePhase + orb * 0.5) % 1.0) * perim;
+            WpfPoint pt = SampleRectPerimeter(r, dist);
+            WpfPoint tail = SampleRectPerimeter(r, (dist - 34 + perim) % perim);
+            byte a = (byte)(Math.Clamp(fever, 0.25, 1.0) * 235);
+            dc.DrawLine(new WpfPen(new SolidColorBrush(WpfColor.FromArgb((byte)(a * 0.65), col.R, col.G, col.B)), 4.5), tail, pt);
+            dc.DrawEllipse(new SolidColorBrush(WpfColor.FromArgb((byte)(a * 0.5), col.R, col.G, col.B)), null, pt, 8.5, 8.5);
+            dc.DrawEllipse(new SolidColorBrush(WpfColor.FromArgb(a, 255, 255, 255)), null, pt, 3.2, 3.2);
+        }
+    }
+
+    private static WpfPoint SampleRectPerimeter(Rect r, double d)
+    {
+        if (d <= r.Width) return new WpfPoint(r.Left + d, r.Top);
+        d -= r.Width;
+        if (d <= r.Height) return new WpfPoint(r.Right, r.Top + d);
+        d -= r.Height;
+        if (d <= r.Width) return new WpfPoint(r.Right - d, r.Bottom);
+        d -= r.Width;
+        return new WpfPoint(r.Left, r.Bottom - Math.Clamp(d, 0, r.Height));
     }
 
     private void DrawPerspectiveTunnel(DrawingContext dc, double w, double h, WpfColor gridColor, WpfColor accentColor)

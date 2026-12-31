@@ -182,6 +182,28 @@ public sealed class PuyoNeonCanvas : NeonStageBase
             avgY = sy / ev.VisibleClearedCells.Length;
         }
 
+        if (isLocal) BoostFever(0.16 + tier * 0.14);
+
+        // Escalating chain lightning arcs (3+ chain) & full rainbow pillar (5+ chain)!
+        if (ev.ChainNumber >= 3 && (!isMulti || isLocal))
+        {
+            for (int li = 0; li < Math.Min(4, ev.ChainNumber - 1); li++)
+            {
+                var p0 = new WpfPoint(rect.Left + Rng.NextDouble() * rect.Width, rect.Top);
+                var p1 = new WpfPoint(avgX + (Rng.NextDouble() - 0.5) * cell * 2, avgY + (Rng.NextDouble() - 0.5) * cell * 2);
+                Lasers.Add(new LaserLineFx { Start = p0, End = p1, Life = -li * 0.04, MaxLife = 0.44, Thickness = 3.2 + ev.ChainNumber * 0.4, Color = li % 2 == 0 ? primaryCol : secondaryCol, JaggedLightning = true, Seed = Rng.Next(1, 99999) });
+            }
+            if (ev.ChainNumber >= 5)
+            {
+                Sweeps.Add(new EnergySweepBand
+                {
+                    Rect = new Rect(rect.Left - 14, 0, rect.Width + 28, ActualHeight),
+                    Life = 0, MaxLife = 0.72,
+                    ColorA = Colors.Gold, ColorB = Colors.Magenta, Vertical = true
+                });
+            }
+        }
+
         // Cool 5-species particle choreography scaled by clear tier!
         if (!isMulti || isLocal || tier >= 3)
             SpawnCoolParticleBurst(avgX, avgY, isMulti && !isLocal ? Math.Max(1, tier - 2) : tier, primaryCol, secondaryCol, rect.Bottom, includeVortex: isLocal && (sizeTier >= 2 || ev.ChainNumber >= 2));
@@ -330,8 +352,15 @@ public sealed class PuyoNeonCanvas : NeonStageBase
         // Subtle KO death cell indicator (col 2, row 0) — pulses crimson only when stacked near top!
         int deathX = Math.Min(2, snap.Width - 1);
         bool nearTop = false;
+        int topOccupied = 0;
         for (int yy = 0; yy <= Math.Min(3, snap.Height - 1); yy++)
-            if (snap.VisibleCells[yy * snap.Width + deathX] != 0) { nearTop = true; break; }
+        {
+            if (snap.VisibleCells[yy * snap.Width + deathX] != 0) nearTop = true;
+            for (int xx = 0; xx < snap.Width; xx++)
+                if (snap.VisibleCells[yy * snap.Width + xx] != 0) topOccupied++;
+        }
+        if (isLeft && !snap.IsGameOver)
+            UpdateDangerState(nearTop ? 0.90 : Math.Clamp(topOccupied / 8.0, 0, 0.75));
 
         double dx = rect.Left + (deathX + 0.5) * cell, dy = rect.Top + 0.5 * cell;
         double xr = cell * 0.18;
@@ -562,14 +591,21 @@ public sealed class PuyoNeonCanvas : NeonStageBase
                 if (cid == 0 || cid == (byte)PuyoColor.Garbage) continue;
                 if (snap.FallingVisibleMask is not null && snap.FallingVisibleMask[y * snap.Width + x]) continue;
                 var pal = Palette.GetValueOrDefault(cid, Palette[(byte)PuyoColor.Blue]);
-                var bBrush = new SolidColorBrush(WpfColor.FromArgb(215, pal.Base.R, pal.Base.G, pal.Base.B));
+                var bBrush = new SolidColorBrush(WpfColor.FromArgb(222, pal.Base.R, pal.Base.G, pal.Base.B));
+                var hiBrush = new SolidColorBrush(WpfColor.FromArgb(125, 255, 255, 255));
 
                 if (x + 1 < snap.Width && snap.VisibleCells[y * snap.Width + x + 1] == cid
                     && (snap.FallingVisibleMask is null || !snap.FallingVisibleMask[y * snap.Width + x + 1]))
+                {
                     dc.DrawRoundedRectangle(bBrush, null, new Rect(rect.Left + (x + 0.5) * cell, rect.Top + (y + 0.24) * cell, cell, cell * 0.52), 4, 4);
+                    dc.DrawRoundedRectangle(hiBrush, null, new Rect(rect.Left + (x + 0.58) * cell, rect.Top + (y + 0.29) * cell, cell * 0.84, cell * 0.12), 2, 2);
+                }
                 if (y + 1 < snap.Height && snap.VisibleCells[(y + 1) * snap.Width + x] == cid
                     && (snap.FallingVisibleMask is null || !snap.FallingVisibleMask[(y + 1) * snap.Width + x]))
+                {
                     dc.DrawRoundedRectangle(bBrush, null, new Rect(rect.Left + (x + 0.24) * cell, rect.Top + (y + 0.5) * cell, cell * 0.52, cell), 4, 4);
+                    dc.DrawRoundedRectangle(hiBrush, null, new Rect(rect.Left + (x + 0.30) * cell, rect.Top + (y + 0.58) * cell, cell * 0.12, cell * 0.84), 2, 2);
+                }
             }
         }
     }
@@ -599,14 +635,21 @@ public sealed class PuyoNeonCanvas : NeonStageBase
     private void DrawPuyoOrbAtPixel(DrawingContext dc, double cx, double cy, double cell, byte cid, bool flashing, double squash)
     {
         if (!Sprites.TryGetValue(cid, out var bmp)) return;
-        double pulse = flashing ? (0.16 + 0.16 * Math.Sin(_pulseTime * 3.0)) : 0;
-        double sw = cell * 1.12 * (1.0 + squash + pulse);
-        double sh = cell * 1.12 * (1.0 - squash * 0.65 + pulse);
-        dc.DrawImage(bmp, new Rect(cx - sw * 0.5, cy - sh * 0.5, sw, sh));
+        // Organic soft-jelly breathing squash & stretch + pre-pop swell & tremble!
+        double jelly = Math.Sin(_pulseTime * 0.65 + (cx + cy) * 0.035) * 0.024;
+        double jitterX = flashing ? Math.Sin(_pulseTime * 11.5 + cx) * cell * 0.055 : 0;
+        double jitterY = flashing ? Math.Cos(_pulseTime * 13.0 + cy) * cell * 0.045 : 0;
+        double swell = flashing ? (0.18 + 0.16 * Math.Abs(Math.Sin(_pulseTime * 3.8))) : 0;
+        double sw = cell * 1.12 * (1.0 + squash + jelly + swell);
+        double sh = cell * 1.12 * (1.0 - squash * 0.65 - jelly + swell);
+        dc.DrawImage(bmp, new Rect(cx + jitterX - sw * 0.5, cy + jitterY - sh * 0.5, sw, sh));
         if (flashing)
         {
-            byte a = (byte)(150 + 105 * Math.Abs(Math.Sin(_pulseTime * 3.4)));
-            dc.DrawEllipse(new SolidColorBrush(WpfColor.FromArgb(a, 255, 255, 255)), null, new WpfPoint(cx, cy), sw * 0.38, sh * 0.38);
+            var pal = Palette.GetValueOrDefault(cid, Palette[(byte)PuyoColor.Blue]);
+            byte a = (byte)(155 + 100 * Math.Abs(Math.Sin(_pulseTime * 4.2)));
+            dc.DrawEllipse(new SolidColorBrush(WpfColor.FromArgb(a, 255, 255, 255)),
+                new WpfPen(new SolidColorBrush(WpfColor.FromArgb(a, pal.Neon.R, pal.Neon.G, pal.Neon.B)), 2.4),
+                new WpfPoint(cx + jitterX, cy + jitterY), sw * 0.42, sh * 0.42);
         }
     }
 

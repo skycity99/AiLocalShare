@@ -175,6 +175,11 @@ public sealed class TetrisNeonCanvas : FrameworkElement
     private double _rightChromatic;
     private double _globalScreenFlash;
     private double _rainbowFrameTimer;
+    private double _feverLevel;
+    private double _borderChasePhase;
+    private double _victoryFireworkTimer;
+    private double _victoryNextBurst;
+    private bool _wasDangerHigh;
     private double _levelShiftHue;
 
     private const int MaxSlots = 4;
@@ -399,6 +404,60 @@ public sealed class TetrisNeonCanvas : FrameworkElement
 
         _pulseIntensity = Math.Min(2.4, _pulseIntensity + pulseAdd);
         _hueBoost = Math.Min(5.0, _hueBoost + (tier * 0.75 + Math.Min(ev.Combo, 5) * 0.25) * intensity);
+        if (isLeft)
+            _feverLevel = Math.Clamp(_feverLevel + tier * 0.16 + Math.Min(ev.Combo, 6) * 0.08 + (ev.IsTSpin ? 0.28 : 0) + (ev.IsBackToBack ? 0.15 : 0), 0, 1.0);
+
+        // T-Spin purple vortex ring & starburst!
+        if (ev.IsTSpin && EnableSweepAndRings)
+        {
+            double tcx = rect.Left + rect.Width * 0.5;
+            double tcy = ev.VisibleRows.Length > 0 ? rect.Top + (ev.VisibleRows.Average() + 0.5) * cell : rect.Top + rect.Height * 0.5;
+            var tCol = WpfColor.FromRgb(205, 70, 255);
+            for (int k = 0; k < 2; k++)
+            {
+                _rings.Add(new ShockwaveRing
+                {
+                    Cx = tcx, Cy = tcy,
+                    StartRadius = cell * (0.4 + k * 0.4),
+                    EndRadius = rect.Width * (0.85 + k * 0.45),
+                    Life = -k * 0.06, MaxLife = 0.52 + k * 0.1,
+                    Thickness = 4.2, Color = k == 0 ? tCol : Colors.White
+                });
+            }
+            for (int i = 0; i < 26 && _particles.Count < MaxParticles; i++)
+            {
+                double ang = (i / 26.0) * Math.PI * 2;
+                double spd = 160 + _rng.NextDouble() * 180;
+                _particles.Add(new Particle
+                {
+                    X = tcx, Y = tcy,
+                    Vx = Math.Cos(ang) * spd, Vy = Math.Sin(ang) * spd,
+                    Size = 4.5 + _rng.NextDouble() * 3.5, Life = 0, MaxLife = 0.52,
+                    Rot = ang, RotSpeed = 10, ScaleGrow = 1.4, Color = i % 2 == 0 ? tCol : Colors.Cyan, Kind = 4
+                });
+            }
+        }
+
+        // Perfect Clear / All-Clear golden solar flare!
+        bool isPerfectClear = ev.SpecialLabel is not null &&
+            (ev.SpecialLabel.Contains("PERFECT", StringComparison.OrdinalIgnoreCase) || ev.SpecialLabel.Contains("ALL CLEAR", StringComparison.OrdinalIgnoreCase));
+        if (!isPerfectClear && isLeft && LeftSnapshotProvider?.Invoke() is { } curSnap)
+        {
+            bool empty = true;
+            for (int ci = 0; ci < curSnap.VisibleCells.Length; ci++)
+                if (curSnap.VisibleCells[ci] != 0) { empty = false; break; }
+            isPerfectClear = empty && ev.LineCount > 0;
+        }
+        if (isPerfectClear)
+        {
+            _rainbowFrameTimer = Math.Max(_rainbowFrameTimer, 2.2);
+            _feverLevel = 1.0;
+            if (!ReducedFlashing) _globalScreenFlash = Math.Min(0.85, _globalScreenFlash + 0.55);
+            double pcx = rect.Left + rect.Width * 0.5, pcy = rect.Top + rect.Height * 0.45;
+            for (int r = 0; r < 3; r++)
+                _rings.Add(new ShockwaveRing { Cx = pcx, Cy = pcy, StartRadius = 12, EndRadius = Math.Max(ActualWidth, ActualHeight) * (0.45 + r * 0.25), Life = -r * 0.06, MaxLife = 0.72, Thickness = 5.5, Color = r % 2 == 0 ? Colors.Gold : Colors.White });
+            TriggerSkillBanner(isLeft, "★ PERFECT CLEAR!! ★", Colors.Gold);
+        }
 
         if (isLeft)
         {
@@ -678,6 +737,45 @@ public sealed class TetrisNeonCanvas : FrameworkElement
         _rainbowFrameTimer = Math.Max(_rainbowFrameTimer, 0.65);
     }
 
+    public void TriggerVictoryCelebration()
+    {
+        _victoryFireworkTimer = 4.2;
+        _victoryNextBurst = 0.05;
+        _rainbowFrameTimer = Math.Max(_rainbowFrameTimer, 4.2);
+        _feverLevel = 1.0;
+    }
+
+    public void ResetEffects()
+    {
+        _feverLevel = 0;
+        _victoryFireworkTimer = 0;
+        _rainbowFrameTimer = 0;
+        _globalScreenFlash = 0;
+        _wasDangerHigh = false;
+    }
+
+    public void TriggerSlotKoShatter(int slot)
+    {
+        var rect = (PlayerCount >= 3 && slot >= 0 && slot < MaxSlots) ? _slotRects[slot] : (slot == 0 ? _leftBoardRect : _rightBoardRect);
+        if (rect.Width <= 1) return;
+        double cx = rect.Left + rect.Width * 0.5;
+        double cy = rect.Top + rect.Height * 0.5;
+        var col = WpfColor.FromRgb(255, 72, 118);
+        for (int i = 0; i < 36 && _particles.Count < MaxParticles; i++)
+        {
+            double ang = _rng.NextDouble() * Math.PI * 2;
+            double spd = 95 + _rng.NextDouble() * 290;
+            _particles.Add(new Particle
+            {
+                X = cx, Y = cy, Vx = Math.Cos(ang) * spd, Vy = Math.Sin(ang) * spd - 60,
+                Size = 4.5 + _rng.NextDouble() * 5.5, Life = 0, MaxLife = 0.55 + _rng.NextDouble() * 0.4,
+                Rot = ang, RotSpeed = (_rng.NextDouble() - 0.5) * 14, ScaleGrow = 1.5,
+                Color = i % 3 == 0 ? Colors.White : col, Kind = 4
+            });
+        }
+        _rings.Add(new ShockwaveRing { Cx = cx, Cy = cy, StartRadius = 10, EndRadius = Math.Max(rect.Width, rect.Height) * 0.85, Life = 0, MaxLife = 0.55, Thickness = 4.2, Color = col });
+    }
+
     public void TriggerShiftAnimation(bool isLeft, TetrisShiftEvent ev)
     {
         if (ev.Moves.Length == 0) return;
@@ -780,6 +878,36 @@ public sealed class TetrisNeonCanvas : FrameworkElement
                 _shards[i].Z = 1.0;
                 _shards[i].X = _rng.NextDouble() * 2.2 - 1.1;
                 _shards[i].Y = _rng.NextDouble() * 2.0 - 1.0;
+            }
+        }
+
+        // Advance fever, border chase & victory fireworks
+        _feverLevel = Math.Max(0, _feverLevel - dt * 0.13);
+        _borderChasePhase = (_borderChasePhase + dt * (0.65 + _feverLevel * 1.45)) % 1.0;
+        if (_victoryFireworkTimer > 0 && ActualWidth > 40 && ActualHeight > 40)
+        {
+            _victoryFireworkTimer -= dt;
+            _victoryNextBurst -= dt;
+            if (_victoryNextBurst <= 0)
+            {
+                _victoryNextBurst = 0.28 + _rng.NextDouble() * 0.25;
+                double fx = ActualWidth * (0.14 + _rng.NextDouble() * 0.72);
+                double fy = ActualHeight * (0.14 + _rng.NextDouble() * 0.48);
+                var c1 = HsvToColor(_rng.NextDouble() * 360, 0.95, 1.0);
+                var c2 = HsvToColor(_rng.NextDouble() * 360, 0.9, 1.0);
+                _rings.Add(new ShockwaveRing { Cx = fx, Cy = fy, StartRadius = 6, EndRadius = 105 + _rng.NextDouble() * 65, Life = 0, MaxLife = 0.55, Thickness = 3.0, Color = c1 });
+                for (int k = 0; k < 28 && _particles.Count < MaxParticles; k++)
+                {
+                    double ang = (k / 28.0) * Math.PI * 2 + _rng.NextDouble() * 0.2;
+                    double spd = 110 + _rng.NextDouble() * 240;
+                    _particles.Add(new Particle
+                    {
+                        X = fx, Y = fy, Vx = Math.Cos(ang) * spd, Vy = Math.Sin(ang) * spd - 40,
+                        Size = 3.2 + _rng.NextDouble() * 3.8, Life = 0, MaxLife = 0.65 + _rng.NextDouble() * 0.45,
+                        Rot = ang, RotSpeed = (_rng.NextDouble() - 0.5) * 12,
+                        Color = k % 3 == 0 ? Colors.Gold : (k % 2 == 0 ? c1 : c2), Kind = k % 2 == 0 ? 3 : 4
+                    });
+                }
             }
         }
 
@@ -1077,7 +1205,26 @@ public sealed class TetrisNeonCanvas : FrameworkElement
         // 12. Elastic Combo / Triple / Tetris Callouts
         DrawPopups(dc);
 
-        // 13. Supernova Screen Flash (Tetris / Triple, suppressed when ReducedFlashing)
+        // 13. Fever Speed Lines & Supernova Screen Flash (suppressed when ReducedFlashing)
+        if (_feverLevel > 0.24 && !ReducedFlashing)
+        {
+            double cx = w * 0.5, cy = h * 0.52;
+            double maxR = Math.Sqrt(cx * cx + cy * cy);
+            double str = Math.Clamp((_feverLevel - 0.24) / 0.76, 0, 1);
+            for (int i = 0; i < 24; i++)
+            {
+                double ang = (i / 24.0) * Math.PI * 2.0 + _hueTime * 0.25;
+                double phase = (_gridScroll * 1.8 + i * 0.143) % 1.0;
+                double r0 = maxR * (0.60 + phase * 0.22);
+                double r1 = maxR * (0.94 + phase * 0.24);
+                var sc = i % 2 == 0 ? frameColor : horizonColor;
+                byte sa = (byte)(str * (1.0 - phase * 0.45) * 110);
+                dc.DrawLine(new WpfPen(new SolidColorBrush(WpfColor.FromArgb(sa, sc.R, sc.G, sc.B)), 1.2 + str * 1.5),
+                    new WpfPoint(cx + Math.Cos(ang) * r0, cy + Math.Sin(ang) * r0),
+                    new WpfPoint(cx + Math.Cos(ang) * r1, cy + Math.Sin(ang) * r1));
+            }
+        }
+
         if (_globalScreenFlash > 0.01 && !ReducedFlashing)
         {
             byte fa = (byte)Math.Clamp(_globalScreenFlash * 255, 0, 170);
@@ -1495,9 +1642,54 @@ public sealed class TetrisNeonCanvas : FrameworkElement
         }
         if (hasHighStack)
         {
-            byte pulseA = (byte)(36 + Math.Abs(Math.Sin(_clock.Elapsed.TotalSeconds * 6)) * 45);
-            dc.DrawRectangle(new SolidColorBrush(WpfColor.FromArgb(pulseA, 255, 30, 65)), null,
-                new Rect(boardRect.Left, boardRect.Top, boardRect.Width, cell * 3));
+            double beat = 0.5 + 0.5 * Math.Sin(_clock.Elapsed.TotalSeconds * 6.5);
+            byte pulseA = (byte)(40 + beat * 52);
+            dc.DrawRectangle(new SolidColorBrush(WpfColor.FromArgb(pulseA, 255, 24, 65)), null,
+                new Rect(boardRect.Left, boardRect.Top, boardRect.Width, cell * 3.5));
+            if (isLeftBoard) _wasDangerHigh = true;
+        }
+        else if (isLeftBoard && _wasDangerHigh && !snap.IsGameOver)
+        {
+            _wasDangerHigh = false;
+            TriggerSkillBanner(true, "CLUTCH SAVE!", WpfColor.FromRgb(64, 255, 170));
+        }
+
+        // ZONE Time-Freeze cinematic cold-blue filter + floating frozen stardust!
+        if (snap.IsZoneActive)
+        {
+            var zoneGrad = new LinearGradientBrush(
+                WpfColor.FromArgb(52, 0, 185, 255),
+                WpfColor.FromArgb(32, 110, 60, 255),
+                new WpfPoint(0, 0), new WpfPoint(0, 1));
+            dc.DrawRectangle(zoneGrad, null, boardRect);
+            double zt = _clock.Elapsed.TotalSeconds;
+            for (int zi = 0; zi < 14; zi++)
+            {
+                double sx = boardRect.Left + ((zi * 73.1 + zt * 11.0) % Math.Max(1, boardRect.Width));
+                double sy = boardRect.Top + ((zi * 119.7 + Math.Sin(zt * 1.4 + zi) * 14.0) % Math.Max(1, boardRect.Height));
+                if (sy < boardRect.Top) sy += boardRect.Height;
+                byte sa = (byte)(120 + 115 * Math.Abs(Math.Sin(zt * 3.0 + zi)));
+                dc.DrawEllipse(new SolidColorBrush(WpfColor.FromArgb(sa, 255, 242, 155)), null, new WpfPoint(sx, sy), 2.1, 2.1);
+            }
+            dc.DrawRectangle(null, new WpfPen(new SolidColorBrush(WpfColor.FromArgb(215, 255, 224, 90)), 2.6),
+                new Rect(boardRect.Left + 2, boardRect.Top + 2, Math.Max(2, boardRect.Width - 4), Math.Max(2, boardRect.Height - 4)));
+        }
+
+        // Fever border energy chaser on player's board!
+        if (isLeftBoard && _feverLevel > 0.25 && boardRect.Width > 20 && boardRect.Height > 20)
+        {
+            double perim = 2 * (boardRect.Width + boardRect.Height);
+            for (int orb = 0; orb < 2; orb++)
+            {
+                double dist = ((_borderChasePhase + orb * 0.5) % 1.0) * perim;
+                WpfPoint pt = dist <= boardRect.Width ? new(boardRect.Left + dist, boardRect.Top)
+                    : dist <= boardRect.Width + boardRect.Height ? new(boardRect.Right, boardRect.Top + dist - boardRect.Width)
+                    : dist <= 2 * boardRect.Width + boardRect.Height ? new(boardRect.Right - (dist - boardRect.Width - boardRect.Height), boardRect.Bottom)
+                    : new(boardRect.Left, boardRect.Bottom - (dist - 2 * boardRect.Width - boardRect.Height));
+                byte ca = (byte)(_feverLevel * 235);
+                dc.DrawEllipse(new SolidColorBrush(WpfColor.FromArgb((byte)(ca * 0.5), frameColor.R, frameColor.G, frameColor.B)), null, pt, 8.5, 8.5);
+                dc.DrawEllipse(new SolidColorBrush(WpfColor.FromArgb(ca, 255, 255, 255)), null, pt, 3.2, 3.2);
+            }
         }
 
         // Render settled blocks (temporarily hidden during Shift flight animation so blocks glide cleanly!)
@@ -1645,18 +1837,32 @@ public sealed class TetrisNeonCanvas : FrameworkElement
 
         if (snap.PendingGarbage > 0)
         {
-            double barW = isCompact ? 5 : 8;
-            double barX = boardRect.Left - thick - barW - 4;
+            double barW = isCompact ? 5 : 9;
+            double jitterX = snap.PendingGarbage >= 4 ? Math.Sin(_clock.Elapsed.TotalSeconds * 42) * 1.6 : 0;
+            double barX = boardRect.Left - thick - barW - 4 + jitterX;
             double ratio = Math.Clamp(snap.PendingGarbage / 12.0, 0.08, 1.0);
             double barH = boardRect.Height * ratio;
-            dc.DrawRoundedRectangle(new SolidColorBrush(WpfColor.FromArgb(90, 255, 25, 60)), null,
+            dc.DrawRoundedRectangle(new SolidColorBrush(WpfColor.FromArgb(95, 255, 25, 60)), null,
                 new Rect(barX, boardRect.Top, barW, boardRect.Height), 3, 3);
             var gGrad = new LinearGradientBrush(
-                WpfColor.FromRgb(255, 210, 40),
-                WpfColor.FromRgb(255, 20, 70),
+                WpfColor.FromRgb(255, 224, 64),
+                WpfColor.FromRgb(255, 16, 65),
                 new WpfPoint(0, 0), new WpfPoint(0, 1));
-            dc.DrawRoundedRectangle(gGrad, new WpfPen(WpfBrushes.White, 0.6),
-                new Rect(barX, boardRect.Bottom - barH, barW, barH), 3, 3);
+            var barRect = new Rect(barX, boardRect.Bottom - barH, barW, barH);
+            dc.DrawRoundedRectangle(gGrad, new WpfPen(WpfBrushes.White, snap.PendingGarbage >= 4 ? 1.2 : 0.6), barRect, 3, 3);
+
+            // Animated rising magma bubbles inside liquid garbage gauge!
+            if (barH > 14 && !isCompact)
+            {
+                double bt = _clock.Elapsed.TotalSeconds * 1.8;
+                for (int bi = 0; bi < 3; bi++)
+                {
+                    double bf = (bt + bi * 0.33) % 1.0;
+                    double by = boardRect.Bottom - bf * (barH - 4) - 2;
+                    dc.DrawEllipse(new SolidColorBrush(WpfColor.FromArgb((byte)((1.0 - bf) * 210), 255, 255, 210)), null,
+                        new WpfPoint(barX + barW * (0.35 + (bi % 2) * 0.3), by), 1.8, 1.8);
+                }
+            }
 
             var gText = CreateText($"+{snap.PendingGarbage}", isCompact ? 9 : 11, WpfBrushes.White, MonoTypeface);
             dc.DrawText(gText, new WpfPoint(barX - (gText.Width - barW) * 0.5, Math.Max(boardRect.Top - 2, boardRect.Bottom - barH - 16)));
@@ -1716,10 +1922,36 @@ public sealed class TetrisNeonCanvas : FrameworkElement
             string label = !string.IsNullOrEmpty(statusOverlay)
                 ? statusOverlay
                 : snap.IsGameOver ? "GAME OVER" : "PAUSED";
-            dc.DrawRectangle(new SolidColorBrush(WpfColor.FromArgb(165, 5, 5, 16)), null, boardRect);
-            var overCol = label.Contains("WIN", StringComparison.OrdinalIgnoreCase) || label.Contains("勝")
+            bool isWin = label.Contains("WIN", StringComparison.OrdinalIgnoreCase) || label.Contains("勝") || label.Contains("#1");
+            bool isPausedLbl = label.Contains("PAUS", StringComparison.OrdinalIgnoreCase) || label.Contains("暫停");
+            bool isKo = !isWin && !isPausedLbl;
+            dc.DrawRectangle(new SolidColorBrush(WpfColor.FromArgb(isKo ? (byte)190 : (byte)160, 5, 5, 16)), null, boardRect);
+            if (isKo)
+            {
+                double cx = boardRect.Left + boardRect.Width * 0.5, cy = boardRect.Top + boardRect.Height * 0.46;
+                double maxR = Math.Sqrt(boardRect.Width * boardRect.Width + boardRect.Height * boardRect.Height) * 0.55;
+                var clip = new RectangleGeometry(boardRect); clip.Freeze();
+                dc.PushClip(clip);
+                var gPen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(110, 255, 65, 105)), 3.0);
+                var cPen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(185, 255, 235, 245)), 1.0);
+                double[] angs = [0.25, 0.92, 1.62, 2.34, 3.05, 3.78, 4.48, 5.22, 5.88];
+                for (int i = 0; i < angs.Length; i++)
+                {
+                    var p0 = new WpfPoint(cx, cy);
+                    for (int seg = 1; seg <= 3; seg++)
+                    {
+                        double a = angs[i] + ((i * 29 + seg * 17) % 9 - 4) * 0.04;
+                        var p1 = new WpfPoint(cx + Math.Cos(a) * maxR * 0.34 * seg, cy + Math.Sin(a) * maxR * 0.34 * seg);
+                        dc.DrawLine(gPen, p0, p1);
+                        dc.DrawLine(cPen, p0, p1);
+                        p0 = p1;
+                    }
+                }
+                dc.Pop();
+            }
+            var overCol = isWin
                 ? WpfColor.FromRgb(56, 255, 130)
-                : label.Contains("PAUS", StringComparison.OrdinalIgnoreCase) || label.Contains("暫停")
+                : isPausedLbl
                     ? accentColor
                     : WpfColor.FromRgb(255, 65, 95);
             DrawCenterBadge(dc, boardRect.Left + boardRect.Width * 0.5, boardRect.Top + boardRect.Height * 0.5,

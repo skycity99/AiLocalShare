@@ -66,6 +66,9 @@ internal static class Program
         await RunTestAsync("40. [Games-Snake] Mega Arenas (80x45/100x50), Multi-Snake, BumperRam Physics & Tail-Chop, AI & SQLite", TestSnakeEngineAndAi);
         await RunTestAsync("41. [Games-2048] Deterministic Seed, Merge/Ice Attack & Melt, Undo, Expectimax AI & SQLite", TestGame2048EngineAndAi);
         await RunTestAsync("42. [Games-4P-LAN] Host-Relayed 4-Peer Room, Seq Guard, Delta Sync, Coalescing, Attack Authority & KO", TestGamePvp4PlayerLanAsync);
+        await RunTestAsync("43. [Games-Regressions] Multi-Slot Coalescing, Keyframe Guard, FIFO Events, Rematch Reset, Snake KO & Perfect Clear", TestGameMultiplayerRegressionsAsync);
+        await RunTestAsync("44. [Games-6Game-E2E] Headless 6-Game LAN Multiplayer E2E (4P Tetris/Puyo/Columns/Snake + 1v1 2048/Gomoku)", TestAllSixGamesMultiplayerEndToEndAsync);
+        await RunTestAsync("45. [Games-Snake360] FreeAngle360 Respawn Safety, Tail-Chop Sync, Knockback Shift, Invincible Bounce & Interp", TestSnakeFreeAngle360Mechanics);
 
         Console.WriteLine();
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
@@ -3108,6 +3111,23 @@ internal static class Program
             "Default Snake treasure rates must be 60% density and 160% special rate");
         Assert(defRate.TargetOrbCount < 25, $"Default 60% density on 80x45 should stay well below 25 orbs (got {defRate.TargetOrbCount})");
 
+        // Verify 360° FreeAngle mode: non-orthogonal movement, rudder steering, no self-collision & AI
+        var freeEng = new SnakeEngine(new SnakeConfig(80, 45, AiSnakeCount: 2, WrapWalls: true, EnablePortals: false, Seed: 888, MovementMode: SnakeMovementMode.FreeAngle360), TetrisAiDifficulty.Medium);
+        var f0 = freeEng.CreateSnapshot().Snakes[0];
+        Assert(f0.IsFreeAngle && f0.BodyFloatXY is { Length: >= 12 }, "FreeAngle360 must expose IsFreeAngle and continuous BodyFloatXY");
+        double targetRad = 37.0 * Math.PI / 180.0;
+        freeEng.SetTargetHeading(1, targetRad);
+        for (int i = 0; i < 20; i++) freeEng.Tick(20);
+        var f1 = freeEng.CreateSnapshot().Snakes[0];
+        Assert(f1.IsAlive && f1.BodyFloatXY![0] > f0.BodyFloatXY![0] + 0.5f && f1.BodyFloatXY[1] > f0.BodyFloatXY[1] + 0.5f,
+            "FreeAngle360 snake must advance smoothly along diagonal 37° heading");
+        double hBeforeRudder = f1.HeadingRad;
+        freeEng.SetRudderSteer(1, +1);
+        for (int i = 0; i < 25; i++) freeEng.Tick(25); // tight circle — must NOT self-collide!
+        var f2 = freeEng.CreateSnapshot().Snakes[0];
+        Assert(f2.IsAlive && Math.Abs(f2.HeadingRad - hBeforeRudder) > 0.2,
+            "FreeAngle360 rudder turning must steer smoothly without self-collision");
+
         // Verify 4-player LAN Snake modes (2H+2AI and 4H with named players & independent direction queuing)
         var s2h2ai = new SnakeEngine(new SnakeConfig(80, 45, AiSnakeCount: 2, WrapWalls: true, EnablePortals: true, Seed: 4444, HumanCount: 2, PlayerNames: ["HostA", "PeerB"]), TetrisAiDifficulty.Hard);
         var s2Snap = s2h2ai.CreateSnapshot();
@@ -3292,5 +3312,477 @@ internal static class Program
             Assert(store.GetGameStats("Game2048", 5).AiWins == 1, "2048 5x5 AI win recorded");
         }
         finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    private static async Task TestGameMultiplayerRegressionsAsync()
+    {
+        string dirA = Path.Combine(Path.GetTempPath(), "ails_test_regA_" + Guid.NewGuid().ToString("N"));
+        string dirB = Path.Combine(Path.GetTempPath(), "ails_test_regB_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var svcA = new SettingsService(dirA); var sA = svcA.Load();
+            sA.DisplayName = "RegHost"; sA.DiscoveryPort = 0; sA.TcpListenPort = 0; sA.UdpTransportPort = 0; sA.MediaUdpPort = 0; sA.MediaTcpPort = 0;
+            sA.EnableEncryption = true; sA.EnableDebugLog = false; svcA.Save(sA);
+
+            var svcB = new SettingsService(dirB); var sB = svcB.Load();
+            sB.DisplayName = "RegClient"; sB.DiscoveryPort = 0; sB.TcpListenPort = 0; sB.UdpTransportPort = 0; sB.MediaUdpPort = 0; sB.MediaTcpPort = 0;
+            sB.EnableEncryption = true; sB.EnableDebugLog = false; svcB.Save(sB);
+
+            using var engA = new LanMessengerEngine(svcA);
+            using var engB = new LanMessengerEngine(svcB);
+            engA.Start(); engB.Start();
+
+            var mB = engA.AddManualPeer("127.0.0.1", engB.BoundTcpPort, engB.BoundUdpTransportPort);
+            var cB = await engA.ConnectPeerAsync(mB.DeviceId);
+
+            // 1. Multi-slot coalescing non-overwrite: interleaved slots 0, 1, 2, 3 to SAME peer must ALL reach final Seq=25!
+            var slotMaxSeq = new uint[4];
+            var all4Done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            engB.GameStateSyncReceived += (_, p) =>
+            {
+                if (p.MatchId != "m-multislot" || p.SlotIndex >= 4) return;
+                lock (slotMaxSeq)
+                {
+                    if (p.Seq > slotMaxSeq[p.SlotIndex]) slotMaxSeq[p.SlotIndex] = p.Seq;
+                    if (slotMaxSeq[0] == 25 && slotMaxSeq[1] == 25 && slotMaxSeq[2] == 25 && slotMaxSeq[3] == 25)
+                        all4Done.TrySetResult(true);
+                }
+            };
+            for (uint seq = 1; seq <= 25; seq++)
+            {
+                for (byte slot = 0; slot < 4; slot++)
+                {
+                    engA.SendGameStateSync(cB.DeviceId, new GameStateSyncPayload
+                    {
+                        MatchId = "m-multislot", Seq = seq, SlotIndex = slot, BoardChanged = false, Width = 10, Height = 20, Score = (int)(slot * 1000 + seq)
+                    });
+                }
+            }
+            await all4Done.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(slotMaxSeq.All(x => x == 25), $"All 4 slots must reach Seq=25 without overwriting each other (got {string.Join(',', slotMaxSeq)})");
+
+            // 2. Keyframe preservation: BoardChanged=true at Seq=1 followed immediately by Seq=2..20 BoardChanged=false
+            //    must NEVER drop the Keyframe, allowing GameRoomCoordinator to reconstruct the board cleanly!
+            var rxCoord = new GameRoomCoordinator();
+            rxCoord.ResetAsHost("r-kf", "m-kf", engA.Settings.DeviceId, "Host");
+            byte[]? reconstructed = null;
+            bool sawKeyframe = false;
+            var kfDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            engB.GameStateSyncReceived += (_, p) =>
+            {
+                if (p.MatchId != "m-kf") return;
+                if (p.BoardChanged && !string.IsNullOrEmpty(p.CellsBase64)) sawKeyframe = true;
+                if (rxCoord.TryApplyStateSync(p, out var cells, out byte[]? _) && cells is not null)
+                    reconstructed = cells;
+                if (p.Seq == 20) kfDone.TrySetResult(true);
+            };
+            var kfBoard = new byte[200];
+            kfBoard[195] = (byte)TetrominoKind.T;
+            engA.SendGameStateSync(cB.DeviceId, new GameStateSyncPayload
+            {
+                MatchId = "m-kf", Seq = 1, SlotIndex = 1, BoardChanged = true, Width = 10, Height = 20, CellsBase64 = Convert.ToBase64String(kfBoard)
+            });
+            for (uint seq = 2; seq <= 20; seq++)
+            {
+                engA.SendGameStateSync(cB.DeviceId, new GameStateSyncPayload
+                {
+                    MatchId = "m-kf", Seq = seq, SlotIndex = 1, BoardChanged = false, Width = 10, Height = 20, CellsBase64 = null, Score = (int)seq * 10
+                });
+            }
+            await kfDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(sawKeyframe && reconstructed is not null && reconstructed[195] == (byte)TetrominoKind.T,
+                "Pending BoardChanged=true keyframe must never be overwritten by trailing delta frames");
+
+            // 3. Strict FIFO ordering for rapid GameEvents (50 consecutive SnakeDir values 0..49)
+            var rxEventVals = new List<int>(50);
+            var fifoDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            engB.GameEventReceived += (_, ev) =>
+            {
+                if (ev.MatchId != "m-fifo" || ev.EventType != "SnakeDir") return;
+                lock (rxEventVals)
+                {
+                    rxEventVals.Add(ev.Value);
+                    if (rxEventVals.Count == 50) fifoDone.TrySetResult(true);
+                }
+            };
+            for (int v = 0; v < 50; v++)
+                engA.SendGameEvent(cB.DeviceId, new GameEventPayload { MatchId = "m-fifo", EventType = "SnakeDir", Value = v });
+            await fifoDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            for (int v = 0; v < 50; v++)
+                Assert(rxEventVals[v] == v, $"Rapid GameEvents must arrive in strict FIFO order (expected {v}, got {rxEventVals[v]})");
+
+            // 4. GameRoomCoordinator.ResetRanksForRematch resets MatchId, ranks, Seq, cached boards & AttackId dedupe
+            rxCoord.SetSlot(1, engB.Settings.DeviceId, "Client", isAi: false, 0, "Ready");
+            Assert(rxCoord.TryRecordAttackId("dup-1") && !rxCoord.TryRecordAttackId("dup-1"), "AttackId dedup active");
+            Assert(rxCoord.MarkEliminated(1, "KO", out int r1, out int w1) && r1 == 2 && w1 == 0, "KO sets rank #2 and winner #1");
+            rxCoord.ResetRanksForRematch("m-rematch-2");
+            Assert(rxCoord.MatchId == "m-rematch-2", "Rematch must update Room.MatchId");
+            Assert(rxCoord.GetSlotRank(0) == 0 && rxCoord.GetSlotRank(1) == 0 && rxCoord.GetSlotState(1) == "Ready", "Rematch must restore KO slots to Ready with Rank 0");
+            Assert(rxCoord.TryRecordAttackId("dup-1"), "Rematch must clear AttackId dedupe set");
+            Assert(!rxCoord.TryApplyStateSync(new GameStateSyncPayload { MatchId = "m-rematch-2", Seq = 1, SlotIndex = 1, BoardChanged = false }, out _, out _),
+                "After rematch reset, delta without prior keyframe must be rejected until fresh full board arrives");
+            Assert(rxCoord.TryApplyStateSync(new GameStateSyncPayload { MatchId = "m-rematch-2", Seq = 1, SlotIndex = 1, BoardChanged = true, CellsBase64 = Convert.ToBase64String(kfBoard) }, out var remCells, out _) && remCells![195] == (byte)TetrominoKind.T,
+                "After rematch reset, fresh Seq=1 full keyframe must be accepted");
+
+            // 5. SnakeEngine.EliminateSnake clears disconnected player's snake & concludes 2H match
+            var snake = new SnakeEngine(new SnakeConfig(48, 28, AiSnakeCount: 0, Seed: 7777, HumanCount: 2, HumanLives: 3));
+            bool snakeEnded = false;
+            snake.GameEnded += () => snakeEnded = true;
+            Assert(snake.CreateSnapshot().AliveCount == 2, "2 human snakes start alive");
+            snake.EliminateSnake(2, "Left");
+            var snakeAfter = snake.CreateSnapshot();
+            Assert(snakeEnded && snakeAfter.IsGameOver && snakeAfter.WinnerSnakeId == 1,
+                $"Eliminating disconnected snake 2 must end 2H match with WinnerSnakeId=1 (ended={snakeEnded}, winner={snakeAfter.WinnerSnakeId})");
+            Assert(!snakeAfter.Snakes.First(s => s.Id == 2).IsAlive, "Eliminated snake must be dead");
+
+            // 6. TetrisEngine IsGridEmpty() + GameMultiplayerPolicy invariants
+            var tet = new TetrisEngine(new TetrisConfig(Width: 10, Height: 20, Seed: 12345, EnableSkillsAndZone: true));
+            Assert(tet.IsGridEmpty(), "Fresh Tetris grid must be empty");
+            tet.HardDrop();
+            Assert(!tet.IsGridEmpty(), "Grid must not be empty after HardDrop");
+            tet.Reset(12345);
+            Assert(tet.IsGridEmpty(), "Grid must be empty again after Reset");
+
+            Assert(GameMultiplayerPolicy.SupportsMultiPeerRoom(GameKind.Tetris)
+                && GameMultiplayerPolicy.SupportsMultiPeerRoom(GameKind.Puyo)
+                && GameMultiplayerPolicy.SupportsMultiPeerRoom(GameKind.Columns)
+                && GameMultiplayerPolicy.SupportsMultiPeerRoom(GameKind.Snake), "4 games support multi-peer rooms");
+            Assert(!GameMultiplayerPolicy.SupportsMultiPeerRoom(GameKind.Gomoku)
+                && !GameMultiplayerPolicy.SupportsMultiPeerRoom(GameKind.Game2048), "Gomoku & 2048 must be strictly 1v1");
+            Assert(GameMultiplayerPolicy.ResolveGomokuExtraHostIsBlack(true, forRecipient: false)
+                && !GameMultiplayerPolicy.ResolveGomokuExtraHostIsBlack(true, forRecipient: true)
+                && !GameMultiplayerPolicy.NextRematchLocalIsBlack(true), "Gomoku color assignment & rematch swap must alternate cleanly");
+            Assert(GameMultiplayerPolicy.Evaluate2048RemoteFlags(true, false) == MatchEndAction.LocalLose
+                && GameMultiplayerPolicy.Evaluate2048RemoteFlags(false, true) == MatchEndAction.LocalWin, "2048 remote win/loss flags");
+        }
+        finally
+        {
+            SqliteDatabaseStoreCleanup(dirA);
+            SqliteDatabaseStoreCleanup(dirB);
+        }
+    }
+
+    private static async Task TestAllSixGamesMultiplayerEndToEndAsync()
+    {
+        var dirs = Enumerable.Range(0, 3).Select(i => Path.Combine(Path.GetTempPath(), $"ails_e2e_{i}_{Guid.NewGuid():N}")).ToArray();
+        var engines = new List<LanMessengerEngine>();
+        var sessions = new List<GameMatchSession>();
+        try
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                var svc = new SettingsService(dirs[i]);
+                var st = svc.Load();
+                st.DisplayName = i == 0 ? "HostA" : (i == 1 ? "ClientB" : "ClientC");
+                st.DiscoveryPort = 0; st.TcpListenPort = 0; st.UdpTransportPort = 0; st.MediaUdpPort = 0; st.MediaTcpPort = 0;
+                st.EnableEncryption = true; st.EnableDebugLog = false;
+                svc.Save(st);
+                var eng = new LanMessengerEngine(svc);
+                eng.Start();
+                engines.Add(eng);
+                sessions.Add(new GameMatchSession(eng));
+            }
+
+            var (engA, engB, engC) = (engines[0], engines[1], engines[2]);
+            var (sesA, sesB, sesC) = (sessions[0], sessions[1], sessions[2]);
+            var cB = await engA.ConnectPeerAsync(engA.AddManualPeer("127.0.0.1", engB.BoundTcpPort, engB.BoundUdpTransportPort).DeviceId);
+            var cC = await engA.ConnectPeerAsync(engA.AddManualPeer("127.0.0.1", engC.BoundTcpPort, engC.BoundUdpTransportPort).DeviceId);
+            var peers = new List<(string, string)> { (cB.DeviceId, "ClientB"), (cC.DeviceId, "ClientC") };
+
+            static async Task WaitUntilAsync(Func<bool> cond, string failMsg, int timeoutMs = 4000)
+            {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                while (!cond())
+                {
+                    if (sw.ElapsedMilliseconds > timeoutMs) throw new Exception("Timeout: " + failMsg);
+                    await Task.Delay(15);
+                }
+            }
+
+            // === 1. TETRIS 4P (3H + 1AI): Skill route, Shift relay, Attack broadcast to all, KO->WIN ends ALL spectators, Room Rematch ===
+            await sesA.CreateMatchAsHostAsync(GameKind.Tetris, peers, GameGarbageMode.Colored, GameAttackTargetMode.All, addAiIfSpace: true);
+            await WaitUntilAsync(() => sesA.Room.ReadyParticipantCount() == 4, "Tetris 4P room should have 4 ready (3H+1AI)");
+            await sesA.StartRoomMatchAsHostAsync();
+            await WaitUntilAsync(() => sesB.MatchId == sesA.MatchId && sesC.MatchId == sesA.MatchId, "All clients started Tetris match");
+
+            // Client B fires Skill -> Host routes to Host A & Client C!
+            sesB.SendLocalEvent("Skill", (int)GameSkillKind.SpeedSpike);
+            await WaitUntilAsync(() => sesA.ReceivedEvents.Any(e => e.EventType == "Skill" && e.SlotIndex == 0)
+                && sesC.ReceivedEvents.Any(e => e.EventType == "Skill" && e.SlotIndex == 2),
+                "Host must route Client B's Skill to both Host A and Client C");
+
+            // Client B fires Shift -> Host relays to Client C!
+            sesB.SendLocalEvent("Shift", 0, "{\"Moves\":[]}");
+            await WaitUntilAsync(() => sesC.ReceivedEvents.Any(e => e.EventType == "Shift" && e.SlotIndex == 1),
+                "Host must relay Client B's Shift event to Client C");
+
+            // Client B fires Attack -> Client C must see attacks targeting Host (Slot 0) AND Client C (Slot 2)!
+            sesB.SendLocalAttack(4, "e2e-tet-atk");
+            await WaitUntilAsync(() => sesC.ReceivedAttacks.Any(a => a.TargetSlot == 0 && a.FromSlot == 1)
+                && sesC.ReceivedAttacks.Any(a => a.TargetSlot == 2 && a.FromSlot == 1),
+                "All clients must receive attack beams even when target is Host");
+
+            // Client C KO (#4) -> spectating (not ended yet); then B KO (#3) and AI KO (#2) -> A wins -> C MUST ALSO END!
+            sesC.ReportLocalEliminated();
+            await WaitUntilAsync(() => sesC.IsSpectatingKo && sesC.LocalRank == 4 && !sesC.IsEnded,
+                "Early KO client C must enter spectating state with rank #4");
+            sesB.ReportLocalEliminated();
+            await WaitUntilAsync(() => sesB.IsSpectatingKo && sesB.LocalRank == 3, "Client B must get rank #3");
+            // Host eliminates AI slot 3 -> match ends with Host A winner (#1)
+            sesA.Room.MarkEliminated(3, "KO", out _, out _);
+            // Trigger final WIN broadcast via Host elimination helper by creating fresh 3H elimination:
+            // Actually let's test full Rematch + clean 3H elimination where Host drives every KO!
+            await sesA.RematchAsHostAsync();
+            await WaitUntilAsync(() => sesB.MatchId == sesA.MatchId && sesC.MatchId == sesA.MatchId && !sesB.IsEnded && !sesC.IsEnded,
+                "Multi-peer Room Rematch must transition all clients cleanly to new MatchId");
+            // Send fresh Seq=1 full boards after rematch
+            var remBoard = new byte[200]; remBoard[190] = (byte)TetrominoKind.O;
+            sesB.SendLocalBoard(remBoard, 10, 20, forceFull: false, score: 500);
+            await WaitUntilAsync(() => sesC.ReconstructedBoards.TryGetValue(1, out var rb) && rb[190] == (byte)TetrominoKind.O,
+                "Post-rematch fresh Seq=1 keyframe from B must relay and reconstruct on C");
+
+            // === 2. PUYO 3P (Classic GarbageMode + PuyoPop relay + KO->WIN ending KO'd spectator) ===
+            await sesA.CreateMatchAsHostAsync(GameKind.Puyo, peers, GameGarbageMode.Classic, GameAttackTargetMode.All, addAiIfSpace: false);
+            await WaitUntilAsync(() => sesA.Room.ReadyParticipantCount() == 3, "Puyo 3P ready");
+            await sesA.StartRoomMatchAsHostAsync();
+            await WaitUntilAsync(() => sesB.MatchId == sesA.MatchId && sesC.MatchId == sesA.MatchId, "Puyo 3P started");
+            Assert(sesA.ActiveGarbageMode == GameGarbageMode.Classic && sesB.ActiveGarbageMode == GameGarbageMode.Classic && sesC.ActiveGarbageMode == GameGarbageMode.Classic,
+                "Puyo PvP must preserve Classic GarbageMode on Host and all Clients");
+            sesB.SendLocalEvent("PuyoPop", 3);
+            await WaitUntilAsync(() => sesC.ReceivedEvents.Any(e => e.EventType == "PuyoPop" && e.SlotIndex == 1 && e.Value == 3),
+                "Host must relay PuyoPop with SlotIndex to Client C");
+            sesC.ReportLocalEliminated();
+            await WaitUntilAsync(() => sesC.IsSpectatingKo && sesC.LocalRank == 3 && !sesC.IsEnded, "Puyo C spectates at #3");
+            sesB.ReportLocalEliminated();
+            await WaitUntilAsync(() => sesA.IsEnded && sesA.LocalWon == true && sesB.IsEnded && sesB.LocalWon == false && sesC.IsEnded && sesC.LocalWon == false,
+                "When final opponent B is KO'd, Host A wins AND already-KO'd spectator C MUST transition to IsEnded=true");
+
+            // === 3. COLUMNS 3P (Classic GarbageMode + ColumnsClear relay) ===
+            await sesA.CreateMatchAsHostAsync(GameKind.Columns, peers, GameGarbageMode.Classic, GameAttackTargetMode.TopScore, addAiIfSpace: false);
+            await WaitUntilAsync(() => sesA.Room.ReadyParticipantCount() == 3, "Columns 3P ready");
+            await sesA.StartRoomMatchAsHostAsync();
+            await WaitUntilAsync(() => sesB.MatchId == sesA.MatchId && sesC.MatchId == sesA.MatchId, "Columns 3P started");
+            Assert(sesB.ActiveGarbageMode == GameGarbageMode.Classic, "Columns PvP must preserve Classic GarbageMode");
+            sesB.SendLocalEvent("ColumnsClear", 2);
+            await WaitUntilAsync(() => sesC.ReceivedEvents.Any(e => e.EventType == "ColumnsClear" && e.SlotIndex == 1 && e.Value == 2),
+                "Host must relay ColumnsClear to Client C");
+
+            // === 4. SNAKE 3P (SnakeSpeed broadcast to ALL clients + Leave elimination) ===
+            await sesA.CreateMatchAsHostAsync(GameKind.Snake, peers, GameGarbageMode.Colored, GameAttackTargetMode.All, addAiIfSpace: false);
+            await WaitUntilAsync(() => sesA.Room.ReadyParticipantCount() == 3, "Snake 3P ready");
+            await sesA.StartRoomMatchAsHostAsync();
+            await WaitUntilAsync(() => sesB.MatchId == sesA.MatchId && sesC.MatchId == sesA.MatchId, "Snake 3P started");
+            sesA.SendLocalEvent("SnakeSpeed", 180);
+            await WaitUntilAsync(() => sesB.ReceivedEvents.Any(e => e.EventType == "SnakeSpeed" && e.Value == 180)
+                && sesC.ReceivedEvents.Any(e => e.EventType == "SnakeSpeed" && e.Value == 180),
+                "Host SnakeSpeed update must reach ALL clients (both B and C)");
+            engB.SendGameLeave(engA.Settings.DeviceId, new GameLeavePayload { MatchId = sesA.MatchId, RoomId = sesA.RoomId, SlotIndex = 1, Reason = "Left" });
+            await WaitUntilAsync(() => sesA.Room.GetSlotState(1) == "Left", "Snake client leave must mark slot Left on Host");
+
+            // === 5. 2048 1v1 (Strict 1v1 guard even when 2 peers passed + Reached2048 ends opponent!) ===
+            await sesA.CreateMatchAsHostAsync(GameKind.Game2048, peers);
+            Assert(!sesA.IsMultiPeerRoom, "2048 must enforce strict 1v1 even if multiple peers were selected");
+            await sesA.StartRoomMatchAsHostAsync();
+            await WaitUntilAsync(() => sesB.MatchId == sesA.MatchId && !sesB.IsMultiPeerRoom, "2048 1v1 started on B");
+            sesA.Report2048Reached();
+            await WaitUntilAsync(() => sesB.IsEnded && sesB.LocalWon == false,
+                "When Host reaches 2048, opponent B must immediately end match as loser");
+
+            // === 6. GOMOKU 1v1 (Strict 1v1 guard + GomokuMove + Opponent Leave wins!) ===
+            await sesA.CreateMatchAsHostAsync(GameKind.Gomoku, peers);
+            Assert(!sesA.IsMultiPeerRoom, "Gomoku must enforce strict 1v1 even if multiple peers were selected");
+            await sesA.StartRoomMatchAsHostAsync();
+            await WaitUntilAsync(() => sesB.MatchId == sesA.MatchId && !sesB.IsMultiPeerRoom, "Gomoku 1v1 started on B");
+            sesA.SendLocalEvent("GomokuMove", 0, "{\"X\":7,\"Y\":7,\"Stone\":1}");
+            await WaitUntilAsync(() => sesB.ReceivedEvents.Any(e => e.EventType == "GomokuMove"), "GomokuMove delivered to B");
+            engB.SendGameLeave(engA.Settings.DeviceId, new GameLeavePayload { MatchId = sesA.MatchId, Reason = "Left" });
+            await WaitUntilAsync(() => sesA.IsEnded && sesA.LocalWon == true, "Gomoku opponent leave must end match with local win");
+        }
+        finally
+        {
+            foreach (var s in sessions) s.Dispose();
+            foreach (var e in engines) e.Dispose();
+            foreach (var d in dirs) SqliteDatabaseStoreCleanup(d);
+        }
+    }
+
+    private static void TestSnakeFreeAngle360Mechanics()
+    {
+        // 1. Diagonal continuous movement, single-pass BodyFloatXY/PrevBodyFloatXY & ComputeFloatInterpT
+        var eng = new SnakeEngine(new SnakeConfig(
+            Width: 60, Height: 36, AiSnakeCount: 0, WrapWalls: false, EnablePortals: false,
+            StartLevel: 1, Seed: 7771, HumanLives: 3, SpeedMultiplier: 1.5,
+            MovementMode: SnakeMovementMode.FreeAngle360));
+        eng.SetTargetHeading(1, Math.PI / 4.0);
+        for (int i = 0; i < 15; i++) eng.Tick(16.0);
+        var snap1 = eng.CreateSnapshot();
+        var p1 = snap1.Snakes.First(s => s.Id == 1);
+        Assert(p1.IsFreeAngle && p1.BodyFloatXY is not null && p1.BodyFloatXY.Length == p1.Body.Length * 2,
+            "360° snapshot must provide matching BodyFloatXY");
+        Assert(p1.PrevBodyFloatXY is not null && p1.FloatInterpWindowMs > 1.0,
+            "360° snapshot must populate PrevBodyFloatXY and FloatInterpWindowMs for sub-frame interpolation");
+        long midTs = snap1.SnapshotTimestamp + (long)(System.Diagnostics.Stopwatch.Frequency * 0.008);
+        double interpT = SnakeEngine.ComputeFloatInterpT(p1, snap1.SnapshotTimestamp, midTs);
+        Assert(interpT is > 0.2 and < 0.9, $"ComputeFloatInterpT should interpolate smoothly, got {interpT:0.00}");
+
+        // 2. Rudder steering turns continuously then holds when released
+        double headingBefore = p1.HeadingRad;
+        eng.SetRudderSteer(1, +1);
+        for (int i = 0; i < 10; i++) eng.Tick(16.0);
+        double headingAfterTurn = eng.CreateSnapshot().Snakes.First(s => s.Id == 1).HeadingRad;
+        Assert(Math.Abs(headingAfterTurn - headingBefore) > 0.5, "Rudder steer +1 must rotate snake heading");
+        eng.SetRudderSteer(1, 0);
+        for (int i = 0; i < 5; i++) eng.Tick(16.0);
+        double headingAfterStop = eng.CreateSnapshot().Snakes.First(s => s.Id == 1).HeadingRad;
+        Assert(Math.Abs(headingAfterStop - headingAfterTurn) < 0.01, "Releasing rudder steer (0) must hold heading steady");
+
+        // 3. Respawn safety: crashing into wall loses 1 life and MUST NOT enter an instant-death loop!
+        int lifeLostCount = 0;
+        eng.SnakeLifeLost += _ => lifeLostCount++;
+        eng.SetTargetHeading(1, 0.0); // Straight East into right wall
+        for (int i = 0; i < 400 && lifeLostCount == 0; i++) eng.Tick(16.0);
+        Assert(lifeLostCount == 1, $"Expected 1 wall life loss, got {lifeLostCount}");
+        var afterHit = eng.CreateSnapshot().Snakes.First(s => s.Id == 1);
+        Assert(afterHit.IsAlive && afterHit.Lives == 2 && afterHit.BodyFloatXY is not null && afterHit.BodyFloatXY[0] < 54f,
+            "Respawn must reset 360° HeadX/BodyFloatXY away from the wall");
+
+        // Advance past 0.5s RespawnFreezeSec and keep ticking -> must NOT teleport back to right wall or lose more lives!
+        for (int i = 0; i < 60; i++) eng.Tick(16.0);
+        var afterFreeze = eng.CreateSnapshot().Snakes.First(s => s.Id == 1);
+        Assert(afterFreeze.IsAlive && afterFreeze.Lives == 2 && lifeLostCount == 1,
+            $"After respawn freeze ends, snake must stay alive with 2 lives (got lives={afterFreeze.Lives}, lost={lifeLostCount})");
+
+        // 4. Invincible wall bounce: while InvincibleSec > 0, driving into top wall must bounce inward, not die
+        var invEng = new SnakeEngine(new SnakeConfig(
+            Width: 28, Height: 18, AiSnakeCount: 0, WrapWalls: false, EnablePortals: false,
+            StartLevel: 3, Seed: 7772, HumanLives: 3, SpeedMultiplier: 2.5,
+            MovementMode: SnakeMovementMode.FreeAngle360));
+        int invLost = 0;
+        invEng.SnakeLifeLost += _ => invLost++;
+        invEng.SetTargetHeading(1, 0.0);
+        for (int i = 0; i < 300 && invLost == 0; i++) invEng.Tick(16.0);
+        Assert(invLost == 1, "Initial wall hit grants 2.5s invincibility");
+        // Burn 0.52s respawn freeze, then immediately drive hard into top wall while InvincibleSec > 0
+        for (int i = 0; i < 35; i++) invEng.Tick(16.0);
+        invEng.SetTargetHeading(1, -Math.PI / 2.0);
+        for (int i = 0; i < 70; i++) invEng.Tick(16.0);
+        var invSnake = invEng.CreateSnapshot().Snakes.First(s => s.Id == 1);
+        Assert(invSnake.IsAlive && invSnake.Lives == 2 && invLost == 1,
+            "Invincible 360° snake must bounce off walls safely instead of dying");
+
+        // 5. TailScissors tail-chop must permanently reduce TargetLength (must NOT regrow next frame!)
+        var cutEng = new SnakeEngine(new SnakeConfig(
+            Width: 64, Height: 36, AiSnakeCount: 0, WrapWalls: true, EnablePortals: false,
+            StartLevel: 1, Seed: 7773, HumanLives: 3, SpeedMultiplier: 1.2,
+            MovementMode: SnakeMovementMode.FreeAngle360));
+        cutEng.SetTargetHeading(1, 0.0);
+        // Feed 4 PrismGems (+12 length -> 18) directly ahead of head
+        for (int g = 0; g < 4; g++)
+        {
+            var cur = cutEng.CreateSnapshot().Snakes.First(s => s.Id == 1);
+            int tx = Math.Clamp((int)Math.Round(cur.BodyFloatXY![0] + 1.2), 1, 62);
+            int ty = Math.Clamp((int)Math.Round(cur.BodyFloatXY[1]), 1, 34);
+            cutEng.PlaceTreasure(tx, ty, SnakeTreasureKind.PrismGem);
+            for (int t = 0; t < 18; t++) cutEng.Tick(16.0);
+        }
+        int lenBeforeCut = cutEng.CreateSnapshot().Snakes.First(s => s.Id == 1).Body.Length;
+        Assert(lenBeforeCut >= 14, $"Expected grown snake >= 14, got {lenBeforeCut}");
+        bool tailCutFired = false;
+        cutEng.TailCut += _ => tailCutFired = true;
+        var preCut = cutEng.CreateSnapshot().Snakes.First(s => s.Id == 1);
+        cutEng.PlaceTreasure(Math.Clamp((int)Math.Round(preCut.BodyFloatXY![0] + 1.0), 1, 62),
+            Math.Clamp((int)Math.Round(preCut.BodyFloatXY[1]), 1, 34), SnakeTreasureKind.TailScissors);
+        for (int t = 0; t < 25 && !tailCutFired; t++) cutEng.Tick(16.0);
+        Assert(tailCutFired, "TailScissors must trigger TailCut in 360° mode");
+        int lenRightAfterCut = cutEng.CreateSnapshot().Snakes.First(s => s.Id == 1).Body.Length;
+        Assert(lenRightAfterCut < lenBeforeCut, $"TailScissors must shorten snake ({lenBeforeCut} -> {lenRightAfterCut})");
+        // Tick 25 more frames and verify length never regrows back!
+        for (int t = 0; t < 25; t++) cutEng.Tick(16.0);
+        int lenLater = cutEng.CreateSnapshot().Snakes.First(s => s.Id == 1).Body.Length;
+        Assert(lenLater <= lenRightAfterCut + 2 && lenLater < lenBeforeCut,
+            $"Chopped tail must stay permanently shortened (before={lenBeforeCut}, after={lenRightAfterCut}, later={lenLater})");
+
+        // 6. Knockback physical shift + ShockBomb tail-chop persists after stun ends
+        var kbEng = new SnakeEngine(new SnakeConfig(
+            Width: 30, Height: 20, AiSnakeCount: 0, WrapWalls: false, EnablePortals: false,
+            StartLevel: 1, Seed: 7774, HumanLives: 3, HumanCount: 2, SpeedMultiplier: 1.0,
+            MovementMode: SnakeMovementMode.FreeAngle360));
+        // Move both toward center so P2 is within ShockBomb radius (14)
+        kbEng.SetTargetHeading(1, 0.0);
+        kbEng.SetTargetHeading(2, Math.PI);
+        for (int i = 0; i < 35; i++) kbEng.Tick(16.0);
+        var beforeBombSnap = kbEng.CreateSnapshot();
+        var p1B = beforeBombSnap.Snakes.First(s => s.Id == 1);
+        var p2B = beforeBombSnap.Snakes.First(s => s.Id == 2);
+        int p2LenBefore = p2B.Body.Length;
+        float p2XBefore = p2B.BodyFloatXY![0];
+        bool bombFired = false;
+        int p2OrbGrowthAfterBomb = 0;
+        kbEng.ShockBombTriggered += ev => { if (ev.HitCount > 0) bombFired = true; };
+        kbEng.TreasureEaten += ev =>
+        {
+            if (bombFired && ev.SnakeId == 2)
+                p2OrbGrowthAfterBomb += ev.Kind == SnakeTreasureKind.PrismGem ? 3 : ev.Kind == SnakeTreasureKind.GoldenStar ? 2 : 1;
+        };
+        kbEng.PlaceTreasure(Math.Clamp((int)Math.Round(p1B.BodyFloatXY![0] + 1.0), 1, 28),
+            Math.Clamp((int)Math.Round(p1B.BodyFloatXY[1]), 1, 18), SnakeTreasureKind.ShockBomb);
+        for (int i = 0; i < 20 && !bombFired; i++) kbEng.Tick(16.0);
+        Assert(bombFired, "ShockBomb must hit nearby P2 in 360° mode");
+        var p2RightAfterBomb = kbEng.CreateSnapshot().Snakes.First(s => s.Id == 2);
+        int p2LenAfterBomb = p2RightAfterBomb.Body.Length;
+        Assert(p2LenAfterBomb < p2LenBefore,
+            $"ShockBomb must immediately shorten P2 (before={p2LenBefore}, afterBomb={p2LenAfterBomb})");
+        // Tick through physical knockback & stun (0.7s) while steering North so P2 doesn't eat its own East-dropped tail orbs
+        kbEng.SetTargetHeading(2, -Math.PI / 2.0);
+        for (int i = 0; i < 45; i++) kbEng.Tick(16.0);
+        var p2After = kbEng.CreateSnapshot().Snakes.First(s => s.Id == 2);
+        Assert(p2After.IsAlive && p2After.Body.Length <= p2LenAfterBomb + p2OrbGrowthAfterBomb * 2,
+            $"ShockBomb tail-chop on P2 must persist without phantom regrowth (afterBomb={p2LenAfterBomb}, orbEats={p2OrbGrowthAfterBomb}, final={p2After.Body.Length})");
+        Assert(p2After.BodyFloatXY![0] > p2XBefore + 1.0f,
+            $"Knockback physical shift must persist in 360° HeadX/PathHistory (beforeX={p2XBefore:0.0}, afterX={p2After.BodyFloatXY[0]:0.0})");
+
+        // 7. 360° AI anti-orbit & obstacle avoidance stress test (turning-circle trap + 5-snake crowded arena)
+        var obsEng = new SnakeEngine(new SnakeConfig(
+            Width: 60, Height: 36, AiSnakeCount: 4, WrapWalls: false, EnablePortals: false,
+            StartLevel: 1, Seed: 7775, HumanLives: 3, SpeedMultiplier: 2.0,
+            MovementMode: SnakeMovementMode.FreeAngle360), TetrisAiDifficulty.Hard);
+        obsEng.AddRandomObstacles(20);
+        double suggested = obsEng.GetSuggestedHeadingRad(1);
+        Assert(!double.IsNaN(suggested) && !double.IsInfinity(suggested), "GetSuggestedHeadingRad must return valid finite angle");
+
+        // Place an orb dead-center inside P1's turning circle (classic orbit trap!) and run 600 ticks (~9.6s) of full 5-snake AI!
+        var initAiSnap = obsEng.CreateSnapshot();
+        var p1Init = initAiSnap.Snakes.First(s => s.Id == 1);
+        obsEng.PlaceTreasure(Math.Clamp((int)Math.Round(p1Init.BodyFloatXY![0]), 2, 57),
+            Math.Clamp((int)Math.Round(p1Init.BodyFloatXY[1] + 2.5), 2, 33), SnakeTreasureKind.EnergyOrb);
+
+        int totalAiEats = 0;
+        obsEng.TreasureEaten += _ => totalAiEats++;
+        var prevHeadings = new Dictionary<int, double>();
+        var netTurnWindow = new Dictionary<int, double>();
+        double maxSustainedOrbitRad = 0;
+
+        for (int tick = 0; tick < 600; tick++)
+        {
+            obsEng.Tick(16.0, autoPlayLocalHuman: true, autoPlayDiff: TetrisAiDifficulty.Hard);
+            var sSnap = obsEng.CreateSnapshot();
+            foreach (var sn in sSnap.Snakes)
+            {
+                if (!sn.IsAlive) { prevHeadings.Remove(sn.Id); netTurnWindow.Remove(sn.Id); continue; }
+                if (prevHeadings.TryGetValue(sn.Id, out double ph))
+                {
+                    double dAng = sn.HeadingRad - ph;
+                    while (dAng > Math.PI) dAng -= Math.PI * 2;
+                    while (dAng < -Math.PI) dAng += Math.PI * 2;
+                    double acc = netTurnWindow.GetValueOrDefault(sn.Id, 0.0) * Math.Exp(-0.85 * 0.016) + dAng;
+                    netTurnWindow[sn.Id] = acc;
+                    if (Math.Abs(acc) > maxSustainedOrbitRad) maxSustainedOrbitRad = Math.Abs(acc);
+                }
+                prevHeadings[sn.Id] = sn.HeadingRad;
+            }
+        }
+        Assert(totalAiEats >= 10, $"360° AI snakes should actively hunt and eat treasures (got {totalAiEats})");
+        Assert(maxSustainedOrbitRad < Math.PI * 2.1,
+            $"360° AI must never spin continuously in circles (peak decayed cumulative turn={maxSustainedOrbitRad:0.00} rad)");
     }
 }

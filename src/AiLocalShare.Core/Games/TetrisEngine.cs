@@ -1047,7 +1047,11 @@ public sealed class TetrisEngine
             if (EnableSkillsAndZone && cancelledAmount > 0 && !IsZoneActive)
                 Energy = Math.Min(100, Energy + cancelledAmount * 6);
 
-            string? label = lastSpecialLabel
+            bool isPerfectClear = IsGridEmpty();
+            if (isPerfectClear) Score += 1800 * Level;
+
+            string? label = isPerfectClear ? "PERFECT CLEAR!"
+                : lastSpecialLabel
                 ?? (isTSpin && b2bTriggered ? "B2B T-SPIN!"
                 : isTSpin ? "T-SPIN!"
                 : b2bTriggered ? "B2B TETRIS!"
@@ -1230,11 +1234,20 @@ public sealed class TetrisEngine
 
         if (triggerEffects)
         {
+            bool pc = IsGridEmpty();
+            if (pc) Score += 1800 * Level;
             LinesCleared?.Invoke(new TetrisClearedLineEvent(
-                clearedRows, rowColors, Math.Max(0, Combo), removeCount, 0, SpecialLabel: label));
+                clearedRows, rowColors, Math.Max(0, Combo), removeCount, 0, SpecialLabel: pc ? "PERFECT CLEAR!" : label));
             BoardChanged?.Invoke();
         }
         return removeCount;
+    }
+
+    public bool IsGridEmpty()
+    {
+        for (int i = 0; i < _grid.Length; i++)
+            if (_grid[i] != 0) return false;
+        return true;
     }
 
     private bool CheckTSpin(TetrominoKind kind)

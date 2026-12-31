@@ -21,7 +21,9 @@ public sealed class SnakeNeonCanvas : NeonStageBase
 {
     private struct NebulaDot { public double Nx, Ny, Size; public int PaletteIdx; }
     private struct FloatingShard { public double Nx, Ny, Size, SpeedX, SpeedY, Rot, RotSpd; public int ColorIdx; public bool IsTri; }
+    private struct DigestivePulse { public int SnakeId; public double Progress; public WpfColor Color; }
     private readonly record struct Vec3(double X, double Y, double Z);
+    private readonly List<DigestivePulse> _digestPulses = new(16);
 
     private static readonly (WpfColor HeadHot, WpfColor Bright, WpfColor Mid, WpfColor TailDeep, WpfColor Side)[] SnakeThemes =
     [
@@ -225,9 +227,55 @@ public sealed class SnakeNeonCanvas : NeonStageBase
     private Rect _arenaRect;
     private double _cellSize;
 
+    private WpfPoint? _lastMousePos;
+    private bool _pointerSteeringActive;
+
     public Func<SnakeSnapshot?>? SnapshotProvider { get; set; }
     public SnakeDir? AiHintDir { get; set; }
     public int LocalSnakeId { get; set; } = 1;
+    public event Action<double>? PointerHeadingChanged;
+
+    public void SuspendPointerSteering() => _pointerSteeringActive = false;
+
+    protected override void OnMouseMove(System.Windows.Input.MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        var pos = e.GetPosition(this);
+        if (_lastMousePos.HasValue)
+        {
+            double mdx = pos.X - _lastMousePos.Value.X, mdy = pos.Y - _lastMousePos.Value.Y;
+            if (mdx * mdx + mdy * mdy >= 4.0) _pointerSteeringActive = true;
+        }
+        else
+        {
+            _pointerSteeringActive = true;
+        }
+        _lastMousePos = pos;
+        EmitPointerHeadingFrom(pos);
+    }
+
+    protected override void OnMouseLeave(System.Windows.Input.MouseEventArgs e)
+    {
+        base.OnMouseLeave(e);
+        _lastMousePos = null;
+        _pointerSteeringActive = false;
+    }
+
+    private void EmitPointerHeadingFrom(WpfPoint pos)
+    {
+        if (!_pointerSteeringActive || _arenaRect.Width <= 1 || _cellSize <= 0.1 || PointerHeadingChanged is null) return;
+        var snap = SnapshotProvider?.Invoke();
+        var me = snap?.Snakes.FirstOrDefault(x => x.Id == LocalSnakeId && x.IsAlive && x.IsFreeAngle);
+        if (me is null) return;
+        long nowTs = System.Diagnostics.Stopwatch.GetTimestamp();
+        double floatT = SnakeEngine.ComputeFloatInterpT(me, snap!.SnapshotTimestamp, nowTs);
+        var (ihx, ihy) = GetInterpolatedCell(me, 0, me.MoveProgress, floatT);
+        double hx = _arenaRect.Left + (ihx + 0.5) * _cellSize;
+        double hy = _arenaRect.Top + (ihy + 0.5) * _cellSize;
+        double vx = pos.X - hx, vy = pos.Y - hy;
+        if (vx * vx + vy * vy >= 64.0) // 8px deadzone around head
+            PointerHeadingChanged.Invoke(Math.Atan2(vy, vx));
+    }
 
     public SnakeNeonCanvas()
     {
@@ -466,6 +514,10 @@ public sealed class SnakeNeonCanvas : NeonStageBase
             SnakeTreasureKind.ExtraLife => WpfColor.FromRgb(255, 68, 128),
             _ => SnakeThemes[Math.Clamp(ev.ColorTheme, 0, SnakeThemes.Length - 1)].Bright
         };
+        if (_digestPulses.Count < 16)
+            _digestPulses.Add(new DigestivePulse { SnakeId = ev.SnakeId, Progress = 0.0, Color = col });
+        if (ev.SnakeId == LocalSnakeId)
+            BoostFever(ev.Kind == SnakeTreasureKind.EnergyOrb ? 0.09 : 0.25);
         if (ev.Kind == SnakeTreasureKind.PrismGem)
         {
             SpawnImplosionParticles(cx, cy, 20, Colors.Cyan, _cellSize * 6);
@@ -622,6 +674,13 @@ public sealed class SnakeNeonCanvas : NeonStageBase
             _displayFps = (int)Math.Round(_fpsAccum / _fpsTimer);
             _fpsAccum = 0; _fpsTimer = 0;
         }
+        for (int i = _digestPulses.Count - 1; i >= 0; i--)
+        {
+            var dp = _digestPulses[i];
+            dp.Progress += dt * 2.1;
+            if (dp.Progress >= 1.0) _digestPulses.RemoveAt(i);
+            else _digestPulses[i] = dp;
+        }
         for (int i = _plasmaBeams.Count - 1; i >= 0; i--)
         {
             var b = _plasmaBeams[i];
@@ -635,6 +694,9 @@ public sealed class SnakeNeonCanvas : NeonStageBase
             _shards[i].Ny = ((_shards[i].Ny + _shards[i].SpeedY * dt) % 1.0 + 1.0) % 1.0;
             _shards[i].Rot += _shards[i].RotSpd * dt;
         }
+        // Continuous Slither-style steering toward stationary cursor while mouse steering is active
+        if (_pointerSteeringActive && _lastMousePos.HasValue)
+            EmitPointerHeadingFrom(_lastMousePos.Value);
     }
 
     protected override void OnRenderStage(DrawingContext dc, double w, double h, WpfColor gridColor, WpfColor accentColor, double leftAreaW, double rightAreaW)
@@ -726,7 +788,8 @@ public sealed class SnakeNeonCanvas : NeonStageBase
                 if (_monoInterp.TryGetValue(s.Id, out var prev) && prev.Head.X == head.X && prev.Head.Y == head.Y)
                     shownT = Math.Max(prev.ShownT, rawT); // STRICTLY MONOTONIC — zero backwards jitter!
                 _monoInterp[s.Id] = (head, shownT);
-                DrawCubeSnake(dc, s, shownT);
+                double floatT = SnakeEngine.ComputeFloatInterpT(s, snap.SnapshotTimestamp, nowTs);
+                DrawCubeSnake(dc, s, shownT, floatT);
             }
 
             // AI Hint arrow
@@ -736,7 +799,8 @@ public sealed class SnakeNeonCanvas : NeonStageBase
                 if (p1 is not null && p1.Body.Length > 0 && _monoInterp.TryGetValue(LocalSnakeId, out var st))
                 {
                     var (dx, dy) = SnakeEngine.DirDelta(AiHintDir.Value);
-                    var (ihx, ihy) = GetInterpolatedCell(p1, 0, st.ShownT);
+                    double floatT = SnakeEngine.ComputeFloatInterpT(p1, snap.SnapshotTimestamp, nowTs);
+                    var (ihx, ihy) = GetInterpolatedCell(p1, 0, st.ShownT, floatT);
                     double hx = _arenaRect.Left + (ihx + 0.5) * _cellSize + p1.VisualOffsetX * _cellSize;
                     double hy = _arenaRect.Top + (ihy + 0.5) * _cellSize + p1.VisualOffsetY * _cellSize;
                     double tx = hx + dx * _cellSize * 4.5, ty = hy + dy * _cellSize * 4.5;
@@ -877,8 +941,21 @@ public sealed class SnakeNeonCanvas : NeonStageBase
         }
     }
 
-    private static (double X, double Y) GetInterpolatedCell(SnakeActorSnapshot s, int idx, double t)
+    private static (double X, double Y) GetInterpolatedCell(SnakeActorSnapshot s, int idx, double t, double floatT = 1.0)
     {
+        if (s.IsFreeAngle && s.BodyFloatXY is not null && idx * 2 + 1 < s.BodyFloatXY.Length)
+        {
+            double cx = s.BodyFloatXY[idx * 2];
+            double cy = s.BodyFloatXY[idx * 2 + 1];
+            if (floatT < 0.999 && s.PrevBodyFloatXY is not null && idx * 2 + 1 < s.PrevBodyFloatXY.Length)
+            {
+                double px = s.PrevBodyFloatXY[idx * 2];
+                double py = s.PrevBodyFloatXY[idx * 2 + 1];
+                if (Math.Abs(cx - px) <= 3.5 && Math.Abs(cy - py) <= 3.5)
+                    return (px + (cx - px) * floatT, py + (cy - py) * floatT);
+            }
+            return (cx, cy);
+        }
         var curr = s.Body[idx];
         if (s.PrevBody is null || idx >= s.PrevBody.Length) return (curr.X, curr.Y);
         var prev = s.PrevBody[idx];
@@ -886,7 +963,7 @@ public sealed class SnakeNeonCanvas : NeonStageBase
         return (prev.X + (curr.X - prev.X) * t, prev.Y + (curr.Y - prev.Y) * t);
     }
 
-    private void DrawCubeSnake(DrawingContext dc, SnakeActorSnapshot s, double t)
+    private void DrawCubeSnake(DrawingContext dc, SnakeActorSnapshot s, double t, double floatT = 1.0)
     {
         // Classic zero-layer arcade blink during invincibility (NO PushOpacity!)
         if (s.InvincibleSec > 0 && (((int)(_animTime * 14.0)) & 1) == 1) return;
@@ -905,19 +982,41 @@ public sealed class SnakeNeonCanvas : NeonStageBase
         bool ramBlink = s.RamSec > 0 && s.RamSec < 2.0 && (((int)(_animTime * 12.0)) & 1) == 1;
         bool shieldBlink = s.ShieldSec > 0 && s.ShieldSec < 2.0 && (((int)(_animTime * 10.0)) & 1) == 1;
 
+        if (isLocal)
+            UpdateDangerState(s.IsAlive && s.MaxLives > 1 && s.Lives <= 1 ? 0.85 : 0.0);
+
         if (snakeAlpha < 0.99) dc.PushOpacity(snakeAlpha);
         for (int i = len - 1; i >= 0; i--)
         {
             double u = len > 1 ? i / (double)(len - 1) : 0.0;
-            double waveScale = s.OverdriveSec > 0 ? (1.0 + 0.16 * Math.Sin(_animTime * 14.0 - i * 0.6)) : 1.0;
+            double digestGlow = 0;
+            WpfColor digestCol = Colors.White;
+            for (int pi = 0; pi < _digestPulses.Count; pi++)
+            {
+                if (_digestPulses[pi].SnakeId != s.Id) continue;
+                double dist = Math.Abs(u - _digestPulses[pi].Progress);
+                if (dist < 0.14)
+                {
+                    double g = 1.0 - dist / 0.14;
+                    if (g > digestGlow) { digestGlow = g; digestCol = _digestPulses[pi].Color; }
+                }
+            }
+            double waveScale = (s.OverdriveSec > 0 ? (1.0 + 0.16 * Math.Sin(_animTime * 14.0 - i * 0.6)) : 1.0) * (1.0 + digestGlow * 0.34);
             double sz = Math.Max(6.5, _cellSize * (1.85 - u * 1.03) * sizeBoost * waveScale);
             var bmp = tiers[Math.Clamp((int)(u * (SpriteTiers - 0.01)), 0, SpriteTiers - 1)];
-            var (ix, iy) = GetInterpolatedCell(s, i, t);
+            var (ix, iy) = GetInterpolatedCell(s, i, t, floatT);
             double whip = s.StunSec > 0 ? Math.Sin(s.WhipPhase - i * 0.55) * _cellSize * 0.35 * (s.StunSec / 0.6) : 0;
             double cx = _arenaRect.Left + (ix + 0.5) * _cellSize + baseOffX + whip;
             double cy = _arenaRect.Top + (iy + 0.5) * _cellSize + baseOffY;
 
-            // Special power-up body transformations!
+            // Special power-up body transformations + luminous Digestive Energy Pulse Wave!
+            if (digestGlow > 0.05)
+            {
+                byte da = (byte)(digestGlow * 195);
+                dc.DrawEllipse(new SolidColorBrush(WpfColor.FromArgb((byte)(da * 0.55), digestCol.R, digestCol.G, digestCol.B)),
+                    new WpfPen(new SolidColorBrush(WpfColor.FromArgb(da, 255, 255, 255)), 1.6),
+                    new WpfPoint(cx, cy), sz * 0.68, sz * 0.68);
+            }
             if (s.OverdriveSec > 0)
             {
                 var rCol = HsvToColor((_animTime * 240.0 - i * 24.0) % 360.0, 0.92, 1.0);
@@ -948,14 +1047,52 @@ public sealed class SnakeNeonCanvas : NeonStageBase
         }
         if (snakeAlpha < 0.99) dc.Pop();
 
-        var (ihx, ihy) = GetInterpolatedCell(s, 0, t);
+        var (ihx, ihy) = GetInterpolatedCell(s, 0, t, floatT);
         double hx = _arenaRect.Left + (ihx + 0.5) * _cellSize + baseOffX;
         double hy = _arenaRect.Top + (ihy + 0.5) * _cellSize + baseOffY;
-        var (dx, dy) = SnakeEngine.DirDelta(s.Direction);
+        double dx, dy;
+        if (s.IsFreeAngle)
+        {
+            dx = Math.Cos(s.HeadingRad);
+            dy = Math.Sin(s.HeadingRad);
+        }
+        else
+        {
+            var d = SnakeEngine.DirDelta(s.Direction);
+            dx = d.Dx; dy = d.Dy;
+        }
 
-        // Local player pulsing double halo + forward direction chevron (keeps slot color even during Overdrive!)
+        // Sonic Boom Mach Cone during Overdrive or Ram!
+        if (s.OverdriveSec > 0 || s.RamSec > 0)
+        {
+            dc.PushTransform(new TranslateTransform(hx, hy));
+            dc.PushTransform(new RotateTransform(Math.Atan2(dy, dx) * 180.0 / Math.PI));
+            double coneLen = _cellSize * 3.4;
+            double coneHalf = _cellSize * 1.85;
+            var coneCol = s.RamSec > 0 ? WpfColor.FromRgb(255, 132, 36) : HsvToColor((_animTime * 220) % 360, 0.92, 1.0);
+            var conePen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb(145, coneCol.R, coneCol.G, coneCol.B)), 2.2);
+            dc.DrawLine(conePen, new WpfPoint(_cellSize * 1.25, 0), new WpfPoint(-coneLen * 0.65, -coneHalf));
+            dc.DrawLine(conePen, new WpfPoint(_cellSize * 1.25, 0), new WpfPoint(-coneLen * 0.65, coneHalf));
+            dc.Pop();
+            dc.Pop();
+        }
+
+        // Local player pulsing double halo + forward searchlight cone & direction chevron
         if (isLocal)
         {
+            // Subtle forward directional headlight cone
+            var coneGeo = new StreamGeometry();
+            using (var gctx = coneGeo.Open())
+            {
+                double bLen = _cellSize * 4.2, bHalf = _cellSize * 1.4;
+                double pxn = -dy, pyn = dx;
+                gctx.BeginFigure(new WpfPoint(hx, hy), true, true);
+                gctx.LineTo(new WpfPoint(hx + dx * bLen + pxn * bHalf, hy + dy * bLen + pyn * bHalf), false, false);
+                gctx.LineTo(new WpfPoint(hx + dx * bLen - pxn * bHalf, hy + dy * bLen - pyn * bHalf), false, false);
+            }
+            coneGeo.Freeze();
+            dc.DrawGeometry(new SolidColorBrush(WpfColor.FromArgb(24, baseCol.R, baseCol.G, baseCol.B)), null, coneGeo);
+
             double pulse = 1.0 + 0.14 * Math.Sin(_animTime * 6.5);
             dc.DrawEllipse(null, FreezePen(WpfColor.FromArgb(225, baseCol.R, baseCol.G, baseCol.B), 2.5), new WpfPoint(hx, hy), _cellSize * 1.65 * pulse, _cellSize * 1.65 * pulse);
             dc.DrawEllipse(null, FreezePen(WpfColor.FromArgb(145, 255, 255, 255), 1.4), new WpfPoint(hx, hy), _cellSize * 2.15 * pulse, _cellSize * 2.15 * pulse);

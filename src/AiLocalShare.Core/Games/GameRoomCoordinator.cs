@@ -17,6 +17,7 @@ public sealed class GameRoomCoordinator
 
     private readonly object _lock = new();
     private readonly GameRoomSlot[] _slots = new GameRoomSlot[MaxRoomSlots];
+    private GameRoomSlot[] _cachedSlotsSnapshot = new GameRoomSlot[MaxRoomSlots];
     private readonly uint[] _lastSeq = new uint[MaxRoomSlots];
     private readonly byte[]?[] _lastCells = new byte[MaxRoomSlots][];
     private readonly byte[]?[] _lastSpecialCells = new byte[MaxRoomSlots][];
@@ -38,6 +39,15 @@ public sealed class GameRoomCoordinator
         _rng = rngSeed.HasValue ? new Random(rngSeed.Value) : new Random();
         for (int i = 0; i < MaxRoomSlots; i++)
             _slots[i] = new GameRoomSlot { GlobalSlot = i, State = "Empty" };
+        RebuildSlotsCacheNoLock();
+    }
+
+    private void RebuildSlotsCacheNoLock()
+    {
+        var copy = new GameRoomSlot[MaxRoomSlots];
+        for (int i = 0; i < MaxRoomSlots; i++)
+            copy[i] = CloneSlot(_slots[i]);
+        _cachedSlotsSnapshot = copy;
     }
 
     public void ResetAsHost(string roomId, string matchId, string hostDeviceId, string hostName)
@@ -57,6 +67,7 @@ public sealed class GameRoomCoordinator
                 IsAi = false,
                 State = "Ready"
             };
+            RebuildSlotsCacheNoLock();
         }
     }
 
@@ -74,6 +85,7 @@ public sealed class GameRoomCoordinator
                 if (s.GlobalSlot is < 0 or >= MaxRoomSlots) continue;
                 _slots[s.GlobalSlot] = CloneSlot(s);
             }
+            RebuildSlotsCacheNoLock();
         }
     }
 
@@ -89,6 +101,7 @@ public sealed class GameRoomCoordinator
         }
         _seenAttackIds.Clear();
         _attackIdOrder.Clear();
+        RebuildSlotsCacheNoLock();
     }
 
     public void SetSlot(int globalSlot, string? deviceId, string displayName, bool isAi, int aiDifficulty, string state)
@@ -106,6 +119,7 @@ public sealed class GameRoomCoordinator
                 State = state,
                 Rank = 0
             };
+            RebuildSlotsCacheNoLock();
         }
     }
 
@@ -119,6 +133,7 @@ public sealed class GameRoomCoordinator
                 {
                     _slots[i].State = state;
                     globalSlot = i;
+                    RebuildSlotsCacheNoLock();
                     return true;
                 }
             }
@@ -138,10 +153,37 @@ public sealed class GameRoomCoordinator
         }
     }
 
+    /// <summary>
+    /// Returns a cached read-only snapshot array of all 4 slots (zero per-call allocation on hot sync paths).
+    /// Callers must not mutate the returned objects.
+    /// </summary>
     public GameRoomSlot[] GetSlotsSnapshot()
     {
         lock (_lock)
-            return _slots.Select(CloneSlot).ToArray();
+            return _cachedSlotsSnapshot;
+    }
+
+    public void ResetRanksForRematch(string? newMatchId = null)
+    {
+        lock (_lock)
+        {
+            if (!string.IsNullOrEmpty(newMatchId)) MatchId = newMatchId;
+            for (int i = 0; i < MaxRoomSlots; i++)
+            {
+                if (_slots[i].State is "KO" or "Ready" && (_slots[i].IsAi || !string.IsNullOrEmpty(_slots[i].DeviceId)))
+                {
+                    _slots[i].State = "Ready";
+                    _slots[i].Rank = 0;
+                }
+                _lastSeq[i] = 0;
+                _lastCells[i] = null;
+                _lastSpecialCells[i] = null;
+                _lastScores[i] = 0;
+            }
+            _seenAttackIds.Clear();
+            _attackIdOrder.Clear();
+            RebuildSlotsCacheNoLock();
+        }
     }
 
     public List<GameRoomSlot> GetActiveParticipants()
@@ -206,28 +248,35 @@ public sealed class GameRoomCoordinator
             if (slot is < 0 or >= MaxRoomSlots) return false;
 
             // Seq == 0 means legacy 1v1 packet without sequence guard
-            if (sync.Seq > 0)
-            {
-                if (sync.Seq <= _lastSeq[slot])
-                    return false;
-                _lastSeq[slot] = sync.Seq;
-            }
+            if (sync.Seq > 0 && sync.Seq <= _lastSeq[slot])
+                return false;
 
-            _lastScores[slot] = sync.Score;
-
+            byte[]? decodedCells = null;
+            byte[]? decodedSpecial = null;
             if (sync.BoardChanged && !string.IsNullOrEmpty(sync.CellsBase64))
             {
-                try { _lastCells[slot] = Convert.FromBase64String(sync.CellsBase64); }
+                try { decodedCells = Convert.FromBase64String(sync.CellsBase64); }
                 catch { return false; }
                 if (!string.IsNullOrEmpty(sync.SpecialCellsBase64))
                 {
-                    try { _lastSpecialCells[slot] = Convert.FromBase64String(sync.SpecialCellsBase64); }
-                    catch { _lastSpecialCells[slot] = null; }
+                    try { decodedSpecial = Convert.FromBase64String(sync.SpecialCellsBase64); }
+                    catch { decodedSpecial = null; }
                 }
-                else
-                {
-                    _lastSpecialCells[slot] = null;
-                }
+            }
+            else if (_lastCells[slot] is null)
+            {
+                // Delta arrived before any keyframe: record latest score for TopScore targeting,
+                // but reject WITHOUT advancing _lastSeq[slot] so the real keyframe is never blocked!
+                _lastScores[slot] = sync.Score;
+                return false;
+            }
+
+            if (sync.Seq > 0) _lastSeq[slot] = sync.Seq;
+            _lastScores[slot] = sync.Score;
+            if (decodedCells is not null)
+            {
+                _lastCells[slot] = decodedCells;
+                _lastSpecialCells[slot] = decodedSpecial;
             }
 
             fullCells = _lastCells[slot];
@@ -307,8 +356,10 @@ public sealed class GameRoomCoordinator
             {
                 aliveNow[0].Rank = 1;
                 winnerGlobalSlot = aliveNow[0].GlobalSlot;
+                RebuildSlotsCacheNoLock();
                 return true;
             }
+            RebuildSlotsCacheNoLock();
             return aliveNow.Count == 0;
         }
     }

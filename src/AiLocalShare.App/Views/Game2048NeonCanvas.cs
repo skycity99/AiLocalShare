@@ -41,6 +41,9 @@ public sealed class Game2048NeonCanvas : NeonStageBase
     private double _rightPunch;
     private readonly BoardAnimState _leftAnim = new();
     private readonly BoardAnimState _rightAnim = new();
+    private readonly HashSet<(int X, int Y)> _prevLeftIce = [];
+    private readonly HashSet<(int X, int Y)> _prevRightIce = [];
+    private readonly HashSet<(int X, int Y)> _tmpIceSet = [];
 
     public void TriggerMoveAnim(bool isLeft, Game2048MoveAnim anim)
     {
@@ -82,7 +85,8 @@ public sealed class Game2048NeonCanvas : NeonStageBase
                  : ev.MaxTileMerged >= 128 ? 3
                  : ev.MaxTileMerged >= 32 ? 2 : 1;
 
-        if (isLeft) _leftPunch = 1.0; else _rightPunch = 1.0;
+        if (isLeft) { _leftPunch = 1.0; BoostFever(0.10 + tier * 0.14); }
+        else _rightPunch = 1.0;
         WpfColor primaryCol = GetTileColor(ev.MaxTileMerged);
 
         foreach (var (x, y, val) in ev.MergedCells)
@@ -197,7 +201,38 @@ public sealed class Game2048NeonCanvas : NeonStageBase
         if (left is not null)
             DrawSingleBoard(dc, left, LeftBoardRect, LeftCellSize, LeftTitle, $"MAX {left.MaxTile} | {left.Score:N0}", true, accentColor, LeftStatusOverlay, _leftPunch);
         if (ShowOpponent && right is not null)
+        {
             DrawSingleBoard(dc, right, RightBoardRect, RightCellSize, RightTitle, string.IsNullOrEmpty(RightBadge) ? $"{right.Score:N0}" : RightBadge, false, accentColor, RightStatusOverlay, _rightPunch);
+            if (left is not null) DrawBattleRaceBar(dc, w, left, right, accentColor);
+        }
+    }
+
+    private void DrawBattleRaceBar(DrawingContext dc, double w, Game2048Snapshot left, Game2048Snapshot right, WpfColor accent)
+    {
+        double barW = Math.Clamp(w * 0.42, 220, 460);
+        double barH = 12;
+        double bx = (w - barW) * 0.5;
+        double by = 10;
+        double total = Math.Max(1.0, left.Score + right.Score);
+        double frac = left.Score == right.Score ? 0.5 : Math.Clamp(left.Score / total, 0.08, 0.92);
+
+        var trackRect = new Rect(bx, by, barW, barH);
+        dc.DrawRoundedRectangle(new SolidColorBrush(WpfColor.FromArgb(180, 10, 14, 30)),
+            new WpfPen(new SolidColorBrush(WpfColor.FromArgb(130, 160, 210, 255)), 1.0), trackRect, 6, 6);
+
+        double splitX = bx + barW * frac;
+        var leftCol = left.MaxTile >= 1024 ? Colors.Gold : WpfColor.FromRgb(0, 224, 255);
+        var rightCol = right.MaxTile >= 1024 ? Colors.Gold : WpfColor.FromRgb(255, 62, 156);
+        dc.DrawRoundedRectangle(new SolidColorBrush(WpfColor.FromArgb(220, leftCol.R, leftCol.G, leftCol.B)), null,
+            new Rect(bx + 1, by + 1, Math.Max(4, splitX - bx - 1), barH - 2), 5, 5);
+        dc.DrawRoundedRectangle(new SolidColorBrush(WpfColor.FromArgb(220, rightCol.R, rightCol.G, rightCol.B)), null,
+            new Rect(splitX, by + 1, Math.Max(4, bx + barW - splitX - 1), barH - 2), 5, 5);
+        dc.DrawEllipse(System.Windows.Media.Brushes.White, null, new WpfPoint(splitX, by + barH * 0.5), 4.5, 4.5);
+
+        var lFt = CreateText($"YOU {left.MaxTile}", 10, new SolidColorBrush(leftCol), HudTypeface);
+        var rFt = CreateText($"{right.MaxTile} OPP", 10, new SolidColorBrush(rightCol), HudTypeface);
+        dc.DrawText(lFt, new WpfPoint(bx - lFt.Width - 8, by - 1));
+        dc.DrawText(rFt, new WpfPoint(bx + barW + 8, by - 1));
     }
 
     private void DrawSingleBoard(DrawingContext dc, Game2048Snapshot snap, Rect rect, double cell, string title, string badge,
@@ -216,6 +251,42 @@ public sealed class Game2048NeonCanvas : NeonStageBase
 
         if (snap.MaxTile >= 2048) RainbowFrameTimer = Math.Max(RainbowFrameTimer, 0.2);
         DrawBoardFrame(dc, rect, title, badge, isLeft, accentColor);
+
+        // Detect melted ice bricks -> burst frosty ice crystal shards & MELT! badge (zero per-frame HashSet alloc)
+        var prevIce = isLeft ? _prevLeftIce : _prevRightIce;
+        _tmpIceSet.Clear();
+        int emptyCells = 0;
+        for (int iy = 0; iy < snap.Size; iy++)
+        {
+            for (int ix = 0; ix < snap.Size; ix++)
+            {
+                int v = snap.Cells[iy * snap.Size + ix];
+                if (v == -1) _tmpIceSet.Add((ix, iy));
+                else if (v == 0) emptyCells++;
+            }
+        }
+        if (isLeft)
+            UpdateDangerState(snap.IsGameOver ? 0.0 : (emptyCells <= 1 ? 0.92 : emptyCells == 2 ? 0.55 : 0.0));
+
+        if (snap.Moves > 0 && prevIce.Count > 0)
+        {
+            bool anyMelted = false;
+            foreach (var (mx, my) in prevIce)
+            {
+                if (!_tmpIceSet.Contains((mx, my)))
+                {
+                    anyMelted = true;
+                    double px = rect.Left + (mx + 0.5) * cell;
+                    double py = rect.Top + (my + 0.5) * cell;
+                    SpawnRadialSparks(px, py, 14, WpfColor.FromRgb(185, 245, 255), 75, 235, kind: 9);
+                    SpawnRadialSparks(px, py, 8, Colors.White, 35, 110, kind: 2);
+                    Rings.Add(new ShockwaveRing { Cx = px, Cy = py, StartRadius = 4, EndRadius = cell * 1.15, Life = 0, MaxLife = 0.38, Thickness = 2.6, Color = WpfColor.FromRgb(160, 240, 255) });
+                }
+            }
+            if (anyMelted) TriggerBanner(isLeft, "❄ MELT!", WpfColor.FromRgb(165, 245, 255), 18, tier: 2);
+        }
+        prevIce.Clear();
+        foreach (var ic in _tmpIceSet) prevIce.Add(ic);
 
         double pad = Math.Max(4.5, cell * 0.09);
         double tileSz = cell - pad * 2;
@@ -748,22 +819,76 @@ public sealed class Game2048NeonCanvas : NeonStageBase
         var sideBrush = new SolidColorBrush(BlendColor(tc, WpfColor.FromRgb(10, 14, 30), 0.48));
         dc.DrawRoundedRectangle(sideBrush, new WpfPen(new SolidColorBrush(BlendColor(tc, Colors.White, 0.15)), 0.9), baseRect, 8, 8);
 
-        // Luminous neon outer aura for 128+
-        if (val >= 128)
+        // Tiered Material Evolution:
+        // 64..256: animated inner energy diamond + glowing rim
+        // 512..1024: molten plasma halo + rising inner embers
+        // 2048+: holographic rainbow aura + golden crown + orbiting starlight satellites!
+        if (val >= 512)
+        {
+            double mp = 0.55 + 0.45 * Math.Sin(_pulseTime * 2.6 + cx * 0.03);
+            var auraCol = val >= 2048 ? HsvToColor((_pulseTime * 110 + cx) % 360, 0.95, 1.0) : tc;
+            dc.DrawRoundedRectangle(new SolidColorBrush(WpfColor.FromArgb((byte)(70 + mp * 65), auraCol.R, auraCol.G, auraCol.B)), null,
+                new Rect(frontRect.Left - 6, frontRect.Top - 6, frontRect.Width + 12, frontRect.Height + 12), 12, 12);
+        }
+        else if (val >= 128)
+        {
             dc.DrawRoundedRectangle(new SolidColorBrush(WpfColor.FromArgb(80, tc.R, tc.G, tc.B)), null,
                 new Rect(frontRect.Left - 3.5, frontRect.Top - 3.5, frontRect.Width + 7, frontRect.Height + 7), 10, 10);
+        }
 
         // Front translucent crystal face
-        var fill = new LinearGradientBrush(
-            BlendColor(tc, Colors.White, 0.40),
-            BlendColor(tc, WpfColor.FromRgb(18, 22, 42), 0.20),
-            new WpfPoint(0, 0), new WpfPoint(1, 1));
-        var border = val >= 2048 ? HsvToColor((_pulseTime * 80) % 360, 0.95, 1.0) : BlendColor(tc, Colors.White, 0.62);
+        var fill = val >= 2048
+            ? new LinearGradientBrush(
+                HsvToColor((_pulseTime * 95) % 360, 0.72, 1.0),
+                HsvToColor((_pulseTime * 95 + 115) % 360, 0.85, 0.88),
+                new WpfPoint(0, 0), new WpfPoint(1, 1))
+            : new LinearGradientBrush(
+                BlendColor(tc, Colors.White, 0.40),
+                BlendColor(tc, WpfColor.FromRgb(18, 22, 42), 0.20),
+                new WpfPoint(0, 0), new WpfPoint(1, 1));
+        var border = val >= 2048 ? HsvToColor((_pulseTime * 140) % 360, 0.95, 1.0) : BlendColor(tc, Colors.White, 0.62);
         dc.DrawRoundedRectangle(fill, new WpfPen(new SolidColorBrush(border), val >= 512 ? 2.6 : 1.7), frontRect, 8, 8);
+
+        // Tier 2 (64+): subtle rotating internal geometric diamond shimmer
+        if (val >= 64)
+        {
+            double dr = half * 0.66;
+            dc.PushTransform(new RotateTransform(_pulseTime * (val >= 512 ? 32 : 16) + val));
+            dc.DrawRectangle(null, new WpfPen(new SolidColorBrush(WpfColor.FromArgb(val >= 512 ? (byte)115 : (byte)65, 255, 255, 255)), 1.1),
+                new Rect(-dr * 0.65, -dr * 0.65, dr * 1.3, dr * 1.3));
+            dc.Pop();
+        }
+
+        // Tier 3 (512+): live rising ember sparks inside tile face!
+        if (val >= 512)
+        {
+            for (int ei = 0; ei < 3; ei++)
+            {
+                double ef = (_pulseTime * 0.75 + ei * 0.33 + cx * 0.01) % 1.0;
+                double ex = Math.Sin(_pulseTime * 2.4 + ei * 2.1) * half * 0.55;
+                double ey = half * 0.65 - ef * tileSz * 0.72;
+                dc.DrawEllipse(new SolidColorBrush(WpfColor.FromArgb((byte)((1.0 - ef) * 215), 255, 250, 190)), null,
+                    new WpfPoint(ex, ey), 2.0, 2.0);
+            }
+        }
 
         // Specular glossy glass bevel sheen
         dc.DrawRoundedRectangle(new SolidColorBrush(WpfColor.FromArgb(92, 255, 255, 255)), null,
             new Rect(frontRect.Left + 5, frontRect.Top + 4, frontRect.Width - 10, frontRect.Height * 0.30), 5, 5);
+
+        // Tier 4 (2048+): orbiting holographic starlight satellites + golden crown!
+        if (val >= 2048)
+        {
+            for (int oi = 0; oi < 3; oi++)
+            {
+                double ang = _pulseTime * 2.6 + oi * (Math.PI * 2.0 / 3.0);
+                double ox = Math.Cos(ang) * half * 0.86;
+                double oy = Math.Sin(ang) * half * 0.86;
+                dc.DrawEllipse(new SolidColorBrush(WpfColor.FromArgb(235, 255, 255, 255)), null, new WpfPoint(ox, oy), 2.8, 2.8);
+            }
+            var crown = CreateText("♛", Math.Max(9, tileSz * 0.17), new SolidColorBrush(WpfColor.FromRgb(255, 248, 160)), HudTypeface);
+            dc.DrawText(crown, new WpfPoint(-crown.Width * 0.5, -half + 2));
+        }
 
         string num = val.ToString();
         double fontSz = num.Length >= 4 ? tileSz * 0.28 : num.Length == 3 ? tileSz * 0.34 : tileSz * 0.42;

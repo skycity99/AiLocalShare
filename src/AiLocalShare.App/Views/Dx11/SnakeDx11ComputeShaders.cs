@@ -287,6 +287,7 @@ internal static class SnakeDx11ComputeShaders
             float4 uPortal0; // xy = A uv, zw = B uv
             float4 uPortal1; // xy = A uv, zw = B uv
             float4 uPortalMeta; // x = count, y = aspect, zw = unused
+            float4 uRipple;     // xy = impact center uv, z = radius/age (0..1), w = strength (0..1)
         };
 
         float drawPortalRing(float2 uv, float2 center, float aspect, float t, float3 baseCol) {
@@ -303,12 +304,25 @@ internal static class SnakeDx11ComputeShaders
             // Exact deep velvet cyber-black matching Screenshot #1!
             float3 col = float3(0.011, 0.016, 0.044);
 
-            // Subtle faint 5-cell reference grid inside arena
+            // Subtle faint 5-cell reference grid inside arena + real-time GPU Impact Grid Ripples!
             float2 auv = (uv - float2(0.03, 0.06)) / float2(0.94, 0.88);
+            float2 gridAuv = auv;
+            float rippleGlow = 0.0;
+            if (uRipple.w > 0.005) {
+                float2 rd = (uv - uRipple.xy) * float2(uPortalMeta.y, 1.0);
+                float rDist = length(rd);
+                float waveRadius = uRipple.z * 0.85;
+                float ringDelta = rDist - waveRadius;
+                float band = exp(-ringDelta * ringDelta * 260.0) * uRipple.w;
+                float2 rDir = rDist > 0.001 ? (rd / rDist) : float2(0.0, 0.0);
+                gridAuv += rDir * sin(ringDelta * 75.0) * band * 0.018;
+                rippleGlow = band;
+            }
             if (auv.x >= 0.0 && auv.x <= 1.0 && auv.y >= 0.0 && auv.y <= 1.0) {
-                float2 df = abs(frac(auv * float2(uArenaInfo.x / 5.0, uArenaInfo.y / 5.0)) - 0.5);
+                float2 df = abs(frac(gridAuv * float2(uArenaInfo.x / 5.0, uArenaInfo.y / 5.0)) - 0.5);
                 float majLine = 1.0 - max(1.0 - smoothstep(0.45, 0.498, df.x), 1.0 - smoothstep(0.45, 0.498, df.y));
-                col += float3(0.0, 0.65, 0.85) * (1.0 - majLine) * 0.055;
+                col += float3(0.0, 0.65, 0.85) * (1.0 - majLine) * (0.055 + rippleGlow * 0.55);
+                col += float3(0.25, 0.95, 1.0) * rippleGlow * 0.28;
             }
 
             // Calm, sleek radial perspective rays (matching Screenshot #1!)

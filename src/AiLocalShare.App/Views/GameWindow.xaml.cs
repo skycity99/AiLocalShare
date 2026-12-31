@@ -8,6 +8,7 @@ public partial class GameWindow : Window
     public GameWindow(GamesViewModel vm)
     {
         InitializeComponent();
+        PoppedGamesView.IsPoppedHost = true;
         DataContext = vm;
         PoppedGamesView.DataContext = vm;
     }

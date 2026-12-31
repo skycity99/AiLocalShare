@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Input;
+using AiLocalShare.App.Services;
 using AiLocalShare.App.ViewModels;
 using WpfKeyEventArgs = System.Windows.Input.KeyEventArgs;
 using WpfUserControl = System.Windows.Controls.UserControl;
@@ -10,6 +11,44 @@ public partial class GamesView : WpfUserControl
 {
     private GamesViewModel? _vm;
     private bool _attached;
+
+    /// <summary>
+    /// True when hosted inside the popped-out GameWindow; false for the main-window embedded instance.
+    /// Prevents double 60-144 FPS rendering when popped out.
+    /// </summary>
+    public bool IsPoppedHost { get; set; }
+
+    private static readonly HashSet<string> HighFreqHudProps = new(StringComparer.Ordinal)
+    {
+        nameof(GamesViewModel.CurrentScore),
+        nameof(GamesViewModel.CurrentLines),
+        nameof(GamesViewModel.CurrentLevel),
+        nameof(GamesViewModel.CurrentCombo),
+        nameof(GamesViewModel.CurrentEnergy),
+        nameof(GamesViewModel.EnergyLabel),
+        nameof(GamesViewModel.ZoneChargeFraction),
+        nameof(GamesViewModel.IsZoneReady),
+        nameof(GamesViewModel.CanUseClearBottom),
+        nameof(GamesViewModel.CanUseSpeedSpike),
+        nameof(GamesViewModel.CanUseBlindNext),
+        nameof(GamesViewModel.CanUseLockHold),
+        nameof(GamesViewModel.HoldPiece),
+        nameof(GamesViewModel.Next1),
+        nameof(GamesViewModel.Next2),
+        nameof(GamesViewModel.Next3),
+        nameof(GamesViewModel.AttackSent),
+        nameof(GamesViewModel.ShiftsRemaining),
+        nameof(GamesViewModel.ShiftButtonText),
+        nameof(GamesViewModel.IsShiftAvailable),
+        nameof(GamesViewModel.SnakeDx11HudText),
+        nameof(GamesViewModel.ActiveMatchRttText),
+        nameof(GamesViewModel.StatusMessage),
+        nameof(GamesViewModel.RematchButtonText),
+        nameof(GamesViewModel.EnableGameAudio),
+        nameof(GamesViewModel.AudioToggleLabel)
+    };
+
+    private bool ShouldPlayAudio => IsPoppedHost || (_vm is not null && !_vm.IsPoppedOut);
 
     public GamesView()
     {
@@ -62,8 +101,11 @@ public partial class GamesView : WpfUserControl
         ColumnsStage.SlotBadgeProvider = vm.GetColumnsSlotBadge;
         ColumnsStage.SlotOverlayProvider = vm.GetColumnsSlotOverlay;
         SnakeStage.SnapshotProvider = vm.GetSnakeSnapshot;
+        SnakeStage.PointerHeadingChanged += OnSnakePointerHeading;
         SnakeDx11Stage.SnapshotProvider = vm.GetSnakeSnapshot;
+        SnakeDx11Stage.PointerHeadingChanged += OnSnakePointerHeading;
         SnakeDx11Stage.Dx11Unavailable += OnDx11Unavailable;
+        vm.SnakeKeySteerUsed += OnSnakeKeySteerUsed;
         Game2048Stage.LeftSnapshotProvider = vm.Get2048LeftSnapshot;
         Game2048Stage.RightSnapshotProvider = vm.Get2048RightSnapshot;
         GomokuStage.CellClicked += vm.HandleGomokuCellClick;
@@ -126,6 +168,8 @@ public partial class GamesView : WpfUserControl
 
         vm.StageConfigChanged += OnStageConfigChanged;
         vm.FocusStageRequested += OnFocusStageRequested;
+        vm.VictoryCelebrationVisual += OnVictoryCelebration;
+        vm.BoardKoShatterVisual += OnBoardKoShatter;
         vm.PropertyChanged += OnVmPropertyChanged;
     }
 
@@ -135,6 +179,9 @@ public partial class GamesView : WpfUserControl
         _attached = false;
         GomokuStage.CellClicked -= vm.HandleGomokuCellClick;
         SnakeDx11Stage.Dx11Unavailable -= OnDx11Unavailable;
+        SnakeDx11Stage.PointerHeadingChanged -= OnSnakePointerHeading;
+        SnakeStage.PointerHeadingChanged -= OnSnakePointerHeading;
+        vm.SnakeKeySteerUsed -= OnSnakeKeySteerUsed;
         vm.LineClearVisual -= OnLineClear;
         vm.LockVisual -= OnLock;
         vm.AttackBeamVisual -= OnAttackBeam;
@@ -192,77 +239,92 @@ public partial class GamesView : WpfUserControl
 
         vm.StageConfigChanged -= OnStageConfigChanged;
         vm.FocusStageRequested -= OnFocusStageRequested;
+        vm.VictoryCelebrationVisual -= OnVictoryCelebration;
+        vm.BoardKoShatterVisual -= OnBoardKoShatter;
         vm.PropertyChanged -= OnVmPropertyChanged;
     }
 
     private void SyncStageConfig(GamesViewModel vm)
     {
-        NeonStage.ShowOpponent = vm.ShowOpponentBoard;
-        NeonStage.PlayerCount = vm.ActiveTetrisParticipantCount;
-        NeonStage.LayoutRatio = vm.SelectedLayoutRatio;
-        NeonStage.LeftTitle = vm.LocalTitle;
-        NeonStage.RightTitle = vm.OpponentTitle;
-        NeonStage.RightBadge = vm.OpponentBadge;
-        NeonStage.CenterOverlayText = vm.CenterOverlayText;
-        NeonStage.LeftStatusOverlay = vm.LeftStatusOverlay;
-        NeonStage.RightStatusOverlay = vm.RightStatusOverlay;
-        NeonStage.ColorCycleEnabled = vm.ColorCycleEnabled;
-        NeonStage.ColorCycleSpeed = vm.ColorCycleSpeed;
-        NeonStage.ReducedFlashing = vm.ReducedFlashing;
-        NeonStage.VfxPreset = vm.SelectedVfxPreset;
-        NeonStage.VfxIntensity = vm.VfxIntensity;
-        NeonStage.ShakeIntensity = vm.ShakeIntensity;
-        NeonStage.EnableSweepAndRings = vm.EnableSweepAndRings;
-        NeonStage.EnableChromaticSplit = vm.EnableChromaticSplit;
-        NeonStage.EnableZAxisShards = vm.EnableZAxisShards;
-        NeonStage.TargetFps = vm.SelectedTargetFps;
-        NeonStage.ShowAiHint = vm.ShowAiHint;
-        NeonStage.AiHintPlan = vm.AiHintPlan;
-        NeonStage.AiHintPieceKind = vm.AiHintPieceKind;
-        NeonStage.AiHintSourceActiveKind = vm.AiHintSourceActiveKind;
-        NeonStage.AiSuggestHold = vm.AiSuggestHold;
-        NeonStage.AiSuggestHoldKind = vm.AiSuggestHoldKind;
-        NeonStage.AiSuggestHoldDelta = vm.AiSuggestHoldDelta;
-        NeonStage.EnableSkillsUi = vm.EnableSkillsAndZone;
-
-        SyncSharedBase(GomokuStage, vm);
-        GomokuStage.ShowOpponent = false;
-        GomokuStage.LocalStone = vm.GomokuLocalStone;
-        GomokuStage.CanLocalMove = vm.GomokuCanLocalMove;
-        GomokuStage.IsAiThinking = vm.GomokuIsAiThinking;
-        GomokuStage.ShowThreatAlerts = vm.ShowGomokuThreatAlerts;
-        GomokuStage.AiHintMove = vm.GomokuHintMove;
-
-        SyncSharedBase(PuyoStage, vm);
-        PuyoStage.PlayerCount = vm.ActivePuyoParticipantCount;
-        PuyoStage.AiHintPlan = vm.PuyoHintPlan;
-
-        SyncSharedBase(ColumnsStage, vm);
-        ColumnsStage.PlayerCount = vm.ActiveColumnsParticipantCount;
-        ColumnsStage.AiHintPlan = vm.ColumnsHintPlan;
-
-        SyncSharedBase(SnakeStage, vm);
-        SnakeStage.ShowOpponent = false;
-        SnakeStage.LocalSnakeId = vm.SnakeLocalId;
-        SnakeStage.AiHintDir = vm.SnakeHintDir;
-
-        SnakeDx11Stage.RenderScale = vm.SelectedSnakeRenderScale;
-        SnakeDx11Stage.VSyncEnabled = vm.SnakeVSync;
-        SnakeDx11Stage.TargetFps = vm.SelectedTargetFps;
-        SnakeDx11Stage.LocalSnakeId = vm.SnakeLocalId;
-        if (vm.ShowSnakeDx11Stage)
+        // Pause embedded main-window stage rendering while popped out into GameWindow (eliminates 2x GPU/CPU render load).
+        if (!IsPoppedHost && ActiveStageContainer is not null)
         {
-            var s = vm.GetSnakeSnapshot();
-            var p1 = s?.Snakes.FirstOrDefault(x => x.Id == vm.SnakeLocalId);
-            string hearts = p1 is { MaxLives: > 1 } ? new string('♥', Math.Max(0, p1.Lives)) + new string('♡', Math.Max(0, p1.MaxLives - p1.Lives)) : "";
-            vm.SnakeDx11HudText = s is null
-                ? $"FPS {SnakeDx11Stage.LiveFps}"
-                : $"FPS {SnakeDx11Stage.LiveFps} · {hearts} · {p1?.Score ?? s.PlayerScore:N0} · LEN {p1?.Body.Length ?? s.PlayerLength} · ALIVE {s.AliveCount}";
+            ActiveStageContainer.Visibility = vm.IsPoppedOut ? Visibility.Collapsed : Visibility.Visible;
+            if (vm.IsPoppedOut) return;
         }
 
-        SyncSharedBase(Game2048Stage, vm);
-        Game2048Stage.AiHintDir = vm.Game2048HintDir;
-        Game2048Stage.AiHintPlan = vm.Game2048HintPlan;
+        if (vm.ShowTetrisStage)
+        {
+            NeonStage.ShowOpponent = vm.ShowOpponentBoard;
+            NeonStage.PlayerCount = vm.ActiveTetrisParticipantCount;
+            NeonStage.LayoutRatio = vm.SelectedLayoutRatio;
+            NeonStage.LeftTitle = vm.LocalTitle;
+            NeonStage.RightTitle = vm.OpponentTitle;
+            NeonStage.RightBadge = vm.OpponentBadge;
+            NeonStage.CenterOverlayText = vm.CenterOverlayText;
+            NeonStage.LeftStatusOverlay = vm.LeftStatusOverlay;
+            NeonStage.RightStatusOverlay = vm.RightStatusOverlay;
+            NeonStage.ColorCycleEnabled = vm.ColorCycleEnabled;
+            NeonStage.ColorCycleSpeed = vm.ColorCycleSpeed;
+            NeonStage.ReducedFlashing = vm.ReducedFlashing;
+            NeonStage.VfxPreset = vm.SelectedVfxPreset;
+            NeonStage.VfxIntensity = vm.VfxIntensity;
+            NeonStage.ShakeIntensity = vm.ShakeIntensity;
+            NeonStage.EnableSweepAndRings = vm.EnableSweepAndRings;
+            NeonStage.EnableChromaticSplit = vm.EnableChromaticSplit;
+            NeonStage.EnableZAxisShards = vm.EnableZAxisShards;
+            NeonStage.TargetFps = vm.SelectedTargetFps;
+            NeonStage.ShowAiHint = vm.ShowAiHint;
+            NeonStage.AiHintPlan = vm.AiHintPlan;
+            NeonStage.AiHintPieceKind = vm.AiHintPieceKind;
+            NeonStage.AiHintSourceActiveKind = vm.AiHintSourceActiveKind;
+            NeonStage.AiSuggestHold = vm.AiSuggestHold;
+            NeonStage.AiSuggestHoldKind = vm.AiSuggestHoldKind;
+            NeonStage.AiSuggestHoldDelta = vm.AiSuggestHoldDelta;
+            NeonStage.EnableSkillsUi = vm.EnableSkillsAndZone;
+        }
+        else if (vm.ShowGomokuStage)
+        {
+            SyncSharedBase(GomokuStage, vm);
+            GomokuStage.ShowOpponent = false;
+            GomokuStage.LocalStone = vm.GomokuLocalStone;
+            GomokuStage.CanLocalMove = vm.GomokuCanLocalMove;
+            GomokuStage.IsAiThinking = vm.GomokuIsAiThinking;
+            GomokuStage.ShowThreatAlerts = vm.ShowGomokuThreatAlerts;
+            GomokuStage.AiHintMove = vm.GomokuHintMove;
+        }
+        else if (vm.ShowPuyoStage)
+        {
+            SyncSharedBase(PuyoStage, vm);
+            PuyoStage.PlayerCount = vm.ActivePuyoParticipantCount;
+            PuyoStage.AiHintPlan = vm.PuyoHintPlan;
+        }
+        else if (vm.ShowColumnsStage)
+        {
+            SyncSharedBase(ColumnsStage, vm);
+            ColumnsStage.PlayerCount = vm.ActiveColumnsParticipantCount;
+            ColumnsStage.AiHintPlan = vm.ColumnsHintPlan;
+        }
+        else if (vm.ShowSnakeWpfStage)
+        {
+            SyncSharedBase(SnakeStage, vm);
+            SnakeStage.ShowOpponent = false;
+            SnakeStage.LocalSnakeId = vm.SnakeLocalId;
+            SnakeStage.AiHintDir = vm.SnakeHintDir;
+        }
+        else if (vm.ShowSnakeDx11Stage)
+        {
+            SnakeDx11Stage.RenderScale = vm.SelectedSnakeRenderScale;
+            SnakeDx11Stage.VSyncEnabled = vm.SnakeVSync;
+            SnakeDx11Stage.TargetFps = vm.SelectedTargetFps;
+            SnakeDx11Stage.LocalSnakeId = vm.SnakeLocalId;
+        }
+        else if (vm.Show2048Stage)
+        {
+            SyncSharedBase(Game2048Stage, vm);
+            Game2048Stage.AiHintDir = vm.Game2048HintDir;
+            Game2048Stage.AiHintPlan = vm.Game2048HintPlan;
+        }
     }
 
     private static void SyncSharedBase(NeonStageBase stage, GamesViewModel vm)
@@ -288,29 +350,114 @@ public partial class GamesView : WpfUserControl
         stage.ShowAiHint = vm.ShowAiHint;
     }
 
-    private void OnGomokuStone(int x, int y, Core.Games.GomokuStone stone, int sz) => GomokuStage.TriggerStonePlaced(x, y, stone, sz);
-    private void OnGomokuWin(Core.Games.GomokuCell[] line, Core.Games.GomokuStone winner) => GomokuStage.TriggerWinLaser(line, winner);
+    private void OnVictoryCelebration()
+    {
+        if (ShouldPlayAudio) GameSynthAudio.Instance.PlayVictory();
+        if (_vm is null) return;
+        if (_vm.ShowTetrisStage) NeonStage.TriggerVictoryCelebration();
+        else if (_vm.ShowGomokuStage) GomokuStage.TriggerVictoryCelebration();
+        else if (_vm.ShowPuyoStage) PuyoStage.TriggerVictoryCelebration();
+        else if (_vm.ShowColumnsStage) ColumnsStage.TriggerVictoryCelebration();
+        else if (_vm.ShowSnakeWpfStage) SnakeStage.TriggerVictoryCelebration();
+        else if (_vm.Show2048Stage) Game2048Stage.TriggerVictoryCelebration();
+    }
+
+    private void OnBoardKoShatter(int slot)
+    {
+        if (ShouldPlayAudio) GameSynthAudio.Instance.PlayKo();
+        if (_vm is null) return;
+        if (_vm.ShowTetrisStage) NeonStage.TriggerSlotKoShatter(slot);
+        else if (_vm.ShowPuyoStage) PuyoStage.TriggerBoardKoShatter(slot);
+        else if (_vm.ShowColumnsStage) ColumnsStage.TriggerBoardKoShatter(slot);
+        else if (_vm.Show2048Stage) Game2048Stage.TriggerBoardKoShatter(slot);
+    }
+
+    private void OnGomokuStone(int x, int y, Core.Games.GomokuStone stone, int sz)
+    {
+        GomokuStage.TriggerStonePlaced(x, y, stone, sz);
+        if (ShouldPlayAudio) GameSynthAudio.Instance.PlayStoneTap();
+    }
+    private void OnGomokuWin(Core.Games.GomokuCell[] line, Core.Games.GomokuStone winner)
+    {
+        GomokuStage.TriggerWinLaser(line, winner);
+        if (ShouldPlayAudio) GameSynthAudio.Instance.PlaySpecial();
+    }
     private void OnGomokuPreview(int tier) => GomokuStage.TriggerPreviewVfx(tier);
 
-    private void OnPuyoLock(bool isLeft) => PuyoStage.TriggerLockBounce(isLeft);
-    private void OnPuyoHardDrop(bool isLeft, Core.Games.PuyoPairState pair) => PuyoStage.TriggerHardDropSlide(isLeft, pair);
-    private void OnPuyoChainPop(bool isLeft, Core.Games.PuyoClearEvent ev, int w, int h) => PuyoStage.TriggerChainPop(isLeft, ev, w, h);
-    private void OnPuyoAttackBeam(bool fromLeft, int power, System.Windows.Media.Color color) => PuyoStage.TriggerAttackBeam(fromLeft, power, color);
-    private void OnPuyoOffsetClash(System.Windows.Media.Color a, System.Windows.Media.Color b) => PuyoStage.TriggerOffsetClash(a, b);
+    private void OnPuyoLock(bool isLeft)
+    {
+        PuyoStage.TriggerLockBounce(isLeft);
+        if (isLeft && ShouldPlayAudio) GameSynthAudio.Instance.PlayLock();
+    }
+    private void OnPuyoHardDrop(bool isLeft, Core.Games.PuyoPairState pair)
+    {
+        PuyoStage.TriggerHardDropSlide(isLeft, pair);
+        if (isLeft && ShouldPlayAudio) GameSynthAudio.Instance.PlayLock(hardDrop: true);
+    }
+    private void OnPuyoChainPop(bool isLeft, Core.Games.PuyoClearEvent ev, int w, int h)
+    {
+        PuyoStage.TriggerChainPop(isLeft, ev, w, h);
+        if (isLeft && ShouldPlayAudio) GameSynthAudio.Instance.PlayClear(ev.ChainNumber - 1, Math.Min(3, ev.ChainNumber));
+    }
+    private void OnPuyoAttackBeam(bool fromLeft, int power, System.Windows.Media.Color color)
+    {
+        PuyoStage.TriggerAttackBeam(fromLeft, power, color);
+        if (fromLeft && ShouldPlayAudio) GameSynthAudio.Instance.PlayAttack();
+    }
+    private void OnPuyoOffsetClash(System.Windows.Media.Color a, System.Windows.Media.Color b)
+    {
+        PuyoStage.TriggerOffsetClash(a, b);
+        if (ShouldPlayAudio) GameSynthAudio.Instance.PlaySpecial();
+    }
     private void OnPuyoPreview(int tier) => PuyoStage.TriggerPreviewVfx(tier);
     private void OnPuyoSlotLock(int slot) => PuyoStage.TriggerSlotLockBounce(slot);
     private void OnPuyoSlotChainPop(int slot, Core.Games.PuyoClearEvent ev, int w, int h) => PuyoStage.TriggerSlotChainPop(slot, ev, w, h);
     private void OnPuyoSlotAttackBeam(int fromSlot, int toSlot, int power, System.Windows.Media.Color color) => PuyoStage.TriggerSlotAttackBeam(fromSlot, toSlot, power, color);
 
     private void OnColumnsCycle(bool isLeft) => ColumnsStage.TriggerCycleRibbon(isLeft);
-    private void OnColumnsHardDrop(bool isLeft, Core.Games.ColumnsPieceState act) => ColumnsStage.TriggerHardDropSlide(isLeft, act);
-    private void OnColumnsClear(bool isLeft, Core.Games.ColumnsClearEvent ev, int w, int h) => ColumnsStage.TriggerMatchClear(isLeft, ev, w, h);
+    private void OnColumnsHardDrop(bool isLeft, Core.Games.ColumnsPieceState act)
+    {
+        ColumnsStage.TriggerHardDropSlide(isLeft, act);
+        if (isLeft && ShouldPlayAudio) GameSynthAudio.Instance.PlayLock(hardDrop: true);
+    }
+    private void OnColumnsClear(bool isLeft, Core.Games.ColumnsClearEvent ev, int w, int h)
+    {
+        ColumnsStage.TriggerMatchClear(isLeft, ev, w, h);
+        if (isLeft && ShouldPlayAudio)
+        {
+            if (ev.WasMagicGem) GameSynthAudio.Instance.PlaySpecial();
+            else GameSynthAudio.Instance.PlayClear(ev.ChainNumber - 1, Math.Min(3, ev.ChainNumber));
+        }
+    }
     private void OnColumnsStoneRise(bool isLeft, int rows) => ColumnsStage.TriggerStoneRise(isLeft, rows);
-    private void OnColumnsAttackBeam(bool fromLeft, int rows, System.Windows.Media.Color color) => ColumnsStage.TriggerAttackBeam(fromLeft, rows, color);
+    private void OnColumnsAttackBeam(bool fromLeft, int rows, System.Windows.Media.Color color)
+    {
+        ColumnsStage.TriggerAttackBeam(fromLeft, rows, color);
+        if (fromLeft && ShouldPlayAudio) GameSynthAudio.Instance.PlayAttack();
+    }
     private void OnColumnsPreview(int tier) => ColumnsStage.TriggerPreviewVfx(tier);
     private void OnColumnsSlotClear(int slot, Core.Games.ColumnsClearEvent ev, int w, int h) => ColumnsStage.TriggerSlotMatchClear(slot, ev, w, h);
     private void OnColumnsSlotStoneRise(int slot, int rows) => ColumnsStage.TriggerSlotStoneRise(slot, rows);
     private void OnColumnsSlotAttackBeam(int fromSlot, int toSlot, int rows, System.Windows.Media.Color color) => ColumnsStage.TriggerSlotAttackBeam(fromSlot, toSlot, rows, color);
+
+    private void OnSnakePointerHeading(double headingRad) => _vm?.SetLocalPointerHeading(headingRad);
+
+    private void OnSnakeKeySteerUsed()
+    {
+        SnakeStage.SuspendPointerSteering();
+        SnakeDx11Stage.SuspendPointerSteering();
+    }
+
+    private void OnStagePreviewMouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (_vm is { ShowSnakeDx11Stage: true })
+            SnakeDx11Stage.UpdatePointerPosition(e.GetPosition(SnakeDx11Stage));
+    }
+
+    private void OnStageMouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        SnakeDx11Stage.ClearPointerPosition();
+    }
 
     private void OnDx11Unavailable(string reason)
     {
@@ -321,6 +468,12 @@ public partial class GamesView : WpfUserControl
     {
         SnakeStage.TriggerEatVfx(ev);
         SnakeDx11Stage.TriggerEatVfx(ev);
+        if (ShouldPlayAudio && _vm is not null && ev.SnakeId == _vm.SnakeLocalId)
+        {
+            if (ev.Kind == Core.Games.SnakeTreasureKind.EnergyOrb) GameSynthAudio.Instance.PlayEat(1);
+            else if (ev.Kind is Core.Games.SnakeTreasureKind.GoldenStar or Core.Games.SnakeTreasureKind.PrismGem) GameSynthAudio.Instance.PlayEat(3);
+            else GameSynthAudio.Instance.PlaySpecial();
+        }
     }
     private void OnSnakeExpired(Core.Games.SnakeTreasure tr)
     {
@@ -331,16 +484,19 @@ public partial class GamesView : WpfUserControl
     {
         SnakeStage.TriggerLifeLostVfx(ev);
         SnakeDx11Stage.TriggerLifeLostVfx(ev);
+        if (ShouldPlayAudio && _vm is not null && ev.SnakeId == _vm.SnakeLocalId) GameSynthAudio.Instance.PlayKo();
     }
     private void OnSnakeKill(Core.Games.SnakeKillEvent ev)
     {
         SnakeStage.TriggerKillVfx(ev);
         SnakeDx11Stage.TriggerKillVfx(ev);
+        if (ShouldPlayAudio) GameSynthAudio.Instance.PlayKo();
     }
     private void OnSnakePortal(Core.Games.SnakePortalEvent ev)
     {
         SnakeStage.TriggerPortalVfx(ev);
         SnakeDx11Stage.TriggerPortalVfx(ev);
+        if (ShouldPlayAudio && _vm is not null && ev.SnakeId == _vm.SnakeLocalId) GameSynthAudio.Instance.PlayAttack();
     }
     private void OnSnakePortalMoved(Core.Games.SnakePortalMovedEvent ev)
     {
@@ -351,21 +507,25 @@ public partial class GamesView : WpfUserControl
     {
         SnakeStage.TriggerShockBombVfx(ev);
         SnakeDx11Stage.TriggerShockBombVfx(ev);
+        if (ShouldPlayAudio) GameSynthAudio.Instance.PlaySpecial();
     }
     private void OnSnakePlasmaBeam(Core.Games.SnakePlasmaBeamEvent ev)
     {
         SnakeStage.TriggerPlasmaBeamVfx(ev);
         SnakeDx11Stage.TriggerPlasmaBeamVfx(ev);
+        if (ShouldPlayAudio) GameSynthAudio.Instance.PlaySpecial();
     }
     private void OnSnakeTreasureRain(Core.Games.SnakeTreasureRainEvent ev)
     {
         SnakeStage.TriggerTreasureRainVfx(ev);
         SnakeDx11Stage.TriggerTreasureRainVfx(ev);
+        if (ShouldPlayAudio) GameSynthAudio.Instance.PlayEat(3);
     }
     private void OnSnakeRam(Core.Games.SnakeRamImpactEvent ev)
     {
         SnakeStage.TriggerRamImpactVfx(ev);
         SnakeDx11Stage.TriggerRamImpactVfx(ev);
+        if (ShouldPlayAudio) GameSynthAudio.Instance.PlayLock(hardDrop: true);
     }
     private void OnSnakePreview(int tier)
     {
@@ -373,7 +533,11 @@ public partial class GamesView : WpfUserControl
         SnakeDx11Stage.TriggerPreviewVfx(tier);
     }
 
-    private void On2048Merge(bool isLeft, Core.Games.Game2048MergeEvent ev, int sz) => Game2048Stage.TriggerMergeVfx(isLeft, ev, sz);
+    private void On2048Merge(bool isLeft, Core.Games.Game2048MergeEvent ev, int sz)
+    {
+        Game2048Stage.TriggerMergeVfx(isLeft, ev, sz);
+        if (isLeft && ShouldPlayAudio) GameSynthAudio.Instance.PlayMerge(ev.MaxTileMerged);
+    }
     private void On2048MoveAnim(bool isLeft, Core.Games.Game2048MoveAnim anim) => Game2048Stage.TriggerMoveAnim(isLeft, anim);
     private void On2048BoardPop(bool isLeft) => Game2048Stage.TriggerBoardPop(isLeft);
     private void On2048AttackBeam(bool fromLeft, int power, System.Windows.Media.Color col) => Game2048Stage.TriggerAttackBeam(fromLeft, power, col);
@@ -381,7 +545,31 @@ public partial class GamesView : WpfUserControl
 
     private void OnVmPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (_vm is not null) SyncStageConfig(_vm);
+        if (_vm is null) return;
+        if (e.PropertyName is not null && HighFreqHudProps.Contains(e.PropertyName))
+        {
+            // Lightweight DX11 HUD refresh without re-entering SyncStageConfig
+            if (e.PropertyName == nameof(GamesViewModel.CurrentScore) && _vm.ShowSnakeDx11Stage && (IsPoppedHost || !_vm.IsPoppedOut))
+            {
+                var s = _vm.GetSnakeSnapshot();
+                var p1 = s?.Snakes.FirstOrDefault(x => x.Id == _vm.SnakeLocalId);
+                string hearts = p1 is { MaxLives: > 1 } ? new string('♥', Math.Max(0, p1.Lives)) + new string('♡', Math.Max(0, p1.MaxLives - p1.Lives)) : "";
+                _vm.SnakeDx11HudText = s is null
+                    ? $"FPS {SnakeDx11Stage.LiveFps}"
+                    : $"FPS {SnakeDx11Stage.LiveFps} · {hearts} · {p1?.Score ?? s.PlayerScore:N0} · LEN {p1?.Body.Length ?? s.PlayerLength} · ALIVE {s.AliveCount}";
+            }
+            return;
+        }
+        if (e.PropertyName == nameof(GamesViewModel.SessionState) && _vm.SessionState is GameSessionState.Lobby or GameSessionState.Countdown)
+        {
+            NeonStage.ResetEffects();
+            GomokuStage.ResetEffects();
+            PuyoStage.ResetEffects();
+            ColumnsStage.ResetEffects();
+            SnakeStage.ResetEffects();
+            Game2048Stage.ResetEffects();
+        }
+        SyncStageConfig(_vm);
     }
 
     private void OnStageConfigChanged()
@@ -399,22 +587,37 @@ public partial class GamesView : WpfUserControl
     }
 
     private void OnLineClear(bool isLeft, Core.Games.TetrisClearedLineEvent ev, int w, int h)
-        => NeonStage.TriggerLineClearEffect(isLeft, ev, w, h);
+    {
+        NeonStage.TriggerLineClearEffect(isLeft, ev, w, h);
+        if (isLeft && ShouldPlayAudio) GameSynthAudio.Instance.PlayClear(ev.Combo + ev.LineCount - 1, Math.Min(3, ev.LineCount));
+    }
 
     private void OnLock(bool isLeft, Core.Games.TetrisLockEvent ev)
-        => NeonStage.TriggerLockImpact(isLeft, ev);
+    {
+        NeonStage.TriggerLockImpact(isLeft, ev);
+        if (isLeft && ShouldPlayAudio) GameSynthAudio.Instance.PlayLock(ev.WasHardDrop);
+    }
 
     private void OnAttackBeam(bool fromLeftToRight, int lines, byte colorId)
-        => NeonStage.TriggerAttackBeam(fromLeftToRight, lines, colorId);
+    {
+        NeonStage.TriggerAttackBeam(fromLeftToRight, lines, colorId);
+        if (fromLeftToRight && ShouldPlayAudio) GameSynthAudio.Instance.PlayAttack();
+    }
 
     private void OnGarbageFlash(bool isLeft, int lines)
         => NeonStage.TriggerGarbageFlash(isLeft, lines);
 
     private void OnLevelShift()
-        => NeonStage.TriggerLevelShift();
+    {
+        NeonStage.TriggerLevelShift();
+        if (ShouldPlayAudio) GameSynthAudio.Instance.PlaySpecial();
+    }
 
     private void OnShiftVisual(bool isLeft, Core.Games.TetrisShiftEvent ev)
-        => NeonStage.TriggerShiftAnimation(isLeft, ev);
+    {
+        NeonStage.TriggerShiftAnimation(isLeft, ev);
+        if (isLeft && ShouldPlayAudio) GameSynthAudio.Instance.PlaySpecial();
+    }
 
     private void OnSkillBannerVisual(bool isLeft, string text, System.Windows.Media.Color color)
         => NeonStage.TriggerSkillBanner(isLeft, text, color);

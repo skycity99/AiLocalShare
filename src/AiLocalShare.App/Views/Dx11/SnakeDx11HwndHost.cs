@@ -45,6 +45,7 @@ public sealed unsafe class SnakeDx11HwndHost : HwndHost
         public float P0Ax, P0Ay, P0Bx, P0By;
         public float P1Ax, P1Ay, P1Bx, P1By;
         public float PortalCount, PortalAspect, PM2, PM3;
+        public float RippleX, RippleY, RippleAge, RippleStrength;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -82,6 +83,78 @@ public sealed unsafe class SnakeDx11HwndHost : HwndHost
     public Func<SnakeSnapshot?>? SnapshotProvider { get; set; }
     public int LocalSnakeId { get; set; } = 1;
     public event Action<string>? Dx11Unavailable;
+    public event Action<double>? PointerHeadingChanged;
+
+    private volatile bool _ptrActive;
+    private float _ptrU, _ptrV;
+    private double _lastPtrDipX = -9999, _lastPtrDipY = -9999;
+    private double _lastDispatchedHeading = -999;
+    private long _lastDispatchedHeadingTs;
+
+    public void SuspendPointerSteering() => _ptrActive = false;
+
+    public void ClearPointerPosition()
+    {
+        _ptrActive = false;
+        _lastPtrDipX = -9999;
+        _lastPtrDipY = -9999;
+    }
+
+    public void UpdatePointerPosition(System.Windows.Point localPos)
+    {
+        double w = ActualWidth, h = ActualHeight;
+        if (w < 8 || h < 8) return;
+        double mdx = localPos.X - _lastPtrDipX, mdy = localPos.Y - _lastPtrDipY;
+        if (mdx * mdx + mdy * mdy >= 4.0) _ptrActive = true;
+        _lastPtrDipX = localPos.X;
+        _lastPtrDipY = localPos.Y;
+        _ptrU = (float)Math.Clamp(localPos.X / w, 0.0, 1.0);
+        _ptrV = (float)Math.Clamp(localPos.Y / h, 0.0, 1.0);
+
+        if (!_ptrActive || PointerHeadingChanged is null) return;
+        var snap = SnapshotProvider?.Invoke();
+        var me = snap?.Snakes.FirstOrDefault(x => x.Id == LocalSnakeId && x.IsAlive && x.IsFreeAngle);
+        if (me is null || me.Body.Length == 0) return;
+        long nowTs = Stopwatch.GetTimestamp();
+        double floatT = SnakeEngine.ComputeFloatInterpT(me, snap!.SnapshotTimestamp, nowTs);
+        var (hx, hy) = GetSnakeCellPos(me, 0, me.MoveProgress, floatT);
+        double hu = 0.03 + (hx + 0.5) / Math.Max(1, snap.Width) * 0.94;
+        double hv = 0.06 + (hy + 0.5) / Math.Max(1, snap.Height) * 0.88;
+        double vx = (_ptrU - hu) * w;
+        double vy = (_ptrV - hv) * h;
+        if (vx * vx + vy * vy >= 64.0)
+        {
+            double rad = Math.Atan2(vy, vx);
+            _lastDispatchedHeading = rad;
+            _lastDispatchedHeadingTs = nowTs;
+            PointerHeadingChanged.Invoke(rad);
+        }
+    }
+
+    private static (double X, double Y) GetSnakeCellPos(SnakeActorSnapshot s, int idx, double gridT, double floatT)
+    {
+        if (s.IsFreeAngle && s.BodyFloatXY is not null && idx * 2 + 1 < s.BodyFloatXY.Length)
+        {
+            double cx = s.BodyFloatXY[idx * 2];
+            double cy = s.BodyFloatXY[idx * 2 + 1];
+            if (floatT < 0.999 && s.PrevBodyFloatXY is not null && idx * 2 + 1 < s.PrevBodyFloatXY.Length)
+            {
+                double px = s.PrevBodyFloatXY[idx * 2];
+                double py = s.PrevBodyFloatXY[idx * 2 + 1];
+                if (Math.Abs(cx - px) <= 3.5 && Math.Abs(cy - py) <= 3.5)
+                    return (px + (cx - px) * floatT, py + (cy - py) * floatT);
+            }
+            return (cx, cy);
+        }
+        var curr = s.Body[idx];
+        if (s.PrevBody is not null && idx < s.PrevBody.Length)
+        {
+            var pr = s.PrevBody[idx];
+            if (Math.Abs(curr.X - pr.X) <= 1.5 && Math.Abs(curr.Y - pr.Y) <= 1.5)
+                return (pr.X + (curr.X - pr.X) * gridT, pr.Y + (curr.Y - pr.Y) * gridT);
+        }
+        return (curr.X, curr.Y);
+    }
 
     public volatile int LiveFps;
     public volatile bool VSyncEnabled;
@@ -103,6 +176,9 @@ public sealed unsafe class SnakeDx11HwndHost : HwndHost
     private readonly ConcurrentQueue<BurstReq> _bursts = new();
     private readonly Dictionary<int, (GridPt Head, double ShownT)> _monoInterp = [];
     private readonly List<(int X1, int Y1, int X2, int Y2, double Life, double MaxLife)> _beams = [];
+    private readonly List<(int SnakeId, float Progress)> _dxDigestPulses = [];
+    private float _rippleUvX = 0.5f, _rippleUvY = 0.5f, _rippleAge = 1f, _rippleStrength = 0f;
+    private readonly object _vfxSync = new();
     private readonly Random _rng = new(998877);
     private readonly ManualResetEventSlim _wakeEvent = new(false);
 
@@ -168,11 +244,28 @@ public sealed unsafe class SnakeDx11HwndHost : HwndHost
         if (_bursts.Count < 32) _bursts.Enqueue(new(gx, gy, count, speed, r, g, b));
     }
 
+    private void TriggerGridRipple(int gx, int gy, float strength = 1.0f)
+    {
+        lock (_vfxSync)
+        {
+            _rippleUvX = 0.03f + (gx + 0.5f) / Math.Max(1f, (float)_lastCols) * 0.94f;
+            _rippleUvY = 0.06f + (gy + 0.5f) / Math.Max(1f, (float)_lastRows) * 0.88f;
+            _rippleAge = 0f;
+            _rippleStrength = Math.Clamp(strength, 0.2f, 1.5f);
+        }
+    }
+
     public void TriggerEatVfx(SnakeEatEvent ev)
     {
         var c = GetKindRgb(ev.Kind, ev.ColorTheme, 0);
         int cnt = ev.Kind == SnakeTreasureKind.PrismGem ? 120 : ev.Kind == SnakeTreasureKind.GoldenStar ? 85 : ev.Kind == SnakeTreasureKind.EnergyOrb ? 28 : 65;
         QueueBurst(ev.X, ev.Y, cnt, ev.Kind == SnakeTreasureKind.PrismGem ? 1.15f : 0.85f, c[0], c[1], c[2]);
+        lock (_vfxSync)
+        {
+            if (_dxDigestPulses.Count < 16) _dxDigestPulses.Add((ev.SnakeId, 0f));
+        }
+        if (ev.Kind is SnakeTreasureKind.PrismGem or SnakeTreasureKind.GoldenStar or SnakeTreasureKind.ShockBomb or SnakeTreasureKind.PlasmaBeam)
+            TriggerGridRipple(ev.X, ev.Y, ev.Kind == SnakeTreasureKind.PrismGem ? 1.25f : 0.85f);
     }
     public void TriggerTreasureExpiredVfx(SnakeTreasure tr)
     {
@@ -184,15 +277,20 @@ public sealed unsafe class SnakeDx11HwndHost : HwndHost
         var th = ThemeCols[Math.Clamp(ev.ColorTheme, 0, ThemeCols.Length - 1)].Mid;
         for (int i = 0; i < ev.ShatteredBody.Length; i += 4)
             QueueBurst(ev.ShatteredBody[i].X, ev.ShatteredBody[i].Y, 22, 0.9f, th[0], th[1], th[2]);
+        if (ev.ShatteredBody.Length > 0) TriggerGridRipple(ev.ShatteredBody[0].X, ev.ShatteredBody[0].Y, 1.15f);
     }
     public void TriggerKillVfx(SnakeKillEvent ev)
     {
         var th = ThemeCols[Math.Clamp(ev.ColorTheme, 0, ThemeCols.Length - 1)].Mid;
         for (int i = 0; i < ev.ShatteredBody.Length; i += 4)
             QueueBurst(ev.ShatteredBody[i].X, ev.ShatteredBody[i].Y, 26, 1.0f, th[0], th[1], th[2]);
+        if (ev.ShatteredBody.Length > 0) TriggerGridRipple(ev.ShatteredBody[0].X, ev.ShatteredBody[0].Y, 1.35f);
     }
     public void TriggerRamImpactVfx(SnakeRamImpactEvent ev)
-        => QueueBurst(ev.X, ev.Y, 90, 1.1f, 1.0f, 0.48f, 0.12f);
+    {
+        QueueBurst(ev.X, ev.Y, 90, 1.1f, 1.0f, 0.48f, 0.12f);
+        TriggerGridRipple(ev.X, ev.Y, 1.05f);
+    }
     public void TriggerPortalVfx(SnakePortalEvent ev)
     {
         QueueBurst(ev.From.X, ev.From.Y, 36, 0.65f, 0.0f, 0.95f, 1.0f);
@@ -206,7 +304,10 @@ public sealed unsafe class SnakeDx11HwndHost : HwndHost
         QueueBurst(ev.NewB.X, ev.NewB.Y, 36, 0.7f, 1f, 1f, 1f);
     }
     public void TriggerShockBombVfx(SnakeShockBombEvent ev)
-        => QueueBurst(ev.X, ev.Y, 160, 1.35f, 1.0f, 0.48f, 0.10f);
+    {
+        QueueBurst(ev.X, ev.Y, 160, 1.35f, 1.0f, 0.48f, 0.10f);
+        TriggerGridRipple(ev.X, ev.Y, 1.45f);
+    }
     public void TriggerPlasmaBeamVfx(SnakePlasmaBeamEvent ev)
     {
         lock (_beams) _beams.Add((ev.FromX, ev.FromY, ev.ToX, ev.ToY, 0, 0.42));
@@ -607,9 +708,27 @@ public sealed unsafe class SnakeDx11HwndHost : HwndHost
         NativeDx11.Dispatch(_ctx, (ParticleCount + 255) / 256, 1, 1);
         NativeDx11.CSSetUAVs(_ctx, 0, 1, null1);
 
-        // 2. Pack cubes & wireframe cages once into StructuredBuffers (portals drawn razor-sharp inside BgPS!)
+        // 2. Pack cubes & wireframe cages once into StructuredBuffers (portals & GPU grid ripples drawn razor-sharp inside BgPS!)
         int nCube = 0, nWire = 0;
         var scb = new SceneCB { Width = rtW, Height = rtH, Time = (float)time, Cols = cols, Rows = rows, Aspect = aspect, PortalAspect = aspect };
+        lock (_vfxSync)
+        {
+            if (_rippleStrength > 0.005f)
+            {
+                _rippleAge += (float)dt * 1.15f;
+                _rippleStrength = Math.Max(0f, _rippleStrength - (float)dt * 1.45f);
+                scb.RippleX = _rippleUvX;
+                scb.RippleY = _rippleUvY;
+                scb.RippleAge = _rippleAge;
+                scb.RippleStrength = _rippleStrength;
+            }
+            for (int i = _dxDigestPulses.Count - 1; i >= 0; i--)
+            {
+                float np = _dxDigestPulses[i].Progress + (float)dt * 2.1f;
+                if (np >= 1f) _dxDigestPulses.RemoveAt(i);
+                else _dxDigestPulses[i] = (_dxDigestPulses[i].SnakeId, np);
+            }
+        }
         if (snap is not null)
         {
             scb.PortalCount = Math.Min(2, snap.Portals.Length);
@@ -678,12 +797,36 @@ public sealed unsafe class SnakeDx11HwndHost : HwndHost
                 var baseTh = ThemeCols[Math.Clamp(s.ColorTheme, 0, ThemeCols.Length - 1)];
                 var th = ThemeCols[s.OverdriveSec > 0 ? 4 : Math.Clamp(s.ColorTheme, 0, ThemeCols.Length - 1)];
                 int len = s.Body.Length;
+                double floatT = SnakeEngine.ComputeFloatInterpT(s, snap.SnapshotTimestamp, nowTs);
+                var (hx0, hy0) = GetSnakeCellPos(s, 0, shownT, floatT);
+
+                // Continuous Slither-style stationary cursor steering in DX11 360° mode
+                if (isLocal && s.IsFreeAngle && _ptrActive && PointerHeadingChanged is not null)
+                {
+                    double elapsedMs = (nowTs - _lastDispatchedHeadingTs) * 1000.0 / Stopwatch.Frequency;
+                    if (elapsedMs >= 28.0)
+                    {
+                        double hu = 0.03 + (hx0 + 0.5) / Math.Max(1, cols) * 0.94;
+                        double hv = 0.06 + (hy0 + 0.5) / Math.Max(1, rows) * 0.88;
+                        double dvx = (_ptrU - hu) * scW;
+                        double dvy = (_ptrV - hv) * scH;
+                        if (dvx * dvx + dvy * dvy >= 64.0)
+                        {
+                            double rad = Math.Atan2(dvy, dvx);
+                            double diff = Math.Abs(rad - _lastDispatchedHeading);
+                            if (diff > Math.PI) diff = Math.PI * 2 - diff;
+                            if (diff >= 0.035)
+                            {
+                                _lastDispatchedHeading = rad;
+                                _lastDispatchedHeadingTs = nowTs;
+                                _ = Dispatcher.BeginInvoke(() => PointerHeadingChanged?.Invoke(rad));
+                            }
+                        }
+                    }
+                }
+
                 if (isLocal && nWire < MaxWires)
                 {
-                    var ch = s.Body[0];
-                    double hx0 = ch.X, hy0 = ch.Y;
-                    if (s.PrevBody is not null && s.PrevBody.Length > 0 && Math.Abs(ch.X - s.PrevBody[0].X) <= 1.5 && Math.Abs(ch.Y - s.PrevBody[0].Y) <= 1.5)
-                    { hx0 = s.PrevBody[0].X + (ch.X - s.PrevBody[0].X) * shownT; hy0 = s.PrevBody[0].Y + (ch.Y - s.PrevBody[0].Y) * shownT; }
                     float hwx = (-spanX + ((float)(hx0 + s.VisualOffsetX) + 0.5f) * cellW) * aspect;
                     float hwy = spanY - ((float)(hy0 + s.VisualOffsetY) + 0.5f) * cellH;
                     float pMul = 2.8f + 0.40f * (float)Math.Sin(time * 6.5);
@@ -691,10 +834,6 @@ public sealed unsafe class SnakeDx11HwndHost : HwndHost
                 }
                 else if (s.IsHuman && !isLocal && nWire < MaxWires)
                 {
-                    var ch = s.Body[0];
-                    double hx0 = ch.X, hy0 = ch.Y;
-                    if (s.PrevBody is not null && s.PrevBody.Length > 0 && Math.Abs(ch.X - s.PrevBody[0].X) <= 1.5 && Math.Abs(ch.Y - s.PrevBody[0].Y) <= 1.5)
-                    { hx0 = s.PrevBody[0].X + (ch.X - s.PrevBody[0].X) * shownT; hy0 = s.PrevBody[0].Y + (ch.Y - s.PrevBody[0].Y) * shownT; }
                     float hwx = (-spanX + ((float)(hx0 + s.VisualOffsetX) + 0.5f) * cellW) * aspect;
                     float hwy = spanY - ((float)(hy0 + s.VisualOffsetY) + 0.5f) * cellH;
                     _wires[nWire++] = new() { PX = hwx, PY = hwy, PZ = -0.02f, Scale = baseScale * 2.35f, RX = (float)time * 0.9f, RY = (float)time * 1.1f, Glow = 0.78f, R = baseTh.HeadHot[0], G = baseTh.HeadHot[1], B = baseTh.HeadHot[2], A = 0.85f };
@@ -702,14 +841,7 @@ public sealed unsafe class SnakeDx11HwndHost : HwndHost
                 for (int i = len - 1; i >= 0 && nCube < MaxCubes; i--)
                 {
                     float u = len > 1 ? i / (float)(len - 1) : 0f;
-                    var curr = s.Body[i];
-                    double ix = curr.X, iy = curr.Y;
-                    if (s.PrevBody is not null && i < s.PrevBody.Length)
-                    {
-                        var pr = s.PrevBody[i];
-                        if (Math.Abs(curr.X - pr.X) <= 1.5 && Math.Abs(curr.Y - pr.Y) <= 1.5)
-                        { ix = pr.X + (curr.X - pr.X) * shownT; iy = pr.Y + (curr.Y - pr.Y) * shownT; }
-                    }
+                    var (ix, iy) = GetSnakeCellPos(s, i, shownT, floatT);
                     double whip = s.StunSec > 0 ? Math.Sin(s.WhipPhase - i * 0.55) * 0.35 * (s.StunSec / 0.6) : 0;
                     float wx = (-spanX + ((float)(ix + s.VisualOffsetX + whip) + 0.5f) * cellW) * aspect;
                     float wy = spanY - ((float)(iy + s.VisualOffsetY) + 0.5f) * cellH;
@@ -732,10 +864,22 @@ public sealed unsafe class SnakeDx11HwndHost : HwndHost
                     else if (u < 0.35f) { float k = u / 0.35f; r = th.HeadHot[0] * 0.6f + th.Mid[0] * 0.4f + (th.Mid[0] - (th.HeadHot[0] * 0.6f + th.Mid[0] * 0.4f)) * k; g = th.HeadHot[1] * 0.6f + th.Mid[1] * 0.4f + (th.Mid[1] - (th.HeadHot[1] * 0.6f + th.Mid[1] * 0.4f)) * k; b = th.HeadHot[2] * 0.6f + th.Mid[2] * 0.4f + (th.Mid[2] - (th.HeadHot[2] * 0.6f + th.Mid[2] * 0.4f)) * k; }
                     else { float k = (u - 0.35f) / 0.65f; r = th.Mid[0] + (th.TailDeep[0] - th.Mid[0]) * k; g = th.Mid[1] + (th.TailDeep[1] - th.Mid[1]) * k; b = th.Mid[2] + (th.TailDeep[2] - th.Mid[2]) * k; }
 
-                    float buffScale = s.RamSec > 0 ? 1.20f : (s.OverdriveSec > 0 ? (1.0f + 0.14f * (float)Math.Sin(time * 14.0 - i * 0.6)) : 1.0f);
+                    float digestBoost = 0f;
+                    lock (_vfxSync)
+                    {
+                        for (int pi = 0; pi < _dxDigestPulses.Count; pi++)
+                        {
+                            if (_dxDigestPulses[pi].SnakeId != s.Id) continue;
+                            float dd = Math.Abs(u - _dxDigestPulses[pi].Progress);
+                            if (dd < 0.14f) digestBoost = Math.Max(digestBoost, 1f - dd / 0.14f);
+                        }
+                    }
+                    float buffScale = (s.RamSec > 0 ? 1.20f : (s.OverdriveSec > 0 ? (1.0f + 0.14f * (float)Math.Sin(time * 14.0 - i * 0.6)) : 1.0f)) * (1.0f + digestBoost * 0.30f);
                     float sizeRole = isLocal ? 1.14f : (s.IsHuman ? 1.04f : 0.92f);
                     float alpha = (s.ShieldSec > 0 ? 0.68f : 0.96f - u * 0.24f) * (isLocal ? 1.0f : (s.IsHuman ? 0.94f : 0.70f));
-                    _cubes[nCube++] = new() { PX = wx, PY = wy, PZ = -0.02f + u * 0.04f, Scale = baseScale * (1.62f - u * 0.82f) * buffScale * sizeRole, RX = s.RamSec > 0 ? 0.78f : 0.05f, RY = s.RamSec > 0 ? 0.78f : -0.08f, Glow = i == 0 || s.RamSec > 0 || s.OverdriveSec > 0 ? 0.52f : 0.12f, R = r, G = g, B = b, A = alpha };
+                    float glowVal = (i == 0 || s.RamSec > 0 || s.OverdriveSec > 0 ? 0.52f : 0.12f) + digestBoost * 1.95f;
+                    if (digestBoost > 0.05f) { r = Math.Min(1f, r + digestBoost * 0.55f); g = Math.Min(1f, g + digestBoost * 0.55f); b = Math.Min(1f, b + digestBoost * 0.55f); }
+                    _cubes[nCube++] = new() { PX = wx, PY = wy, PZ = -0.02f + u * 0.04f, Scale = baseScale * (1.62f - u * 0.82f) * buffScale * sizeRole, RX = s.RamSec > 0 ? 0.78f : 0.05f, RY = s.RamSec > 0 ? 0.78f : -0.08f, Glow = glowVal, R = r, G = g, B = b, A = alpha };
 
                     // Outer wireframe armor/shield cage on alternating segments for dramatic buff silhouettes!
                     if (nWire < MaxWires && (i % 2 == 0) && (s.RamSec > 0 || s.ShieldSec > 0 || s.FrostSec > 0))

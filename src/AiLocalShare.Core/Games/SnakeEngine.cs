@@ -8,6 +8,12 @@ public enum SnakeDir : byte
     Left = 3
 }
 
+public enum SnakeMovementMode : byte
+{
+    Grid4Way = 0,     // Classic 4-direction grid movement (default)
+    FreeAngle360 = 1  // Smooth 360-degree continuous Slither-style steering (no self-collision)
+}
+
 public enum SnakeTreasureKind : byte
 {
     EnergyOrb = 0,      // Standard glowing orb (+100, len+1, keeps combo)
@@ -43,7 +49,8 @@ public sealed record SnakeConfig(
     int HumanCount = 0,
     string[]? PlayerNames = null,
     double TreasureRateMultiplier = 0.60,
-    double SpecialTreasureRateMultiplier = 1.60)
+    double SpecialTreasureRateMultiplier = 1.60,
+    SnakeMovementMode MovementMode = SnakeMovementMode.Grid4Way)
 {
     public int NormalizedWidth => Math.Clamp(Width, 24, 120);
     public int NormalizedHeight => Math.Clamp(Height, 16, 70);
@@ -106,7 +113,12 @@ public sealed record SnakeActorSnapshot(
     double RespawnFreezeSec = 0,
     double MoveProgress = 0,
     GridPt[]? PrevBody = null,
-    double StepMs = 98.0);
+    double StepMs = 98.0,
+    double HeadingRad = 0,
+    bool IsFreeAngle = false,
+    float[]? BodyFloatXY = null,
+    float[]? PrevBodyFloatXY = null,
+    double FloatInterpWindowMs = 0);
 
 public sealed record SnakeRamImpactEvent(int AttackerId, int VictimId, int X, int Y, double Power, double DirX, double DirY, int ScoreBonus, int SegmentsKnockedOff = 0, GridPt[]? KnockedCells = null);
 
@@ -178,12 +190,65 @@ public sealed class SnakeEngine
         public double KnockVy;
         public double WhipPhase;
         public double PortalCooldownSec;
+        public double HeadX;
+        public double HeadY;
+        public double HeadingRad;
+        public double TargetHeadingRad;
+        public int RudderSteer; // -1 CCW, 0 none, +1 CW
+        public bool HasTargetHeading;
+        public int TargetLength = 6;
+
+        // O(1) power-of-two ring buffer replacing O(N) List.Insert(0)
+        private const int PathCap = 2048;
+        private const int PathMask = PathCap - 1;
+        private readonly (double X, double Y)[] _pathBuf = new (double X, double Y)[PathCap];
+        private int _pathHead;
+        public int PathCount;
+        public float[]? CachedBodyFloatXY;
+        public float[]? PrevBodyFloatXY;
+        public double LastFreeTickMs = 16.67;
+
+        // 360° AI anti-orbit & target commitment state
+        public double AiCumulativeTurnRad;
+        public double AiBreakoutSec;
+        public int AiTargetTreasureId;
+        public double AiTargetStaleSec;
+        public int AiSkipTreasureId;
+        public double AiSkipTreasureSec;
+
+        public void ClearPath() { _pathHead = 0; PathCount = 0; }
+        public void PushFrontPath(double x, double y)
+        {
+            _pathHead = (_pathHead - 1) & PathMask;
+            _pathBuf[_pathHead] = (x, y);
+            if (PathCount < PathCap) PathCount++;
+        }
+        public void PushBackPath(double x, double y)
+        {
+            if (PathCount >= PathCap) return;
+            _pathBuf[(_pathHead + PathCount) & PathMask] = (x, y);
+            PathCount++;
+        }
+        public (double X, double Y) GetPath(int index) => _pathBuf[(_pathHead + index) & PathMask];
+        public void TrimPath(int maxCount) { if (PathCount > maxCount) PathCount = Math.Max(0, maxCount); }
+        public void ShiftPath(double dx, double dy)
+        {
+            for (int i = 0; i < PathCount; i++)
+            {
+                int slot = (_pathHead + i) & PathMask;
+                var p = _pathBuf[slot];
+                _pathBuf[slot] = (p.X + dx, p.Y + dy);
+            }
+        }
     }
 
     private readonly List<SnakeActor> _snakes = new(MaxTotalSnakes);
     private readonly List<SnakeTreasure> _treasures = new(32);
     private readonly List<SnakePortalPair> _portals = new(4);
     private readonly List<GridPt> _obstacles = new(64);
+    private readonly List<(double X, double Y, double HardR, double SoftR)> _aiHazardCache = new(128);
+    private static readonly double[] Ai360RayOffsets =
+        [0.0, 0.24, -0.24, 0.50, -0.50, 0.82, -0.82, 1.18, -1.18, 1.62, -1.62, 2.15, -2.15, 2.68, -2.68, Math.PI, -Math.PI];
     private int[] _occupancy; // 0=empty, -1=obstacle, >0 = snakeId
     private int _rngState;
     private int _nextTreasureId = 1;
@@ -195,6 +260,7 @@ public sealed class SnakeEngine
     public int Height { get; }
     public bool WrapWalls { get; }
     public bool EnablePortals { get; }
+    public SnakeMovementMode MovementMode { get; private set; } = SnakeMovementMode.Grid4Way;
     public int Seed { get; }
     public bool IsPaused { get; set; }
     public bool IsGameOver { get; private set; }
@@ -259,6 +325,7 @@ public sealed class SnakeEngine
     {
         var cfg = config ?? new SnakeConfig(Width, Height, Math.Max(0, _snakes.Count - 1), WrapWalls, EnablePortals, _startLevel, Seed);
         _rngState = cfg.Seed == 0 ? 0x51A2B3C4 : cfg.Seed;
+        MovementMode = cfg.MovementMode;
         _treasureRateMultiplier = cfg.NormalizedTreasureRate;
         _specialTreasureRateMultiplier = cfg.NormalizedSpecialTreasureRate;
         _snakes.Clear();
@@ -346,6 +413,19 @@ public sealed class SnakeEngine
 
     public void Stop() => IsRunning = false;
 
+    /// <summary>
+    /// Immediately eliminates a snake (e.g. when a human player leaves or disconnects in LAN multiplayer),
+    /// drops its segments as energy orbs, and evaluates end-of-match conditions.
+    /// </summary>
+    public void EliminateSnake(int snakeId, string reason = "Left")
+    {
+        var s = _snakes.FirstOrDefault(x => x.Id == snakeId && x.IsAlive);
+        if (s is null) return;
+        s.Lives = 1;
+        KillSnake(s, reason);
+        CheckEndCondition();
+    }
+
     public bool PlaceTreasure(int x, int y, SnakeTreasureKind kind, double lifetimeSec = 14)
     {
         if (x < 0 || x >= Width || y < 0 || y >= Height || _occupancy[y * Width + x] != 0)
@@ -369,15 +449,49 @@ public sealed class SnakeEngine
             MaxLives = isHuman ? _humanLives : 1
         };
         var (dx, dy) = DirDelta(dir);
+        double initAngle = Math.Atan2(dy, dx);
+        s.HeadX = startX;
+        s.HeadY = startY;
+        s.HeadingRad = initAngle;
+        s.TargetHeadingRad = initAngle;
+        s.HasTargetHeading = false;
+        s.RudderSteer = 0;
+        s.TargetLength = 6;
+        s.ClearPath();
+        var initFloat = new float[6 * 2];
         for (int i = 0; i < 6; i++)
         {
             int bx = ClampOrWrapX(startX - dx * i);
             int by = ClampOrWrapY(startY - dy * i);
+            double fx = startX - dx * i * 0.85;
+            double fy = startY - dy * i * 0.85;
             s.Body.Add(new GridPt(bx, by));
             s.PrevBody.Add(new GridPt(bx, by));
+            s.PushBackPath(fx, fy);
+            initFloat[i * 2] = (float)fx;
+            initFloat[i * 2 + 1] = (float)fy;
             _occupancy[by * Width + bx] = id;
         }
+        s.CachedBodyFloatXY = initFloat;
+        s.PrevBodyFloatXY = null;
         _snakes.Add(s);
+    }
+
+    public void SetTargetHeading(int snakeId, double headingRad)
+    {
+        var s = _snakes.FirstOrDefault(x => x.Id == snakeId && x.IsAlive);
+        if (s is null) return;
+        s.TargetHeadingRad = headingRad;
+        s.HasTargetHeading = true;
+        s.RudderSteer = 0;
+    }
+
+    public void SetRudderSteer(int snakeId, int steerDir)
+    {
+        var s = _snakes.FirstOrDefault(x => x.Id == snakeId && x.IsAlive);
+        if (s is null) return;
+        s.RudderSteer = Math.Sign(steerDir);
+        if (s.RudderSteer != 0) s.HasTargetHeading = false;
     }
 
     public void QueueDirection(int snakeId, SnakeDir dir)
@@ -392,8 +506,27 @@ public sealed class SnakeEngine
     public SnakeDir GetSuggestedDir(int snakeId, TetrisAiDifficulty diff)
     {
         var s = _snakes.FirstOrDefault(x => x.Id == snakeId && x.IsAlive);
-        if (s is null || s.Body.Count == 0 || AiBrain is null) return SnakeDir.Right;
+        if (s is null || s.Body.Count == 0) return SnakeDir.Right;
+        if (MovementMode == SnakeMovementMode.FreeAngle360)
+            return AngleToClosestDir(ChooseHeading360(s));
+        if (AiBrain is null) return SnakeDir.Right;
         return AiBrain.ChooseDirection(_occupancy, s.Body[0], s.Dir, s.Body.Count, _treasures, WrapWalls, diff, new Random(_rngState ^ s.Id));
+    }
+
+    public double GetSuggestedHeadingRad(int snakeId)
+    {
+        var s = _snakes.FirstOrDefault(x => x.Id == snakeId && x.IsAlive);
+        if (s is null || s.Body.Count == 0) return 0;
+        return ChooseHeading360(s);
+    }
+
+    private static SnakeDir AngleToClosestDir(double rad)
+    {
+        double angNorm = ((rad % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+        return angNorm is >= Math.PI * 0.25 and < Math.PI * 0.75 ? SnakeDir.Down
+            : angNorm is >= Math.PI * 0.75 and < Math.PI * 1.25 ? SnakeDir.Left
+            : angNorm is >= Math.PI * 1.25 and < Math.PI * 1.75 ? SnakeDir.Up
+            : SnakeDir.Right;
     }
 
     public void AddRandomObstacles(int count)
@@ -518,6 +651,12 @@ public sealed class SnakeEngine
             // Magnet pulls nearby energy orbs right into mouth!
             if (s.MagnetSec > 0 && s.Body.Count > 0)
                 ApplyMagnetPull(s);
+
+            if (MovementMode == SnakeMovementMode.FreeAngle360)
+            {
+                TickFreeAngleSnake(s, dtSec, autoPlayLocalHuman, autoPlayDiff);
+                continue;
+            }
 
             double stepMs = ComputeStepIntervalMs(s);
             s.MoveAccumMs += dt;
@@ -733,14 +872,8 @@ public sealed class SnakeEngine
             case SnakeTreasureKind.TailScissors:
                 int cutCount = Math.Min(Math.Max(0, s.Body.Count - 4), Math.Max(5, s.Body.Count / 4));
                 var cutCells = new List<GridPt>(cutCount);
-                for (int i = 0; i < cutCount; i++)
-                {
-                    var rm = s.Body[^1];
-                    s.Body.RemoveAt(s.Body.Count - 1);
-                    if (_occupancy[rm.Y * Width + rm.X] == s.Id) _occupancy[rm.Y * Width + rm.X] = 0;
-                    cutCells.Add(rm);
-                }
-                gain = cutCount * 80;
+                ChopSnakeTail(s, cutCount, minLength: 4, cutCells, dropOrbs: false, orbLife: 0, orbScale: 1f, maxTreasures: 0);
+                gain = cutCells.Count * 80;
                 if (cutCells.Count > 0)
                     TailCut?.Invoke(new SnakeCutEvent(s.Id, cutCells.ToArray(), s.ColorTheme));
                 break;
@@ -843,14 +976,37 @@ public sealed class SnakeEngine
 
             s.Dir = spawnDir;
             var (dx, dy) = DirDelta(spawnDir);
+            double spawnAngle = Math.Atan2(dy, dx);
+            s.HeadX = spawnX;
+            s.HeadY = spawnY;
+            s.HeadingRad = spawnAngle;
+            s.TargetHeadingRad = spawnAngle;
+            s.HasTargetHeading = false;
+            s.RudderSteer = 0;
+            s.AiCumulativeTurnRad = 0;
+            s.AiBreakoutSec = 0;
+            s.AiTargetTreasureId = 0;
+            s.AiTargetStaleSec = 0;
+            s.AiSkipTreasureId = 0;
+            s.AiSkipTreasureSec = 0;
+            s.TargetLength = keepLen;
+            s.ClearPath();
+            var respawnFloat = new float[keepLen * 2];
             for (int i = 0; i < keepLen; i++)
             {
                 int bx = ClampOrWrapX(spawnX - dx * i);
                 int by = ClampOrWrapY(spawnY - dy * i);
+                double fx = spawnX - dx * i * 0.85;
+                double fy = spawnY - dy * i * 0.85;
                 s.Body.Add(new GridPt(bx, by));
                 s.PrevBody.Add(new GridPt(bx, by));
+                s.PushBackPath(fx, fy);
+                respawnFloat[i * 2] = (float)fx;
+                respawnFloat[i * 2 + 1] = (float)fy;
                 if (_occupancy[by * Width + bx] == 0) _occupancy[by * Width + bx] = s.Id;
             }
+            s.CachedBodyFloatXY = respawnFloat;
+            s.PrevBodyFloatXY = null;
             SnakeLifeLost?.Invoke(new SnakeLifeLostEvent(s.Id, s.Lives, s.MaxLives, shattered, s.ColorTheme, reason));
             return;
         }
@@ -914,7 +1070,32 @@ public sealed class SnakeEngine
         }
     }
 
-    private void ExecuteKineticRam(SnakeActor attacker, SnakeActor victim, int hitX, int hitY, int dirX, int dirY)
+    private void ChopSnakeTail(SnakeActor actor, int cutCount, int minLength, List<GridPt> outRemoved, bool dropOrbs, double orbLife, float orbScale, int maxTreasures)
+    {
+        int actual = Math.Min(Math.Max(0, actor.Body.Count - minLength), Math.Max(0, cutCount));
+        for (int i = 0; i < actual; i++)
+        {
+            var rm = actor.Body[^1];
+            actor.Body.RemoveAt(actor.Body.Count - 1);
+            if (_occupancy[rm.Y * Width + rm.X] == actor.Id) _occupancy[rm.Y * Width + rm.X] = 0;
+            outRemoved.Add(rm);
+            if (dropOrbs && _treasures.Count < maxTreasures)
+                _treasures.Add(new SnakeTreasure(_nextTreasureId++, rm.X, rm.Y, SnakeTreasureKind.EnergyOrb, orbLife, orbLife, orbScale));
+        }
+        if (actual > 0)
+        {
+            actor.TargetLength = Math.Max(minLength, actor.Body.Count);
+            if (actor.CachedBodyFloatXY is not null && actor.CachedBodyFloatXY.Length > actor.Body.Count * 2)
+            {
+                var trimmed = new float[actor.Body.Count * 2];
+                Array.Copy(actor.CachedBodyFloatXY, trimmed, trimmed.Length);
+                actor.CachedBodyFloatXY = trimmed;
+                actor.PrevBodyFloatXY = null;
+            }
+        }
+    }
+
+    private void ExecuteKineticRam(SnakeActor attacker, SnakeActor victim, int hitX, int hitY, double dirX, double dirY)
     {
         // Longer attacker = STRONGER knockback force & longer stun!
         double power = Math.Clamp(14.0 + attacker.Body.Count * 1.15, 16.0, 52.0);
@@ -923,8 +1104,8 @@ public sealed class SnakeEngine
         if (victim.Body.Count > 0 && attacker.Body.Count > 0)
         {
             // Add slight radial push away from attacker's head toward victim center
-            double rx = victim.Body[0].X - attacker.Body[0].X;
-            double ry = victim.Body[0].Y - attacker.Body[0].Y;
+            double rx = (MovementMode == SnakeMovementMode.FreeAngle360 ? victim.HeadX - attacker.HeadX : victim.Body[0].X - attacker.Body[0].X);
+            double ry = (MovementMode == SnakeMovementMode.FreeAngle360 ? victim.HeadY - attacker.HeadY : victim.Body[0].Y - attacker.Body[0].Y);
             double rlen = Math.Sqrt(rx * rx + ry * ry);
             if (rlen > 0.1)
             {
@@ -947,20 +1128,11 @@ public sealed class SnakeEngine
         // Knock off tail segments from victim ("把人撞短"!) scaled by attacker length!
         int knockCount = Math.Min(Math.Max(0, victim.Body.Count - 3), Math.Clamp(1 + attacker.Body.Count / 6, 1, 6));
         var knockedCells = new List<GridPt>(knockCount);
-        for (int i = 0; i < knockCount; i++)
-        {
-            var rm = victim.Body[^1];
-            victim.Body.RemoveAt(victim.Body.Count - 1);
-            if (_occupancy[rm.Y * Width + rm.X] == victim.Id) _occupancy[rm.Y * Width + rm.X] = 0;
-            knockedCells.Add(rm);
-            // Turn knocked-off segments into glowing collectible energy orbs!
-            if (_treasures.Count < 48)
-                _treasures.Add(new SnakeTreasure(_nextTreasureId++, rm.X, rm.Y, SnakeTreasureKind.EnergyOrb, 12, 12));
-        }
+        ChopSnakeTail(victim, knockCount, minLength: 3, knockedCells, dropOrbs: true, orbLife: 12, orbScale: 1.0f, maxTreasures: 48);
 
-        int bonus = 120 + attacker.Body.Count * 18 + knockCount * 65;
+        int bonus = 120 + attacker.Body.Count * 18 + knockedCells.Count * 65;
         attacker.Score += bonus;
-        SnakeRammed?.Invoke(new SnakeRamImpactEvent(attacker.Id, victim.Id, hitX, hitY, power, vx, vy, bonus, knockCount, knockedCells.ToArray()));
+        SnakeRammed?.Invoke(new SnakeRamImpactEvent(attacker.Id, victim.Id, hitX, hitY, power, vx, vy, bonus, knockedCells.Count, knockedCells.ToArray()));
     }
 
     private (int AppliedX, int AppliedY, bool HitWallX, bool HitWallY) TryPhysicallyShiftSnake(SnakeActor s, int dx, int dy)
@@ -1005,6 +1177,24 @@ public sealed class SnakeEngine
             }
         }
 
+        if (ax != 0 || ay != 0)
+        {
+            s.HeadX = Math.Clamp(s.HeadX + ax, 0.5, Width - 1.5);
+            s.HeadY = Math.Clamp(s.HeadY + ay, 0.5, Height - 1.5);
+            s.ShiftPath(ax, ay);
+            if (s.CachedBodyFloatXY is not null)
+            {
+                var shifted = new float[s.CachedBodyFloatXY.Length];
+                for (int i = 0; i < shifted.Length; i += 2)
+                {
+                    shifted[i] = Math.Clamp(s.CachedBodyFloatXY[i] + ax, 0f, Width - 1f);
+                    shifted[i + 1] = Math.Clamp(s.CachedBodyFloatXY[i + 1] + ay, 0f, Height - 1f);
+                }
+                s.CachedBodyFloatXY = shifted;
+                s.PrevBodyFloatXY = null;
+            }
+        }
+
         return (ax, ay, wallX, wallY);
     }
 
@@ -1017,7 +1207,9 @@ public sealed class SnakeEngine
         foreach (var v in _snakes)
         {
             if (v.Id == attacker.Id || !v.IsAlive || v.Body.Count == 0) continue;
-            double dx = v.Body[0].X - cx, dy = v.Body[0].Y - cy;
+            double vx0 = MovementMode == SnakeMovementMode.FreeAngle360 ? v.HeadX : v.Body[0].X;
+            double vy0 = MovementMode == SnakeMovementMode.FreeAngle360 ? v.HeadY : v.Body[0].Y;
+            double dx = vx0 - cx, dy = vy0 - cy;
             double dist = Math.Sqrt(dx * dx + dy * dy);
             if (dist > radius) continue;
 
@@ -1031,16 +1223,9 @@ public sealed class SnakeEngine
             v.WhipPhase = 0;
 
             int cut = Math.Min(Math.Max(0, v.Body.Count - 3), 2 + (attacker.Body.Count >= 18 ? 1 : 0));
-            for (int k = 0; k < cut; k++)
-            {
-                var rm = v.Body[^1];
-                v.Body.RemoveAt(v.Body.Count - 1);
-                if (_occupancy[rm.Y * Width + rm.X] == v.Id) _occupancy[rm.Y * Width + rm.X] = 0;
-                allKnocked.Add(rm);
-                if (_treasures.Count < 72)
-                    _treasures.Add(new SnakeTreasure(_nextTreasureId++, rm.X, rm.Y, SnakeTreasureKind.EnergyOrb, 0, 0, 1.2f));
-            }
-            bonus += 180 + cut * 70;
+            int beforeCount = allKnocked.Count;
+            ChopSnakeTail(v, cut, minLength: 3, allKnocked, dropOrbs: true, orbLife: 0, orbScale: 1.2f, maxTreasures: 72);
+            bonus += 180 + (allKnocked.Count - beforeCount) * 70;
         }
         ShockBombTriggered?.Invoke(new SnakeShockBombEvent(attacker.Id, cx, cy, radius, hits, allKnocked.ToArray()));
         return bonus;
@@ -1064,11 +1249,50 @@ public sealed class SnakeEngine
     private int ExecutePlasmaBeam(SnakeActor shooter)
     {
         var head = shooter.Body[0];
-        var (dx, dy) = DirDelta(shooter.Dir);
-        int endX = dx > 0 ? Width - 1 : dx < 0 ? 0 : head.X;
-        int endY = dy > 0 ? Height - 1 : dy < 0 ? 0 : head.Y;
         var sliced = new List<GridPt>();
         int bonus = 280;
+
+        if (MovementMode == SnakeMovementMode.FreeAngle360)
+        {
+            double ox = shooter.HeadX, oy = shooter.HeadY;
+            double rvx = Math.Cos(shooter.HeadingRad), rvy = Math.Sin(shooter.HeadingRad);
+            double tMax = double.MaxValue;
+            if (Math.Abs(rvx) > 1e-6)
+                tMax = Math.Min(tMax, rvx > 0 ? (Width - 1 - ox) / rvx : (0 - ox) / rvx);
+            if (Math.Abs(rvy) > 1e-6)
+                tMax = Math.Min(tMax, rvy > 0 ? (Height - 1 - oy) / rvy : (0 - oy) / rvy);
+            if (tMax < 0 || tMax > 1000) tMax = Math.Max(Width, Height);
+            int endX = Math.Clamp((int)Math.Round(ox + rvx * tMax), 0, Width - 1);
+            int endY = Math.Clamp((int)Math.Round(oy + rvy * tMax), 0, Height - 1);
+
+            foreach (var v in _snakes)
+            {
+                if (v.Id == shooter.Id || !v.IsAlive || v.Body.Count == 0) continue;
+                bool hit = false;
+                foreach (var seg in v.Body)
+                {
+                    double sx = seg.X - ox, sy = seg.Y - oy;
+                    double proj = sx * rvx + sy * rvy;
+                    if (proj < 0 || proj > tMax + 1.0) continue;
+                    double perp = Math.Abs(sx * (-rvy) + sy * rvx);
+                    if (perp <= 1.65) { hit = true; break; }
+                }
+                if (!hit) continue;
+
+                int before = sliced.Count;
+                ChopSnakeTail(v, 4, minLength: 3, sliced, dropOrbs: true, orbLife: 0, orbScale: 1.3f, maxTreasures: 72);
+                v.KnockVx += rvx * 18.0;
+                v.KnockVy += rvy * 18.0;
+                v.StunSec = Math.Max(v.StunSec, 0.35);
+                bonus += 220 + (sliced.Count - before) * 75;
+            }
+            PlasmaBeamFired?.Invoke(new SnakePlasmaBeamEvent(shooter.Id, (int)Math.Round(ox), (int)Math.Round(oy), endX, endY, shooter.ColorTheme, sliced.ToArray()));
+            return bonus;
+        }
+
+        var (dx, dy) = DirDelta(shooter.Dir);
+        int gEndX = dx > 0 ? Width - 1 : dx < 0 ? 0 : head.X;
+        int gEndY = dy > 0 ? Height - 1 : dy < 0 ? 0 : head.Y;
 
         foreach (var v in _snakes)
         {
@@ -1083,22 +1307,14 @@ public sealed class SnakeEngine
             }
             if (!hit) continue;
 
-            int cut = Math.Min(Math.Max(0, v.Body.Count - 3), 4);
-            for (int k = 0; k < cut; k++)
-            {
-                var rm = v.Body[^1];
-                v.Body.RemoveAt(v.Body.Count - 1);
-                if (_occupancy[rm.Y * Width + rm.X] == v.Id) _occupancy[rm.Y * Width + rm.X] = 0;
-                sliced.Add(rm);
-                if (_treasures.Count < 72)
-                    _treasures.Add(new SnakeTreasure(_nextTreasureId++, rm.X, rm.Y, SnakeTreasureKind.EnergyOrb, 0, 0, 1.3f));
-            }
+            int before = sliced.Count;
+            ChopSnakeTail(v, 4, minLength: 3, sliced, dropOrbs: true, orbLife: 0, orbScale: 1.3f, maxTreasures: 72);
             v.KnockVx += (dx == 0 ? 1.0 : dx) * 18.0;
             v.KnockVy += (dy == 0 ? 1.0 : dy) * 18.0;
             v.StunSec = Math.Max(v.StunSec, 0.35);
-            bonus += 220 + cut * 75;
+            bonus += 220 + (sliced.Count - before) * 75;
         }
-        PlasmaBeamFired?.Invoke(new SnakePlasmaBeamEvent(shooter.Id, head.X, head.Y, endX, endY, shooter.ColorTheme, sliced.ToArray()));
+        PlasmaBeamFired?.Invoke(new SnakePlasmaBeamEvent(shooter.Id, head.X, head.Y, gEndX, gEndY, shooter.ColorTheme, sliced.ToArray()));
         return bonus;
     }
 
@@ -1192,19 +1408,610 @@ public sealed class SnakeEngine
         return null;
     }
 
+    private void TickFreeAngleSnake(SnakeActor s, double dtSec, bool autoPlayLocalHuman, TetrisAiDifficulty? autoPlayDiff)
+    {
+        const double segSpacing = 0.85;
+        double speedCellsPerSec = 1000.0 / ComputeStepIntervalMs(s);
+        // Gently scale turn rate with speed so high-speed/Overdrive snakes stay crisp instead of having huge turning circles
+        double turnRateRad = Math.Clamp(7.5 * Math.Sqrt(Math.Max(1.0, speedCellsPerSec / 14.5)), 7.5, 12.5);
+        double prevHeading = s.HeadingRad;
+
+        bool isAiControlled = s.IsAi || (s.Id == 1 && autoPlayLocalHuman);
+        if (isAiControlled)
+        {
+            var effDiff = s.Id == 1 && autoPlayLocalHuman && autoPlayDiff.HasValue ? autoPlayDiff.Value : AiDifficulty;
+            s.TargetHeadingRad = ChooseHeading360Core(s, dtSec, speedCellsPerSec, turnRateRad, effDiff, mutateAiState: true);
+            s.HasTargetHeading = true;
+            s.RudderSteer = 0;
+        }
+
+        if (s.RudderSteer != 0)
+        {
+            s.HeadingRad = NormalizeAngle(s.HeadingRad + s.RudderSteer * turnRateRad * dtSec);
+        }
+        else if (s.HasTargetHeading)
+        {
+            double diff = NormalizeAngle(s.TargetHeadingRad - s.HeadingRad);
+            double maxTurn = turnRateRad * dtSec;
+            s.HeadingRad = Math.Abs(diff) <= maxTurn
+                ? s.TargetHeadingRad
+                : NormalizeAngle(s.HeadingRad + Math.Sign(diff) * maxTurn);
+        }
+
+        // Track cumulative same-direction turning for AI anti-orbit circuit breaker
+        if (isAiControlled)
+        {
+            double turned = NormalizeAngle(s.HeadingRad - prevHeading);
+            s.AiCumulativeTurnRad = s.AiCumulativeTurnRad * Math.Exp(-0.85 * dtSec) + turned;
+            if (Math.Abs(s.AiCumulativeTurnRad) >= 4.3 && s.AiBreakoutSec <= 0)
+            {
+                s.AiBreakoutSec = 0.72;
+                s.AiCumulativeTurnRad = 0;
+                if (s.AiTargetTreasureId != 0)
+                {
+                    s.AiSkipTreasureId = s.AiTargetTreasureId;
+                    s.AiSkipTreasureSec = 2.8;
+                    s.AiTargetStaleSec = 0;
+                }
+            }
+        }
+
+        // Update closest cardinal Dir for legacy icon/eye fallbacks
+        s.Dir = AngleToClosestDir(s.HeadingRad);
+
+        double vx = Math.Cos(s.HeadingRad);
+        double vy = Math.Sin(s.HeadingRad);
+        double nx = s.HeadX + vx * speedCellsPerSec * dtSec;
+        double ny = s.HeadY + vy * speedCellsPerSec * dtSec;
+
+        bool wrapped = false;
+        if (WrapWalls)
+        {
+            if (nx < 0) { nx += Width; wrapped = true; }
+            else if (nx >= Width) { nx -= Width; wrapped = true; }
+            if (ny < 0) { ny += Height; wrapped = true; }
+            else if (ny >= Height) { ny -= Height; wrapped = true; }
+        }
+        else if (nx < 0.4 || nx >= Width - 0.4 || ny < 0.4 || ny >= Height - 0.4)
+        {
+            if (s.InvincibleSec > 0)
+            {
+                // Bounce smoothly back toward arena center while invincible (matches Grid4Way invincibility protection)
+                nx = Math.Clamp(nx, 0.6, Width - 1.6);
+                ny = Math.Clamp(ny, 0.6, Height - 1.6);
+                double inward = Math.Atan2(Height * 0.5 - ny, Width * 0.5 - nx);
+                s.HeadingRad = inward;
+                if (s.HasTargetHeading) s.TargetHeadingRad = inward;
+                s.Dir = AngleToClosestDir(inward);
+                vx = Math.Cos(inward);
+                vy = Math.Sin(inward);
+            }
+            else
+            {
+                HandleSnakeHazard(s, "Wall", null);
+                return;
+            }
+        }
+
+        // Portal check
+        if (s.PortalCooldownSec <= 0)
+        {
+            for (int pi = 0; pi < _portals.Count; pi++)
+            {
+                var p = _portals[pi];
+                double dAx = nx - p.A.X, dAy = ny - p.A.Y;
+                double dBx = nx - p.B.X, dBy = ny - p.B.Y;
+                if (dAx * dAx + dAy * dAy <= 2.4 || dBx * dBx + dBy * dBy <= 2.4)
+                {
+                    bool fromA = dAx * dAx + dAy * dAy <= dBx * dBx + dBy * dBy;
+                    var from = fromA ? p.A : p.B;
+                    var to = fromA ? p.B : p.A;
+                    nx = to.X + vx * 1.5;
+                    ny = to.Y + vy * 1.5;
+                    if (WrapWalls)
+                    {
+                        nx = ((nx % Width) + Width) % Width;
+                        ny = ((ny % Height) + Height) % Height;
+                    }
+                    else
+                    {
+                        nx = Math.Clamp(nx, 0.8, Width - 1.8);
+                        ny = Math.Clamp(ny, 0.8, Height - 1.8);
+                    }
+                    wrapped = true;
+                    s.PortalCooldownSec = 0.85;
+                    SnakeWarped?.Invoke(new SnakePortalEvent(s.Id, from, to, p.ColorTheme));
+                    int left = p.UsesLeft - 1;
+                    if (left <= 0)
+                    {
+                        RelocatePortal(pi);
+                    }
+                    else if (left == 1 && (!p.NextA.HasValue || !p.NextB.HasValue))
+                    {
+                        var next = FindSafePortalCoords();
+                        _portals[pi] = p with { UsesLeft = left, NextA = next.A, NextB = next.B };
+                    }
+                    else
+                    {
+                        _portals[pi] = p with { UsesLeft = left };
+                    }
+                    break;
+                }
+            }
+        }
+
+        // Rival body collision (circle distance; NO self-collision in FreeAngle360 mode!)
+        foreach (var rival in _snakes)
+        {
+            if (rival.Id == s.Id || !rival.IsAlive) continue;
+            for (int bi = 0; bi < rival.Body.Count; bi++)
+            {
+                var rb = rival.Body[bi];
+                double ddx = nx - rb.X, ddy = ny - rb.Y;
+                if (ddx * ddx + ddy * ddy <= 1.35 * 1.35)
+                {
+                    if (s.RamSec > 0)
+                    {
+                        ExecuteKineticRam(s, rival, (int)Math.Round(nx), (int)Math.Round(ny), vx, vy);
+                        return;
+                    }
+                    if (s.ShieldSec > 0)
+                    {
+                        s.ShieldSec = 0;
+                        break;
+                    }
+                    if (s.InvincibleSec <= 0)
+                    {
+                        HandleSnakeHazard(s, "Collision", rival);
+                        return;
+                    }
+                    break;
+                }
+            }
+        }
+
+        // Obstacle collision
+        for (int oi = _obstacles.Count - 1; oi >= 0; oi--)
+        {
+            var o = _obstacles[oi];
+            double ddx = nx - o.X, ddy = ny - o.Y;
+            if (ddx * ddx + ddy * ddy <= 1.05 * 1.05)
+            {
+                if (s.ShieldSec > 0)
+                {
+                    s.ShieldSec = 0;
+                    _obstacles.RemoveAt(oi);
+                    _occupancy[o.Y * Width + o.X] = 0;
+                    break;
+                }
+                if (s.InvincibleSec <= 0)
+                {
+                    HandleSnakeHazard(s, "Obstacle", null);
+                    return;
+                }
+            }
+        }
+
+        s.HeadX = nx;
+        s.HeadY = ny;
+        if (wrapped)
+        {
+            s.ClearPath();
+            s.PushFrontPath(nx, ny);
+        }
+        else if (s.PathCount == 0)
+        {
+            s.PushFrontPath(nx, ny);
+        }
+        else
+        {
+            var prev = s.GetPath(0);
+            double ddx = nx - prev.X, ddy = ny - prev.Y;
+            if (ddx * ddx + ddy * ddy >= 0.12 * 0.12)
+                s.PushFrontPath(nx, ny);
+        }
+
+        // Consume pending growth cleanly
+        if (s.GrowPending > 0)
+        {
+            s.TargetLength = Math.Min(140, s.TargetLength + s.GrowPending);
+            s.GrowPending = 0;
+        }
+        int desired = Math.Max(3, s.TargetLength);
+
+        // O(1) ring buffer trim
+        int maxHist = Math.Min(2000, desired * 12 + 32);
+        s.TrimPath(maxHist);
+
+        // Clear old occupancy and single-pass resample smooth equidistant float + grid body segments!
+        foreach (var old in s.Body)
+            if (old.X >= 0 && old.X < Width && old.Y >= 0 && old.Y < Height && _occupancy[old.Y * Width + old.X] == s.Id)
+                _occupancy[old.Y * Width + old.X] = 0;
+
+        s.PrevBody.Clear();
+        s.PrevBody.AddRange(s.Body);
+        s.Body.Clear();
+
+        var nextFloat = new float[desired * 2];
+        double curX = s.HeadX, curY = s.HeadY;
+        nextFloat[0] = (float)curX;
+        nextFloat[1] = (float)curY;
+        s.Body.Add(new GridPt(ClampOrWrapX((int)Math.Round(curX)), ClampOrWrapY((int)Math.Round(curY))));
+        int hi = 0;
+        double accumDist = 0;
+        int pathCount = s.PathCount;
+        for (int seg = 1; seg < desired; seg++)
+        {
+            double targetDist = seg * segSpacing;
+            while (hi + 1 < pathCount)
+            {
+                var a = s.GetPath(hi);
+                var b = s.GetPath(hi + 1);
+                double d = Math.Sqrt((b.X - a.X) * (b.X - a.X) + (b.Y - a.Y) * (b.Y - a.Y));
+                if (accumDist + d >= targetDist || d < 0.0001)
+                {
+                    double frac = d < 0.0001 ? 0 : (targetDist - accumDist) / d;
+                    curX = a.X + (b.X - a.X) * frac;
+                    curY = a.Y + (b.Y - a.Y) * frac;
+                    break;
+                }
+                accumDist += d;
+                hi++;
+                curX = b.X;
+                curY = b.Y;
+            }
+            nextFloat[seg * 2] = (float)curX;
+            nextFloat[seg * 2 + 1] = (float)curY;
+            s.Body.Add(new GridPt(ClampOrWrapX((int)Math.Round(curX)), ClampOrWrapY((int)Math.Round(curY))));
+        }
+
+        s.PrevBodyFloatXY = wrapped ? null : s.CachedBodyFloatXY;
+        s.CachedBodyFloatXY = nextFloat;
+        s.LastFreeTickMs = Math.Clamp(dtSec * 1000.0, 4.0, 80.0);
+
+        foreach (var seg in s.Body)
+            if (seg.X >= 0 && seg.X < Width && seg.Y >= 0 && seg.Y < Height && _occupancy[seg.Y * Width + seg.X] == 0)
+                _occupancy[seg.Y * Width + seg.X] = s.Id;
+
+        s.MoveProgress = 0;
+
+        // Generous circular treasure eat hitbox
+        for (int i = _treasures.Count - 1; i >= 0; i--)
+        {
+            var tr = _treasures[i];
+            double eatR = tr.Scale >= 1.8f ? 2.0 : tr.Scale >= 1.3f ? 1.55 : 1.15;
+            double ddx = tr.X - s.HeadX, ddy = tr.Y - s.HeadY;
+            if (ddx * ddx + ddy * ddy <= eatR * eatR)
+            {
+                _treasures.RemoveAt(i);
+                ConsumeTreasure(s, tr);
+            }
+        }
+    }
+
+    private double ChooseHeading360(SnakeActor s)
+    {
+        double speed = 1000.0 / ComputeStepIntervalMs(s);
+        double turnRate = Math.Clamp(7.5 * Math.Sqrt(Math.Max(1.0, speed / 14.5)), 7.5, 12.5);
+        return ChooseHeading360Core(s, 0.0, speed, turnRate, AiDifficulty, mutateAiState: false);
+    }
+
+    private (double Dx, double Dy) ShortestDelta360(double fromX, double fromY, double toX, double toY)
+    {
+        double dx = toX - fromX;
+        double dy = toY - fromY;
+        if (WrapWalls)
+        {
+            if (dx > Width * 0.5) dx -= Width;
+            else if (dx < -Width * 0.5) dx += Width;
+            if (dy > Height * 0.5) dy -= Height;
+            else if (dy < -Height * 0.5) dy += Height;
+        }
+        return (dx, dy);
+    }
+
+    private double ChooseHeading360Core(SnakeActor s, double dtSec, double speedCellsPerSec, double turnRateRad, TetrisAiDifficulty diff, bool mutateAiState)
+    {
+        if (mutateAiState && dtSec > 0)
+        {
+            if (s.AiBreakoutSec > 0) s.AiBreakoutSec = Math.Max(0, s.AiBreakoutSec - dtSec);
+            if (s.AiSkipTreasureSec > 0)
+            {
+                s.AiSkipTreasureSec = Math.Max(0, s.AiSkipTreasureSec - dtSec);
+                if (s.AiSkipTreasureSec <= 0) s.AiSkipTreasureId = 0;
+            }
+        }
+
+        double minTurnRadius = speedCellsPerSec / Math.Max(1.0, turnRateRad);
+        double lookaheadMaxDist = speedCellsPerSec * 0.65 + 4.0;
+
+        // 1. Pre-collect nearby obstacles & rival segments once (zero per-ray allocations)
+        _aiHazardCache.Clear();
+        bool ignoreHazards = s.InvincibleSec > 0;
+        if (!ignoreHazards)
+        {
+            if (s.ShieldSec <= 0)
+            {
+                for (int i = 0; i < _obstacles.Count; i++)
+                {
+                    var o = _obstacles[i];
+                    var (odx, ody) = ShortestDelta360(s.HeadX, s.HeadY, o.X, o.Y);
+                    if (Math.Abs(odx) <= lookaheadMaxDist && Math.Abs(ody) <= lookaheadMaxDist)
+                        _aiHazardCache.Add((s.HeadX + odx, s.HeadY + ody, 1.35, 3.0));
+                }
+            }
+            if (s.RamSec <= 0 && s.ShieldSec <= 0)
+            {
+                for (int ri = 0; ri < _snakes.Count; ri++)
+                {
+                    var rival = _snakes[ri];
+                    if (rival.Id == s.Id || !rival.IsAlive || rival.Body.Count == 0) continue;
+                    // Predict rival head position slightly ahead for Hard/Master to avoid head-on collisions
+                    if (diff >= TetrisAiDifficulty.Hard)
+                    {
+                        double rSpd = 1000.0 / ComputeStepIntervalMs(rival);
+                        double predX = rival.HeadX + Math.Cos(rival.HeadingRad) * rSpd * 0.28;
+                        double predY = rival.HeadY + Math.Sin(rival.HeadingRad) * rSpd * 0.28;
+                        var (pdx, pdy) = ShortestDelta360(s.HeadX, s.HeadY, predX, predY);
+                        if (Math.Abs(pdx) <= lookaheadMaxDist && Math.Abs(pdy) <= lookaheadMaxDist)
+                            _aiHazardCache.Add((s.HeadX + pdx, s.HeadY + pdy, 1.95, 4.2));
+                    }
+                    int stride = rival.Body.Count > 28 ? 2 : 1;
+                    for (int bi = 0; bi < rival.Body.Count; bi += stride)
+                    {
+                        double rx = rival.CachedBodyFloatXY is not null && bi * 2 + 1 < rival.CachedBodyFloatXY.Length
+                            ? rival.CachedBodyFloatXY[bi * 2] : rival.Body[bi].X;
+                        double ry = rival.CachedBodyFloatXY is not null && bi * 2 + 1 < rival.CachedBodyFloatXY.Length
+                            ? rival.CachedBodyFloatXY[bi * 2 + 1] : rival.Body[bi].Y;
+                        var (rdx, rdy) = ShortestDelta360(s.HeadX, s.HeadY, rx, ry);
+                        if (Math.Abs(rdx) <= lookaheadMaxDist && Math.Abs(rdy) <= lookaheadMaxDist)
+                            _aiHazardCache.Add((s.HeadX + rdx, s.HeadY + rdy, 1.75, 3.6));
+                    }
+                }
+            }
+        }
+
+        // 2. Select best KINEMATICALLY REACHABLE goal (turning-circle check eliminates infinite orbiting!)
+        bool inBreakout = s.AiBreakoutSec > 0;
+        bool hasGoal = false;
+        double goalAngle = s.HeadingRad;
+        int chosenTreasureId = 0;
+
+        if (!inBreakout && s.RamSec > 0 && diff >= TetrisAiDifficulty.Medium)
+        {
+            // Active BumperRam hunter: target nearest alive rival!
+            double bestRivalDist = 24.0;
+            for (int ri = 0; ri < _snakes.Count; ri++)
+            {
+                var rival = _snakes[ri];
+                if (rival.Id == s.Id || !rival.IsAlive || rival.Body.Count == 0) continue;
+                var (dx, dy) = ShortestDelta360(s.HeadX, s.HeadY, rival.HeadX, rival.HeadY);
+                double d = Math.Sqrt(dx * dx + dy * dy);
+                if (d < bestRivalDist)
+                {
+                    bestRivalDist = d;
+                    goalAngle = Math.Atan2(dy, dx);
+                    hasGoal = true;
+                }
+            }
+        }
+
+        if (!inBreakout && !hasGoal && _treasures.Count > 0)
+        {
+            double sinH = Math.Sin(s.HeadingRad), cosH = Math.Cos(s.HeadingRad);
+            double leftCx = -sinH * minTurnRadius, leftCy = cosH * minTurnRadius;
+            double rightCx = sinH * minTurnRadius, rightCy = -cosH * minTurnRadius;
+
+            double bestScore = double.MaxValue;
+            double specialWeight = diff >= TetrisAiDifficulty.Hard ? 0.42 : 0.55;
+
+            for (int ti = 0; ti < _treasures.Count; ti++)
+            {
+                var tr = _treasures[ti];
+                if (tr.Id == s.AiSkipTreasureId && s.AiSkipTreasureSec > 0) continue;
+                var (dx, dy) = ShortestDelta360(s.HeadX, s.HeadY, tr.X, tr.Y);
+                double d = Math.Sqrt(dx * dx + dy * dy);
+                double ang = Math.Atan2(dy, dx);
+                double absAng = Math.Abs(NormalizeAngle(ang - s.HeadingRad));
+                double eatR = tr.Scale >= 1.8f ? 2.0 : tr.Scale >= 1.3f ? 1.55 : 1.15;
+
+                // Exact kinematic check: is this treasure tucked inside either minimum turning circle?
+                double deadR = Math.Max(0.35, minTurnRadius - eatR * 0.55);
+                double dL2 = (dx - leftCx) * (dx - leftCx) + (dy - leftCy) * (dy - leftCy);
+                double dR2 = (dx - rightCx) * (dx - rightCx) + (dy - rightCy) * (dy - rightCy);
+                bool insideTurnCircle = d > eatR * 0.95 && (dL2 < deadR * deadR || dR2 < deadR * deadR);
+
+                double weight = tr.Kind is SnakeTreasureKind.BumperRam or SnakeTreasureKind.ShockBomb or SnakeTreasureKind.PlasmaBeam or SnakeTreasureKind.GoldenStar or SnakeTreasureKind.PrismGem or SnakeTreasureKind.ExtraLife
+                    ? specialWeight
+                    : (tr.Scale >= 1.8f ? 0.72 : 1.0);
+
+                double score = d * weight + absAng * minTurnRadius * 1.15;
+                if (insideTurnCircle)
+                    score += minTurnRadius * 7.0; // Never orbit an unreachable side orb; swoop elsewhere or pass first!
+
+                if (!WrapWalls && (tr.X < 1.3 || tr.X > Width - 2.3 || tr.Y < 1.3 || tr.Y > Height - 2.3))
+                    score += 2.6;
+
+                // Penalize treasures sitting right on top of a rival or obstacle
+                if (!ignoreHazards && _aiHazardCache.Count > 0)
+                {
+                    double txAbs = s.HeadX + dx, tyAbs = s.HeadY + dy;
+                    for (int hi = 0; hi < _aiHazardCache.Count; hi++)
+                    {
+                        var hz = _aiHazardCache[hi];
+                        double hdx = txAbs - hz.X, hdy = tyAbs - hz.Y;
+                        if (hdx * hdx + hdy * hdy < 3.0 * 3.0) { score += 14.0; break; }
+                    }
+                }
+
+                // Target commitment hysteresis (prevents frame-to-frame chattering between equidistant orbs)
+                if (tr.Id == s.AiTargetTreasureId && !insideTurnCircle)
+                    score *= 0.84;
+
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    goalAngle = ang;
+                    chosenTreasureId = tr.Id;
+                    hasGoal = true;
+                }
+            }
+        }
+
+        if (mutateAiState && dtSec > 0)
+        {
+            if (chosenTreasureId != 0 && chosenTreasureId == s.AiTargetTreasureId)
+            {
+                s.AiTargetStaleSec += dtSec;
+                if (s.AiTargetStaleSec >= 2.2)
+                {
+                    // Couldn't reach this treasure in 2.2s -> blacklist briefly & pick another!
+                    s.AiSkipTreasureId = chosenTreasureId;
+                    s.AiSkipTreasureSec = 3.0;
+                    s.AiTargetTreasureId = 0;
+                    s.AiTargetStaleSec = 0;
+                    s.AiBreakoutSec = Math.Max(s.AiBreakoutSec, 0.45);
+                    inBreakout = true;
+                    hasGoal = false;
+                }
+            }
+            else
+            {
+                s.AiTargetTreasureId = chosenTreasureId;
+                s.AiTargetStaleSec = 0;
+            }
+        }
+
+        // 3. Multi-ray kinematic arc lookahead scoring (17 candidate rays + direct goal ray)
+        double centerAngle = Math.Atan2(Height * 0.5 - s.HeadY, Width * 0.5 - s.HeadX);
+        int steps = diff == TetrisAiDifficulty.Easy ? 2 : 3;
+        double stepDt = 0.19; // 0.19s, 0.38s, 0.57s lookahead arc
+
+        double bestCandAngle = s.HeadingRad;
+        double bestCandScore = double.NegativeInfinity;
+        int candCount = Ai360RayOffsets.Length + (hasGoal && !inBreakout ? 1 : 0);
+
+        for (int ci = 0; ci < candCount; ci++)
+        {
+            double cand = ci < Ai360RayOffsets.Length
+                ? NormalizeAngle(s.HeadingRad + Ai360RayOffsets[ci])
+                : goalAngle;
+
+            double simX = s.HeadX, simY = s.HeadY, simAng = s.HeadingRad;
+            double safetyScore = 0.0;
+
+            for (int st = 0; st < steps; st++)
+            {
+                double angDiff = NormalizeAngle(cand - simAng);
+                double maxStepTurn = turnRateRad * stepDt;
+                simAng = Math.Abs(angDiff) <= maxStepTurn
+                    ? cand
+                    : NormalizeAngle(simAng + Math.Sign(angDiff) * maxStepTurn);
+                double svx = Math.Cos(simAng), svy = Math.Sin(simAng);
+                simX += svx * speedCellsPerSec * stepDt;
+                simY += svy * speedCellsPerSec * stepDt;
+
+                double stepWeight = 1.0 / (st + 1);
+
+                if (!WrapWalls && !ignoreHazards)
+                {
+                    if (simX < 0.7 || simX > Width - 1.7 || simY < 0.7 || simY > Height - 1.7)
+                    {
+                        safetyScore -= 950.0 * stepWeight;
+                        break;
+                    }
+                    // Only penalize proximity to a wall when actively moving toward it (allows smooth parallel wall grazing!)
+                    double wallWarn = Math.Max(2.2, minTurnRadius * 1.15);
+                    if (simX < wallWarn && svx < 0) safetyScore -= (wallWarn - simX) * (-svx) * 32.0 * stepWeight;
+                    else if (simX > Width - 1.0 - wallWarn && svx > 0) safetyScore -= (simX - (Width - 1.0 - wallWarn)) * svx * 32.0 * stepWeight;
+                    if (simY < wallWarn && svy < 0) safetyScore -= (wallWarn - simY) * (-svy) * 32.0 * stepWeight;
+                    else if (simY > Height - 1.0 - wallWarn && svy > 0) safetyScore -= (simY - (Height - 1.0 - wallWarn)) * svy * 32.0 * stepWeight;
+                }
+
+                for (int hi = 0; hi < _aiHazardCache.Count; hi++)
+                {
+                    var hz = _aiHazardCache[hi];
+                    double hdx = simX - hz.X, hdy = simY - hz.Y;
+                    double d2 = hdx * hdx + hdy * hdy;
+                    if (d2 < hz.HardR * hz.HardR)
+                    {
+                        safetyScore -= 850.0 * stepWeight;
+                    }
+                    else if (d2 < hz.SoftR * hz.SoftR)
+                    {
+                        double dist = Math.Sqrt(d2);
+                        safetyScore -= (1.0 - dist / hz.SoftR) * 145.0 * stepWeight;
+                    }
+                }
+            }
+
+            double turnSmoothness = Math.Cos(NormalizeAngle(cand - s.HeadingRad));
+            double goalScore;
+            if (inBreakout)
+            {
+                // Breakout mode: strongly favor flying straight / toward open center to shatter any loop
+                goalScore = turnSmoothness * 22.0 + Math.Cos(NormalizeAngle(cand - centerAngle)) * 16.0;
+            }
+            else if (hasGoal)
+            {
+                goalScore = Math.Cos(NormalizeAngle(cand - goalAngle)) * 42.0 + turnSmoothness * 5.5;
+            }
+            else
+            {
+                goalScore = Math.Cos(NormalizeAngle(cand - centerAngle)) * 14.0 + turnSmoothness * 10.0;
+            }
+
+            double total = safetyScore + goalScore;
+            if (total > bestCandScore)
+            {
+                bestCandScore = total;
+                bestCandAngle = cand;
+            }
+        }
+
+        return bestCandAngle;
+    }
+
+    private static double NormalizeAngle(double rad)
+    {
+        while (rad > Math.PI) rad -= Math.PI * 2;
+        while (rad < -Math.PI) rad += Math.PI * 2;
+        return rad;
+    }
+
     public SnakeSnapshot CreateSnapshot()
     {
+        bool free = MovementMode == SnakeMovementMode.FreeAngle360;
         var actors = _snakes.Select(s => new SnakeActorSnapshot(
             s.Id, s.Name, s.ColorTheme, s.IsHuman, s.IsAlive, s.Dir, s.Body.ToArray(),
             s.Score, s.Kills, s.Combo, s.MagnetSec, s.OverdriveSec, s.ShieldSec, s.FrostSec,
             s.RamSec, s.StunSec, s.VisualOffsetX, s.VisualOffsetY, s.WhipPhase,
-            s.Lives, s.MaxLives, s.InvincibleSec, s.RespawnFreezeSec, s.MoveProgress, s.PrevBody.ToArray(), ComputeStepIntervalMs(s))).ToArray();
+            s.Lives, s.MaxLives, s.InvincibleSec, s.RespawnFreezeSec, s.MoveProgress, s.PrevBody.ToArray(), ComputeStepIntervalMs(s),
+            free ? s.HeadingRad : Math.Atan2(DirDelta(s.Dir).Dy, DirDelta(s.Dir).Dx),
+            free,
+            free && s.IsAlive ? s.CachedBodyFloatXY : null,
+            free && s.IsAlive ? s.PrevBodyFloatXY : null,
+            free ? s.LastFreeTickMs : 0)).ToArray();
         var p1 = actors.FirstOrDefault(a => a.Id == 1);
         long ts = (IsPaused || IsGameOver) ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
         return new SnakeSnapshot(
             Width, Height, actors, _treasures.ToArray(), _portals.ToArray(), _obstacles.ToArray(),
             WrapWalls, IsGameOver, WinnerSnakeId, _elapsedSec,
             p1?.Score ?? 0, p1?.Body.Length ?? 0, actors.Count(a => a.IsAlive), ts);
+    }
+
+    /// <summary>
+    /// Computes smooth [0, 1] interpolation factor for FreeAngle360 snakes between
+    /// PrevBodyFloatXY and BodyFloatXY across the snapshot interval (works for both
+    /// local 144Hz DX11 rendering and 28Hz/12Hz LAN Client snapshots).
+    /// </summary>
+    public static double ComputeFloatInterpT(SnakeActorSnapshot s, long snapshotTimestamp, long nowTimestamp)
+    {
+        if (!s.IsFreeAngle || s.PrevBodyFloatXY is null || s.FloatInterpWindowMs <= 1.0
+            || s.RespawnFreezeSec > 0 || s.StunSec > 0 || snapshotTimestamp <= 0)
+            return 1.0;
+        double elapsedMs = Math.Max(0.0, (nowTimestamp - snapshotTimestamp) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+        return Math.Clamp(elapsedMs / s.FloatInterpWindowMs, 0.0, 1.0);
     }
 
     /// <summary>

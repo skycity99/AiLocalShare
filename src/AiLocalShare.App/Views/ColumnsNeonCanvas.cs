@@ -287,6 +287,8 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
         WpfColor primaryCol = isMulti && !isLocal ? SlotBorderColors[slot] : Palette[(byte)ColumnsGem.Aqua].Base;
         WpfColor secondaryCol = HsvToColor((HueTime * 55 + 150) % 360, 0.95, 1.0);
 
+        if (isLocal) BoostFever(0.18 + tier * 0.14);
+
         if (ev.WasMagicGem)
         {
             if (!ReducedFlashing && (!isMulti || isLocal)) SpotlightDim = Math.Min(0.50, SpotlightDim + 0.36);
@@ -537,6 +539,17 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
 
         long nowTs = System.Diagnostics.Stopwatch.GetTimestamp();
         double cascadeLag = 1.0 - ColumnsEngine.ComputeCascadeProgress(snap, nowTs);
+        if (isLeft && !snap.IsGameOver)
+        {
+            int topFilled = 0;
+            for (int yy = 0; yy < Math.Min(3, snap.Height); yy++)
+                for (int xx = 0; xx < snap.Width; xx++)
+                    if (snap.VisibleCells[yy * snap.Width + xx] != 0) topFilled++;
+            UpdateDangerState(Math.Clamp(topFilled / Math.Max(3.0, snap.Width * 0.8), 0, 1.0));
+        }
+
+        // Diagonal specular facet shimmer wave sweeping across the jewel board every ~2.6s!
+        double shimmerPos = ((_pulseTime * 0.38) % 3.2) * (snap.Width + snap.Height) - 3.0;
         var hdSlides = _slotHardDropSlides[Math.Clamp(slotIdx, 0, MaxSlots - 1)];
         var boardClip = new RectangleGeometry(new Rect(rect.Left - 8, rect.Top, rect.Width + 16, rect.Height + 8));
         boardClip.Freeze();
@@ -565,16 +578,29 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
                 bool flashing = snap.FlashingVisibleMask is not null && idx < snap.FlashingVisibleMask.Length && snap.FlashingVisibleMask[idx];
                 DrawGem(dc, rect, cell, x, drawY, cid, flashing);
 
-                // Subtle live ambient shimmer glint dancing across jewels!
+                // Diagonal facet shimmer sweep + ambient sparkle glint dancing across jewels!
                 if (!isFalling && !flashing && cid >= 1 && cid <= 6)
                 {
-                    double phase = (_pulseTime * 0.48 + (x * 1.7 + y * 2.3)) % 6.8;
-                    if (phase < 0.72)
+                    double diagDist = Math.Abs((x + y) - shimmerPos);
+                    if (diagDist < 1.35)
                     {
-                        double tw = Math.Sin(phase / 0.72 * Math.PI);
-                        double sx2 = rect.Left + (x + 0.30) * cell;
-                        double sy2 = rect.Top + (y + 0.28) * cell;
-                        DrawTinySparkle(dc, sx2, sy2, cell * 0.22 * tw, WpfColor.FromArgb((byte)(tw * 235), 255, 255, 255));
+                        double sheen = Math.Pow(1.0 - diagDist / 1.35, 1.6);
+                        double gx0 = rect.Left + (x + 0.14) * cell;
+                        double gy0 = rect.Top + (y + 0.14) * cell;
+                        var sheenPen = new WpfPen(new SolidColorBrush(WpfColor.FromArgb((byte)(sheen * 215), 255, 255, 255)), Math.Max(1.6, cell * 0.08));
+                        dc.DrawLine(sheenPen, new WpfPoint(gx0, gy0 + cell * 0.52), new WpfPoint(gx0 + cell * 0.52, gy0));
+                        DrawTinySparkle(dc, rect.Left + (x + 0.5) * cell, rect.Top + (y + 0.5) * cell, cell * 0.28 * sheen, WpfColor.FromArgb((byte)(sheen * 245), 255, 255, 255));
+                    }
+                    else
+                    {
+                        double phase = (_pulseTime * 0.48 + (x * 1.7 + y * 2.3)) % 6.8;
+                        if (phase < 0.72)
+                        {
+                            double tw = Math.Sin(phase / 0.72 * Math.PI);
+                            double sx2 = rect.Left + (x + 0.30) * cell;
+                            double sy2 = rect.Top + (y + 0.28) * cell;
+                            DrawTinySparkle(dc, sx2, sy2, cell * 0.22 * tw, WpfColor.FromArgb((byte)(tw * 235), 255, 255, 255));
+                        }
                     }
                 }
             }
@@ -678,7 +704,22 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
                 int ax = act.X + c.Dx;
                 double ay = act.BottomY + fallOffset + c.Dy;
                 if (ay > -1.0 && ay < snap.Height)
+                {
+                    // Prismatic rainbow comet tail rising behind falling Magic Gem!
+                    if (c.Gem == ColumnsGem.Magic)
+                    {
+                        var rCol = HsvToColor((_pulseTime * 160 + ay * 28) % 360, 0.95, 1.0);
+                        var tailGrad = new LinearGradientBrush(
+                            WpfColor.FromArgb(0, rCol.R, rCol.G, rCol.B),
+                            WpfColor.FromArgb(145, rCol.R, rCol.G, rCol.B),
+                            new WpfPoint(0, 0), new WpfPoint(0, 1));
+                        double tailTop = Math.Max(rect.Top, rect.Top + (ay - 2.4) * cell);
+                        double tailBot = rect.Top + (ay + 0.5) * cell;
+                        if (tailBot > tailTop)
+                            dc.DrawRectangle(tailGrad, null, new Rect(rect.Left + ax * cell + cell * 0.16, tailTop, cell * 0.68, tailBot - tailTop));
+                    }
                     DrawGem(dc, rect, cell, ax, ay, (byte)c.Gem, false, 1.0);
+                }
             }
             dc.Pop();
         }
@@ -815,12 +856,18 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
         }
         else if (Sprites.TryGetValue(cid, out var bmp))
         {
-            double s = cell * (flashing ? 1.24 : 1.12);
-            dc.DrawImage(bmp, new Rect(cx - s * 0.5, cy - s * 0.5, s, s));
+            double jx = flashing ? Math.Sin(_pulseTime * 12.0 + cx) * cell * 0.05 : 0;
+            double jy = flashing ? Math.Cos(_pulseTime * 14.0 + cy) * cell * 0.05 : 0;
+            double s = cell * (flashing ? 1.26 : 1.12);
+            dc.DrawImage(bmp, new Rect(cx + jx - s * 0.5, cy + jy - s * 0.5, s, s));
             if (flashing)
             {
-                byte a = (byte)(150 + 105 * Math.Abs(Math.Sin(_pulseTime * 3.4)));
-                dc.DrawEllipse(new SolidColorBrush(WpfColor.FromArgb(a, 255, 255, 255)), null, new WpfPoint(cx, cy), s * 0.34, s * 0.34);
+                byte a = (byte)(165 + 90 * Math.Abs(Math.Sin(_pulseTime * 4.2)));
+                var col = Palette.GetValueOrDefault(cid, Palette[(byte)ColumnsGem.Aqua]).Glow;
+                dc.DrawEllipse(new SolidColorBrush(WpfColor.FromArgb(a, 255, 255, 255)),
+                    new WpfPen(new SolidColorBrush(WpfColor.FromArgb(a, col.R, col.G, col.B)), 2.5),
+                    new WpfPoint(cx + jx, cy + jy), s * 0.36, s * 0.36);
+                DrawTinySparkle(dc, cx + jx, cy + jy, s * 0.44, WpfColor.FromArgb(a, 255, 255, 255));
             }
         }
 

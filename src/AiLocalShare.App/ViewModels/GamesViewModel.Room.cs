@@ -66,6 +66,25 @@ public sealed partial class GamesViewModel
     public bool IsLegacyWaitingOverlay => SessionState == GameSessionState.WaitingInviteResponse && !_isMultiPeerRoom;
     public bool CanStartRoomMatch => _isRoomHost && _isMultiPeerRoom && _room.ReadyParticipantCount() >= 2;
     public string RoomSummaryText => _isMultiPeerRoom ? $"{_room.ReadyParticipantCount()}/4" : string.Empty;
+    public string RoomRulesSummary
+    {
+        get
+        {
+            if (!_isMultiPeerRoom) return string.Empty;
+            string atk = _activeGarbageAttacksEnabled ? "ATK ON" : "ATK OFF";
+            string extra = _activeGameKind switch
+            {
+                GameKind.Tetris => $"{_activeBoardWidth}×20 · Lv.{_activeStartLevel} · {atk}",
+                GameKind.Puyo => $"6×12 · {_activePuyoColors}C · Lv.{_activeStartLevel} · {atk} ({_activeGarbageMode})",
+                GameKind.Columns => $"{_activeColumnsWidth}×{_activeColumnsHeight} · {_activeColumnsColors}C · Lv.{_activeStartLevel} · {atk} ({_activeGarbageMode})",
+                GameKind.Snake => $"{_activeSnakeWidth}×{_activeSnakeHeight} · {(_activeSnakeMode == SnakeMovementMode.FreeAngle360 ? "360°" : "4-Way")} · {SelectedSnakeSpeedLabel} · {(_activeSnakeWrap ? "Wrap" : "Wall")}",
+                _ => $"Lv.{_activeStartLevel}"
+            };
+            return extra;
+        }
+    }
+
+    private CancellationTokenSource? _inviteTimeoutCts;
 
     private void NotifyRoomVisibility()
     {
@@ -75,6 +94,62 @@ public sealed partial class GamesViewModel
         OnPropertyChanged(nameof(IsLegacyWaitingOverlay));
         OnPropertyChanged(nameof(CanStartRoomMatch));
         OnPropertyChanged(nameof(RoomSummaryText));
+        OnPropertyChanged(nameof(RoomRulesSummary));
+    }
+
+    private void StartInviteTimeoutWatchdog(string matchId)
+    {
+        CancelInviteTimeoutWatchdog();
+        var cts = new CancellationTokenSource();
+        _inviteTimeoutCts = cts;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(45_000, cts.Token).ConfigureAwait(false);
+                _ = _dispatcher.BeginInvoke(() =>
+                {
+                    if (_disposed || cts.IsCancellationRequested) return;
+                    if (SessionState == GameSessionState.WaitingInviteResponse && string.Equals(_activeMatchId, matchId, StringComparison.Ordinal))
+                    {
+                        if (_isMultiPeerRoom && _isRoomHost)
+                        {
+                            // Mark still-invited peers as Declined/Timeout so host can start or fill AI
+                            bool changed = false;
+                            foreach (var s in _room.GetSlotsSnapshot())
+                            {
+                                if (s.GlobalSlot > 0 && !s.IsAi && s.State == "Invited")
+                                {
+                                    _room.SetSlot(s.GlobalSlot, s.DeviceId, s.DisplayName, isAi: false, 0, "Declined");
+                                    changed = true;
+                                }
+                            }
+                            if (changed)
+                            {
+                                RefreshRoomSlotsUi();
+                                UpdateRoomStatusText();
+                                BroadcastRoomUpdate();
+                            }
+                        }
+                        else if (!_isMultiPeerRoom)
+                        {
+                            StatusMessage = LocalizationService.Instance["Games.InviteDeclined"] + " (Timeout)";
+                            SessionState = GameSessionState.Lobby;
+                            _isPvp = false;
+                            _activeMatchId = null;
+                            _activeOpponentId = null;
+                        }
+                    }
+                });
+            }
+            catch (OperationCanceledException) { }
+        });
+    }
+
+    private void CancelInviteTimeoutWatchdog()
+    {
+        try { _inviteTimeoutCts?.Cancel(); _inviteTimeoutCts?.Dispose(); } catch { }
+        _inviteTimeoutCts = null;
     }
 
     public ICommand FillRoomSlotAiCommand { get; private set; } = null!;
@@ -128,11 +203,10 @@ public sealed partial class GamesViewModel
             return;
         }
 
-        // For Tetris / Puyo / Columns / Snake, always open the 4-slot room lobby so the host can
-        // freely choose whether to fill remaining slots with AI (2H+1/2AI, 3H+1AI) or leave empty (2H/3H/4H).
-        bool useRoomLobby = SelectedGameKind is GameKind.Tetris or GameKind.Puyo or GameKind.Columns or GameKind.Snake || checkedPeers.Count >= 2;
-        if (!useRoomLobby)
+        // Gomoku and 2048 are strictly 1v1; never open a 4-slot room for them even if multiple peers are checked.
+        if (!GameMultiplayerPolicy.SupportsMultiPeerRoom(SelectedGameKind))
         {
+            for (int i = 1; i < checkedPeers.Count; i++) checkedPeers[i].IsSelectedForGame = false;
             await InvitePeerAsync(checkedPeers[0]);
             return;
         }
@@ -156,6 +230,14 @@ public sealed partial class GamesViewModel
         _activeMaxShiftCharges = SelectedShiftCharges;
         _activeGarbageAttacksEnabled = EnableGarbageAttacks;
         _activeGarbageMode = SelectedGarbageMode;
+        if (SelectedGameKind == GameKind.Snake)
+        {
+            var sp = GetSelectedSnakePreset();
+            _activeSnakeWidth = sp.Width;
+            _activeSnakeHeight = sp.Height;
+            _activeSnakeWrap = SnakeWrapWalls;
+            _activeSnakeMode = SelectedSnakeMovementMode;
+        }
         _isPvp = true;
         _isMultiPeerRoom = true;
         _isRoomHost = true;
@@ -179,6 +261,7 @@ public sealed partial class GamesViewModel
         SessionState = GameSessionState.WaitingInviteResponse;
         NotifyRoomVisibility();
         UpdateRoomStatusText();
+        StartInviteTimeoutWatchdog(matchId);
 
         var slotsSnap = _room.GetSlotsSnapshot().ToList();
         for (int i = 0; i < checkedPeers.Count && i < 3; i++)
@@ -247,6 +330,7 @@ public sealed partial class GamesViewModel
     private void StartMultiPeerRoomMatch()
     {
         if (!_isRoomHost || !_isMultiPeerRoom || _activeMatchId is null) return;
+        CancelInviteTimeoutWatchdog();
         var slotsSnap = _room.GetSlotsSnapshot();
         var readyHumans = slotsSnap.Where(s => !s.IsAi && s.State == "Ready" && s.GlobalSlot > 0 && !string.IsNullOrEmpty(s.DeviceId)).ToList();
         if (_room.ReadyParticipantCount() < 2) return;
@@ -463,23 +547,81 @@ public sealed partial class GamesViewModel
                 else if (_activeGameKind == GameKind.Puyo) _puyoAiEngines[localIdx]?.ReceiveGarbage(lines);
                 else if (_activeGameKind == GameKind.Columns) _columnsAiEngines[localIdx]?.ReceiveGarbageRows(lines);
             }
-            else if (!string.IsNullOrEmpty(slotsSnap[tgtGlobal].DeviceId))
+
+            // Always broadcast authoritative attack to ALL connected human clients (even when target is Host or AI)
+            // so every screen renders matching attack beams; only the target client applies garbage!
+            var atkPayload = new GameAttackPayload
             {
-                // Broadcast authoritative attack to ALL connected human clients so every screen renders matching beam; only target applies garbage!
-                var atkPayload = new GameAttackPayload
-                {
-                    MatchId = _activeMatchId,
-                    AttackId = attackId + ":" + tgtGlobal,
-                    FromSlot = (byte)fromGlobalSlot,
-                    TargetSlot = (byte)tgtGlobal,
-                    Lines = lines,
-                    AccentColorId = colorId
-                };
-                foreach (var s in slotsSnap)
-                {
-                    if (s.GlobalSlot > 0 && !s.IsAi && !string.IsNullOrEmpty(s.DeviceId) && s.State is "Ready" or "KO")
-                        _engine.SendGameAttack(s.DeviceId, atkPayload);
-                }
+                MatchId = _activeMatchId,
+                AttackId = attackId + ":" + tgtGlobal,
+                FromSlot = (byte)fromGlobalSlot,
+                TargetSlot = (byte)tgtGlobal,
+                Lines = lines,
+                AccentColorId = colorId
+            };
+            foreach (var s in slotsSnap)
+            {
+                if (s.GlobalSlot > 0 && !s.IsAi && !string.IsNullOrEmpty(s.DeviceId) && s.State is "Ready" or "KO")
+                    _engine.SendGameAttack(s.DeviceId, atkPayload);
+            }
+        }
+    }
+
+    private void RouteMultiRoomSkillFromHost(int fromGlobalSlot, GameSkillKind skill, double durationSec)
+    {
+        if (!_activeGarbageAttacksEnabled || _activeMatchId is null) return;
+        var targets = _room.ResolveAuthoritativeAttackTargets(fromGlobalSlot);
+        var slotsSnap = _room.GetSlotsSnapshot();
+        string banner = skill switch
+        {
+            GameSkillKind.SpeedSpike => "×3 SPEED!",
+            GameSkillKind.BlindNext => "BLIND!",
+            GameSkillKind.LockHold => "HOLD LOCKED!",
+            _ => "SKILL!"
+        };
+        var color = System.Windows.Media.Color.FromRgb(255, 70, 100);
+
+        foreach (int tgtGlobal in targets)
+        {
+            int tgtLocal = _globalToLocalMap[Math.Clamp(tgtGlobal, 0, 3)];
+            if (tgtLocal >= 0) SlotBannerVisual?.Invoke(tgtLocal, banner, color);
+
+            if (tgtGlobal == 0)
+            {
+                _localEngine?.ApplyDebuff(skill, durationSec);
+            }
+            else if (slotsSnap[tgtGlobal].IsAi)
+            {
+                int localIdx = Math.Clamp(_globalToLocalMap[tgtGlobal] - 1, 0, MaxOpponentSlots - 1);
+                _aiEngines[localIdx]?.ApplyDebuff(skill, durationSec);
+            }
+
+            var ev = new GameEventPayload
+            {
+                MatchId = _activeMatchId,
+                SlotIndex = (byte)tgtGlobal,
+                EventType = "Skill",
+                Value = (int)skill,
+                DurationSec = durationSec
+            };
+            foreach (var s in slotsSnap)
+            {
+                if (s.GlobalSlot > 0 && !s.IsAi && !string.IsNullOrEmpty(s.DeviceId) && s.State is "Ready" or "KO")
+                    _engine.SendGameEvent(s.DeviceId, ev);
+            }
+        }
+    }
+
+    private void BroadcastRoomEventToOthers(string? excludePeerId, GameEventPayload ev)
+    {
+        if (!_isMultiPeerRoom || !_isRoomHost) return;
+        foreach (var s in _room.GetSlotsSnapshot())
+        {
+            if (s.GlobalSlot > 0 && !s.IsAi && !string.IsNullOrEmpty(s.DeviceId)
+                && (excludePeerId is null || !string.Equals(s.DeviceId, excludePeerId, StringComparison.OrdinalIgnoreCase))
+                && s.State is "Ready" or "KO")
+            {
+                _engine.SendGameEvent(s.DeviceId, ev);
             }
         }
     }
@@ -495,6 +637,16 @@ public sealed partial class GamesViewModel
     private void HandleRoomSlotEliminated(int globalSlot, string state)
     {
         if (!_isMultiPeerRoom || !_isRoomHost) return;
+        if (_activeGameKind == GameKind.Snake && _snakeEngine is not null && globalSlot is >= 0 and < 4)
+        {
+            int snakeId = _snakeIdByGlobalSlot[globalSlot];
+            if (snakeId > 0)
+            {
+                _snakeEngine.EliminateSnake(snakeId, state);
+                SendSnakeStateSnapshot(_snakeEngine.CreateSnapshot());
+            }
+        }
+
         bool matchOver = _room.MarkEliminated(globalSlot, state, out int rank, out int winnerGlobal);
         int local = _globalToLocalMap[Math.Clamp(globalSlot, 0, 3)];
         if (local == 0) _localRank = rank;
@@ -504,6 +656,7 @@ public sealed partial class GamesViewModel
             _puyoOppRanks[local - 1] = rank;
             _columnsOppRanks[local - 1] = rank;
         }
+        if (local >= 0) BoardKoShatterVisual?.Invoke(local);
         BroadcastRoomEvent(globalSlot, "KO", rank);
         RefreshRoomSlotsUi();
         StageConfigChanged?.Invoke();
@@ -569,22 +722,63 @@ public sealed partial class GamesViewModel
 
     private void OnPeerUpdatedForRoom(PeerInfo peer)
     {
-        if (peer.IsOnline || !_isMultiPeerRoom || !_isRoomHost || _activeMatchId is null) return;
+        if (!_isPvp || _activeMatchId is null) return;
         _dispatcher.BeginInvoke(() =>
         {
-            if (_disposed || !_isMultiPeerRoom || !_isRoomHost) return;
-            int gSlot = _room.FindGlobalSlotByDevice(peer.DeviceId);
-            if (gSlot <= 0) return;
+            if (_disposed || !_isPvp) return;
 
-            if (SessionState == GameSessionState.WaitingInviteResponse)
+            // Refresh live RTT indicator for active peer(s)
+            if (SessionState is GameSessionState.Playing or GameSessionState.Countdown)
+                OnPropertyChanged(nameof(ActiveMatchRttText));
+
+            if (peer.IsOnline) return;
+
+            if (_isMultiPeerRoom)
             {
-                _room.SetSlot(gSlot, peer.DeviceId, peer.EffectiveName, isAi: false, 0, "Declined");
-                RefreshRoomSlotsUi();
-                BroadcastRoomUpdate();
+                if (_isRoomHost)
+                {
+                    int gSlot = _room.FindGlobalSlotByDevice(peer.DeviceId);
+                    if (gSlot <= 0) return;
+
+                    if (SessionState == GameSessionState.WaitingInviteResponse)
+                    {
+                        _room.SetSlot(gSlot, peer.DeviceId, peer.EffectiveName, isAi: false, 0, "Declined");
+                        RefreshRoomSlotsUi();
+                        UpdateRoomStatusText();
+                        BroadcastRoomUpdate();
+                    }
+                    else if (SessionState is GameSessionState.Playing or GameSessionState.Countdown)
+                    {
+                        HandleRoomSlotEliminated(gSlot, "Left");
+                    }
+                }
+                else if (string.Equals(_activeOpponentId, peer.DeviceId, StringComparison.OrdinalIgnoreCase))
+                {
+                    // Host disconnected
+                    StatusMessage = LocalizationService.Instance["Games.OpponentLeft"];
+                    LeaveCurrentMatch(notifyRemote: false);
+                }
+                return;
             }
-            else if (SessionState == GameSessionState.Playing)
+
+            // 1v1 PvP disconnect detection
+            if (!string.Equals(_activeOpponentId, peer.DeviceId, StringComparison.OrdinalIgnoreCase)) return;
+            StatusMessage = LocalizationService.Instance["Games.OpponentLeft"];
+            if (SessionState is GameSessionState.Playing or GameSessionState.Countdown)
             {
-                HandleRoomSlotEliminated(gSlot, "Left");
+                StopAllActiveEngines();
+                if (_activeGameKind == GameKind.Tetris)
+                    FinishMatch(localWon: true);
+                else
+                    FinishMultiGameMatch(localWon: true);
+            }
+            else if (SessionState == GameSessionState.WaitingInviteResponse)
+            {
+                CancelInviteTimeoutWatchdog();
+                SessionState = GameSessionState.Lobby;
+                _isPvp = false;
+                _activeMatchId = null;
+                _activeOpponentId = null;
             }
         });
     }
@@ -706,6 +900,7 @@ public sealed partial class GamesViewModel
 
     private void ResetMultiPeerRoom()
     {
+        CancelInviteTimeoutWatchdog();
         _isMultiPeerRoom = false;
         _isRoomHost = false;
         _activeRoomId = null;
@@ -882,15 +1077,55 @@ public sealed partial class GamesViewModel
         }
     }
 
+    private void StopAllActiveEngines()
+    {
+        _localEngine?.Stop();
+        for (int i = 0; i < _aiEngines.Length; i++) _aiEngines[i]?.Stop();
+        _puyoEngine?.Stop();
+        for (int i = 0; i < _puyoAiEngines.Length; i++) _puyoAiEngines[i]?.Stop();
+        _columnsEngine?.Stop();
+        for (int i = 0; i < _columnsAiEngines.Length; i++) _columnsAiEngines[i]?.Stop();
+        _snakeEngine?.Stop();
+    }
+
     private void FinishMatchLocalResult(bool won)
     {
         if (SessionState == GameSessionState.Ended) return;
         _tickTimer.Stop();
+        StopAllActiveEngines();
         SessionState = GameSessionState.Ended;
         LeftStatusOverlay = won
-            ? LocalizationService.Instance["Games.YouWin"]
-            : LocalizationService.Instance["Games.YouLose"];
-        StatusMessage = LeftStatusOverlay;
+            ? (_localRank > 0 ? LocalizationService.Instance.Format("Games.WinRankBadge", 1) : LocalizationService.Instance["Games.YouWin"])
+            : (_localRank > 0 ? LocalizationService.Instance.Format("Games.KoRankBadge", _localRank) : LocalizationService.Instance["Games.YouLose"]);
+        StatusMessage = won
+            ? LocalizationService.Instance["Games.VictoryBanner"]
+            : LocalizationService.Instance["Games.DefeatBanner"];
+        if (won) VictoryCelebrationVisual?.Invoke();
+        else BoardKoShatterVisual?.Invoke(0);
+
+        if (!_matchRecorded)
+        {
+            _matchRecorded = true;
+            string mode = _usedLocalAutoPlay ? "AutoPvp" : "Pvp";
+            int widthKey = _activeGameKind switch
+            {
+                GameKind.Gomoku => _activeGomokuSize,
+                GameKind.Columns => _activeColumnsWidth,
+                GameKind.Snake => _activeSnakeWidth,
+                GameKind.Game2048 => _active2048Size,
+                GameKind.Puyo => 6,
+                _ => _activeBoardWidth
+            };
+            try
+            {
+                _engine.RecordGameScore(_activeGameKind.ToProtocolName(), widthKey, mode, CurrentScore, CurrentLines, CurrentLevel, won, _activeOpponentName);
+                RefreshStats();
+            }
+            catch { }
+        }
+
+        OnPropertyChanged(nameof(CanPause));
+        UpdateRematchButtonLabel();
         StageConfigChanged?.Invoke();
     }
 }
