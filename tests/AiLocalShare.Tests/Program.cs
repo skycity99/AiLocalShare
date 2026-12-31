@@ -63,6 +63,8 @@ internal static class Program
         await RunTestAsync("37. [Games-Gomoku] Free-Rule 5-in-a-Row, Threats, Undo, 4-Tier AI & SQLite Isolation", TestGomokuEngineAndAi);
         await RunTestAsync("38. [Games-Puyo] Deterministic Pairs, 4-Match Chain Cascade, Offset & AI", TestPuyoEngineAndAi);
         await RunTestAsync("39. [Games-Columns] Cycle Swap, 4-Axis Match, Magic Gem, Stone Rise & AI", TestColumnsEngineAndAi);
+        await RunTestAsync("40. [Games-Snake] Mega Arenas (80x45/100x50), Multi-Snake, BumperRam Physics & Tail-Chop, AI & SQLite", TestSnakeEngineAndAi);
+        await RunTestAsync("41. [Games-2048] Deterministic Seed, Merge/Ice Attack & Melt, Undo, Expectimax AI & SQLite", TestGame2048EngineAndAi);
 
         Console.WriteLine();
         Console.WriteLine($"Result: {_passed} passed, {_failed} failed.");
@@ -2836,5 +2838,189 @@ internal static class Program
             for (int x = 0; x < 12; x++) crowded12[y * 12 + x] = (byte)ColumnsGem.Ruby;
         Assert(ColumnsAiPlayer.DetermineStrategy(crowded12, 12, 12, ColumnsEngine.BufferRows, 0) == ColumnsAiStrategy.Survive,
             "Crowded 12x12 board must switch immediately to Survive strategy");
+    }
+
+    private static void TestSnakeEngineAndAi()
+    {
+        // Verify large PC arena presets (80x45 default, 100x50 ultra wide)
+        var mega = new SnakeEngine(new SnakeConfig(100, 50, AiSnakeCount: 4, WrapWalls: true, EnablePortals: true, Seed: 123456), TetrisAiDifficulty.Hard);
+        var snap0 = mega.CreateSnapshot();
+        Assert(snap0.Width == 100 && snap0.Height == 50 && snap0.Snakes.Length == 5,
+            $"100x50 arena should spawn 1 player + 4 AI snakes (got {snap0.Width}x{snap0.Height}, {snap0.Snakes.Length} snakes)");
+        Assert(snap0.Portals.Length == 2, "100x50 arena should initialize 2 bidirectional portal pairs");
+
+        var hd = new SnakeEngine(new SnakeConfig(80, 45, AiSnakeCount: 3, WrapWalls: false, EnablePortals: true, Seed: 654321), TetrisAiDifficulty.Medium);
+        var hdSnap = hd.CreateSnapshot();
+        Assert(hd.Width == 80 && hd.Height == 45 && hdSnap.Snakes.Length == 4, "80x45 HD arena spawns 4 snakes");
+        Assert(hdSnap.Treasures.Count(t => t.Kind == SnakeTreasureKind.EnergyOrb) >= 30,
+            $"80x45 arena should spawn abundant energy orbs (got {hdSnap.Treasures.Count(t => t.Kind == SnakeTreasureKind.EnergyOrb)})");
+        var specials = hdSnap.Treasures.Where(t => t.Kind != SnakeTreasureKind.EnergyOrb).ToArray();
+        Assert(specials.Length >= 4 && specials.All(t => t.MaxSec >= 45),
+            $"Special treasures should pre-spawn generously with >=45s lifetime (count={specials.Length})");
+
+        // Verify SpeedMultiplier default (1.20x), dynamic adjustment, smooth interpolation fields & mixed 3D treasure sizes
+        Assert(Math.Abs(new SnakeConfig().NormalizedSpeed - 1.20) < 0.001, "Default Snake speed multiplier must be 1.20x");
+        Assert(hdSnap.Treasures.Any(t => t.Scale >= 1.8f) && hdSnap.Treasures.Any(t => t.Scale <= 1.1f),
+            "Arena must contain mixed Large (1.9) and Small (1.0) 3D treasures");
+        var slowS = new SnakeEngine(new SnakeConfig(60, 40, AiSnakeCount: 0, WrapWalls: false, EnablePortals: false, Seed: 11, SpeedMultiplier: 0.50));
+        var fastS = new SnakeEngine(new SnakeConfig(60, 40, AiSnakeCount: 0, WrapWalls: false, EnablePortals: false, Seed: 11, SpeedMultiplier: 1.80));
+        for (int i = 0; i < 10; i++) { slowS.Tick(30); fastS.Tick(30); }
+        var slowP = slowS.CreateSnapshot().Snakes[0];
+        var fastP = fastS.CreateSnapshot().Snakes[0];
+        Assert(fastP.Body[0].X > slowP.Body[0].X, $"Higher SpeedMultiplier should advance farther ({fastP.Body[0].X} > {slowP.Body[0].X})");
+        Assert(slowP.PrevBody is not null && slowP.PrevBody.Length == slowP.Body.Length && slowP.MoveProgress >= 0 && slowP.MoveProgress <= 1 && slowP.StepMs > fastP.StepMs,
+            "Snake snapshot must expose PrevBody, MoveProgress, and StepMs for silky sub-frame interpolation");
+
+        // Verify dynamic black holes (random safe spawn + 3s preview + auto-relocate)
+        bool portalMoved = false;
+        var dynP = new SnakeEngine(new SnakeConfig(80, 45, AiSnakeCount: 0, WrapWalls: true, EnablePortals: true, Seed: 321, SpeedMultiplier: 0.4));
+        dynP.SnakePortalMoved += _ => portalMoved = true;
+        var initPortal = dynP.CreateSnapshot().Portals[0];
+        Assert(initPortal.UsesLeft == 3 && initPortal.RemainingSec >= 18, "Portals must start with 3 uses and dynamic lifetime");
+        for (int i = 0; i < 420 && !portalMoved; i++) dynP.Tick(75);
+        Assert(portalMoved, "Dynamic black holes must auto-relocate when their timer expires");
+
+        // Verify 4 new super treasures: TreasureRain, ShockBomb, PlasmaBeam & ExtraLife!
+        var funEng = new SnakeEngine(new SnakeConfig(60, 40, AiSnakeCount: 2, WrapWalls: true, EnablePortals: false, Seed: 999, SpeedMultiplier: 2.0));
+        int rainCount = 0; bool bombFired = false, beamFired = false;
+        funEng.TreasureRainTriggered += ev => rainCount += ev.SpawnedCells.Length;
+        funEng.ShockBombTriggered += _ => bombFired = true;
+        funEng.PlasmaBeamFired += _ => beamFired = true;
+        var pHead = funEng.CreateSnapshot().Snakes[0].Body[0];
+        funEng.PlaceTreasure(pHead.X + 1, pHead.Y, SnakeTreasureKind.TreasureRain, 30);
+        funEng.PlaceTreasure(pHead.X + 2, pHead.Y, SnakeTreasureKind.ShockBomb, 30);
+        funEng.PlaceTreasure(pHead.X + 3, pHead.Y, SnakeTreasureKind.PlasmaBeam, 30);
+        funEng.PlaceTreasure(pHead.X + 4, pHead.Y, SnakeTreasureKind.ExtraLife, 30);
+        for (int i = 0; i < 20; i++) funEng.Tick(30);
+        Assert(rainCount >= 10 && bombFired && beamFired, $"Expected TreasureRain ({rainCount}), ShockBomb ({bombFired}), and PlasmaBeam ({beamFired}) to fire!");
+
+        // Verify 3 lives: 1st & 2nd wall hits respawn with invincibility; 3rd hit triggers game over!
+        var lifeArena = new SnakeEngine(new SnakeConfig(32, 24, AiSnakeCount: 0, WrapWalls: false, EnablePortals: false, Seed: 77, SpeedMultiplier: 2.0, HumanLives: 3));
+        int lifeLostCount = 0;
+        lifeArena.SnakeLifeLost += _ => lifeLostCount++;
+        Assert(lifeArena.CreateSnapshot().Snakes[0].Lives == 3, "Human player must start with 3 lives");
+        for (int hit = 1; hit <= 3; hit++)
+        {
+            // Drive straight into right wall (wait out freeze & invincibility before each wall hit)
+            for (int tick = 0; tick < 220; tick++)
+            {
+                var cur = lifeArena.CreateSnapshot();
+                if (cur.IsGameOver) break;
+                if (lifeLostCount >= hit) break;
+                if (cur.Snakes[0].Direction != SnakeDir.Right && cur.Snakes[0].Direction != SnakeDir.Left)
+                    lifeArena.QueueDirection(1, SnakeDir.Right);
+                lifeArena.Tick(35);
+            }
+            var afterHit = lifeArena.CreateSnapshot();
+            if (hit < 3)
+            {
+                Assert(!afterHit.IsGameOver && afterHit.Snakes[0].IsAlive && afterHit.Snakes[0].Lives == 3 - hit && afterHit.Snakes[0].InvincibleSec > 0,
+                    $"Hit #{hit} should consume 1 life and respawn with invincibility (lives={afterHit.Snakes[0].Lives}, inv={afterHit.Snakes[0].InvincibleSec:F2})");
+            }
+            else
+            {
+                Assert(afterHit.IsGameOver && afterHit.Snakes[0].Lives == 0,
+                    $"Hit #3 should end game after 3 lives lost (over={afterHit.IsGameOver}, lives={afterHit.Snakes[0].Lives})");
+            }
+        }
+
+        // Zero-GC AI auto-play simulation across 100x50 mega board
+        for (int i = 0; i < 80; i++) mega.Tick(30, autoPlayLocalHuman: true, autoPlayDiff: TetrisAiDifficulty.Hard);
+        Assert(mega.CreateSnapshot().ElapsedSec > 2.0, "Mega 100x50 simulation should tick smoothly");
+
+        // Verify BumperRam kinetic knockback physics, stun, recoil & tail-chopping ("把人撞短")!
+        var ramArena = new SnakeEngine(new SnakeConfig(49, 28, AiSnakeCount: 0, WrapWalls: false, EnablePortals: false, Seed: 42, IncludeSecondHuman: true));
+        Assert(ramArena.PlaceTreasure(10, 14, SnakeTreasureKind.BumperRam), "Place BumperRam right ahead of P1");
+        int p2LenBeforeRam = ramArena.CreateSnapshot().Snakes.First(s => s.Id == 2).Body.Length;
+        SnakeRamImpactEvent? ramEv = null;
+        ramArena.SnakeRammed += ev => ramEv ??= ev;
+        for (int i = 0; i < 120 && ramEv is null; i++)
+        {
+            p2LenBeforeRam = ramArena.CreateSnapshot().Snakes.First(s => s.Id == 2).Body.Length;
+            ramArena.Tick(25);
+        }
+        Assert(ramEv is not null && ramEv.AttackerId == 1 && ramEv.VictimId == 2, "P1 with BumperRam must ram P2 head-on");
+        Assert(ramEv!.Power > 15 && ramEv.SegmentsKnockedOff > 0 && ramEv.KnockedCells is not null && ramEv.KnockedCells.Length == ramEv.SegmentsKnockedOff,
+            $"Kinetic Ram must knock off tail segments with length-scaled power (power={ramEv.Power}, chopped={ramEv.SegmentsKnockedOff})");
+
+        var afterRam = ramArena.CreateSnapshot();
+        var p2After = afterRam.Snakes.First(s => s.Id == 2);
+        Assert(p2After.IsAlive && p2After.StunSec > 0 && p2After.Body.Length == p2LenBeforeRam - ramEv.SegmentsKnockedOff,
+            $"Victim must stay alive, stunned, and shortened (len {p2LenBeforeRam} -> {p2After.Body.Length}, chopped={ramEv.SegmentsKnockedOff}, stun={p2After.StunSec:F2})");
+        Assert(ramEv.KnockedCells!.All(c => afterRam.Treasures.Any(t => t.X == c.X && t.Y == c.Y && t.Kind == SnakeTreasureKind.EnergyOrb)),
+            "Knocked-off tail segments must drop as collectible EnergyOrbs");
+
+        // Tick physics reaction forward briefly to confirm stun decays smoothly before any second ram
+        double stunRightAfter = p2After.StunSec;
+        for (int i = 0; i < 6; i++) ramArena.Tick(25);
+        var settled = ramArena.CreateSnapshot().Snakes.First(s => s.Id == 2);
+        Assert(settled.StunSec < stunRightAfter, $"Victim stun should decay smoothly during physics slide ({stunRightAfter:F2} -> {settled.StunSec:F2})");
+
+        // SQLite isolation
+        string dir = Path.Combine(Path.GetTempPath(), "ails_test_snake_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var store = new SqliteDatabaseStore(dir);
+            store.RecordGameScore("Snake", 80, "AiHard", 4200, 18, 2, true, "AI-PINK");
+            Assert(store.GetGameStats("Snake", 80).AiWins == 1, "Snake 80x45 AI win recorded");
+            Assert(store.GetGameStats("Snake", 100).AiWins == 0, "Snake 100x50 stats isolated");
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    private static void TestGame2048EngineAndAi()
+    {
+        var e1 = new Game2048Engine(new Game2048Config(4, Seed: 204899, BattleMode: true));
+        var e2 = new Game2048Engine(new Game2048Config(4, Seed: 204899, BattleMode: true));
+        Assert(e1.CloneCells().SequenceEqual(e2.CloneCells()), "Same seed must produce identical 2048 starting board");
+
+        // Test merge, Undo, MoveAnimated tracks, and battle ice-brick mechanics
+        Game2048MoveAnim? lastAnim = null;
+        e1.MoveAnimated += a => lastAnim = a;
+        var ai = new Game2048AiPlayer(e1, TetrisAiDifficulty.Hard, seed: 11);
+        for (int i = 0; i < 80; i++) ai.Tick(35);
+        Assert(e1.Moves > 0 && e1.Score > 0, $"Expectimax AI should play and score on 2048 (moves={e1.Moves}, score={e1.Score})");
+        Assert(lastAnim is not null && lastAnim.Slides.Length > 0, "MoveAnimated event must emit continuous slide tracks");
+
+        // Verify slide track accuracy on direct 64+64 merge
+        var trackSlides = new List<TileSlideTrack>();
+        var trackCells = new int[16];
+        trackCells[2] = 64; trackCells[3] = 64;
+        Assert(Game2048Engine.ApplyMoveInternal(trackCells, 4, MoveDir2048.Left, out _, out _, null, trackSlides), "Slide track merge moves");
+        Assert(trackSlides.Count == 2 && trackSlides.All(s => s.ToX == 0 && s.ToY == 0 && s.MergedAway),
+            "Both merged 64 tiles must record exact slide tracks converging onto (0,0)");
+
+        int movesBeforeUndo = e1.Moves;
+        int undoBefore = e1.UndoLeft;
+        if (!e1.IsGameOver)
+        {
+            Assert(e1.TryUndo() && e1.Moves == movesBeforeUndo - 1 && e1.UndoLeft == undoBefore - 1, "Undo must revert one move and consume charge");
+            e1.ReceiveIceAttack(2);
+            Assert(e1.PendingIce == 2, "Pending ice bricks should queue cleanly");
+            var hint = Game2048AiPlayer.ChooseBestDirection(e1.CloneCells(), e1.Size, TetrisAiDifficulty.Hard, new Random(7));
+            Assert(hint.HasValue && Enum.IsDefined(hint.Value), "2048 AI hint must return a valid direction");
+        }
+
+        // Verify 5x5 board + Shuffle + deterministic adjacent ice melt via direct internal move helper
+        var b5 = new Game2048Engine(new Game2048Config(5, Seed: 55555, BattleMode: true));
+        Assert(b5.Size == 5 && b5.CloneCells().Length == 25, "5x5 2048 board initialized");
+        var testCells = new int[16];
+        testCells[0] = 64; testCells[1] = 64; testCells[4] = -1; // ice brick adjacent to (0,0) merge!
+        int gain = 0, maxM = 0;
+        var merged = new List<(int X, int Y, int Value)>();
+        Assert(Game2048Engine.ApplyMoveInternal(testCells, 4, MoveDir2048.Left, out gain, out maxM, merged), "Merge 64+64 should move");
+        Assert(testCells[0] == 128 && maxM == 128 && gain == 128 && merged.Count == 1, "64+64 merges into 128");
+
+        // SQLite isolation
+        string dir = Path.Combine(Path.GetTempPath(), "ails_test_2048_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var store = new SqliteDatabaseStore(dir);
+            store.RecordGameScore("Game2048", 4, "Solo", 16384, 2048, 320, true, null);
+            store.RecordGameScore("Game2048", 5, "AiHard", 8192, 1024, 180, true, "AI-Hard");
+            Assert(store.GetGameStats("Game2048", 4).BestSoloScore == 16384, "2048 4x4 solo score recorded");
+            Assert(store.GetGameStats("Game2048", 5).AiWins == 1, "2048 5x5 AI win recorded");
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
     }
 }

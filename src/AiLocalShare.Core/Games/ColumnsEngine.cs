@@ -68,7 +68,8 @@ public sealed record ColumnsPieceState(
     ColumnsPieceCell[] Cells,
     int X,
     int BottomY,
-    int GhostBottomY);
+    int GhostBottomY,
+    double FallProgress = 0);
 
 public sealed record ColumnsNextPiece(ColumnsPieceKind Kind, ColumnsGem[] Gems);
 
@@ -99,7 +100,12 @@ public sealed record ColumnsSnapshot(
     int Level,
     int PendingGarbageRows,
     bool IsGameOver,
-    bool IsPaused);
+    bool IsPaused,
+    double GravityIntervalMs = 690.0,
+    long SnapshotTimestamp = 0,
+    bool[]? FallingVisibleMask = null,
+    double CascadeProgress = 0,
+    double CascadeStepIntervalMs = ColumnsEngine.CascadeStepMs);
 
 /// <summary>
 /// Deterministic Columns engine supporting variable board sizes/shapes (6x13, 8x12, 10x10 Square,
@@ -112,6 +118,7 @@ public sealed class ColumnsEngine
     public const int BufferRows = 3;
     public const int MatchFlashMs = 260;
     public const int CascadeStepMs = 64;
+    public const double SoftDropIntervalMs = 42.0;
     public const int GarbageRiseMs = 240;
 
     private static readonly (int Dx, int Dy)[] MatchAxes = [(1, 0), (0, 1), (1, 1), (1, -1)];
@@ -119,9 +126,11 @@ public sealed class ColumnsEngine
 
     private byte[] _grid;
     private bool[] _flashing;
+    private bool[] _falling;
     private readonly Queue<ColumnsNextPiece> _nextQueue = new();
     private int _rngState;
     private double _gravityMs;
+    private bool _softDropActive;
     private double _phaseTimerMs;
     private int _piecesSinceMagic;
     private bool _pendingMagicTrigger;
@@ -176,6 +185,7 @@ public sealed class ColumnsEngine
         PieceShapeMode = cfg.PieceShapeMode;
         _grid = new byte[Width * TotalHeight];
         _flashing = new bool[Width * TotalHeight];
+        _falling = new bool[Width * TotalHeight];
         Reset(Seed, StartLevel);
     }
 
@@ -185,6 +195,7 @@ public sealed class ColumnsEngine
         _rngState = s == 0 ? 0x6C078965 : s;
         Array.Clear(_grid);
         Array.Clear(_flashing);
+        Array.Clear(_falling);
         _nextQueue.Clear();
         Score = 0;
         GemsCleared = 0;
@@ -195,6 +206,7 @@ public sealed class ColumnsEngine
         _piecesSinceMagic = 0;
         _pendingMagicTrigger = false;
         _gravityMs = 0;
+        _softDropActive = false;
         _phaseTimerMs = 0;
         Phase = ColumnsPhase.Falling;
         IsGameOver = false;
@@ -207,7 +219,22 @@ public sealed class ColumnsEngine
     public void Stop() => IsRunning = false;
     public byte[] CloneRawGrid() => (byte[])_grid.Clone();
     public ColumnsNextPiece[] GetNextQueue() => _nextQueue.Take(3).ToArray();
+    public bool SoftDropActive => _softDropActive;
+
     public double GetGravityIntervalMs() => Math.Max(75, 690 * Math.Pow(0.86, Level - 1));
+
+    public double GetEffectiveGravityIntervalMs()
+        => _softDropActive ? Math.Min(GetGravityIntervalMs(), SoftDropIntervalMs) : GetGravityIntervalMs();
+
+    public void SetSoftDrop(bool active)
+    {
+        if (_softDropActive == active) return;
+        double oldInterval = GetEffectiveGravityIntervalMs();
+        _softDropActive = active;
+        double newInterval = GetEffectiveGravityIntervalMs();
+        if (oldInterval > 0)
+            _gravityMs = Math.Clamp((_gravityMs / oldInterval) * newInterval, 0, Math.Max(0, newInterval - 0.01));
+    }
 
     public static ColumnsPieceCell[] BuildShapeCells(ColumnsPieceKind kind, ColumnsGem[] gems, int rotation = 0)
     {
@@ -272,11 +299,11 @@ public sealed class ColumnsEngine
         {
             case ColumnsPhase.Falling:
                 _gravityMs += dt;
-                double interval = GetGravityIntervalMs();
+                double interval = GetEffectiveGravityIntervalMs();
                 while (_gravityMs >= interval && Phase == ColumnsPhase.Falling)
                 {
                     _gravityMs -= interval;
-                    if (!TryMove(0, 1))
+                    if (!TryMove(0, 1, isSoftDrop: _softDropActive))
                     {
                         LockActivePiece();
                         break;
@@ -607,6 +634,7 @@ public sealed class ColumnsEngine
 
     private bool StepGravityOneRow()
     {
+        Array.Clear(_falling);
         bool moved = false;
         for (int x = 0; x < Width; x++)
         {
@@ -618,6 +646,7 @@ public sealed class ColumnsEngine
                 {
                     _grid[below] = _grid[idx];
                     _grid[idx] = 0;
+                    _falling[below] = true;
                     moved = true;
                 }
             }
@@ -746,24 +775,75 @@ public sealed class ColumnsEngine
     {
         var vis = new byte[Width * Height];
         var flash = new bool[Width * Height];
+        bool isCascading = Phase == ColumnsPhase.Cascading;
+        bool[]? fallVis = isCascading ? new bool[Width * Height] : null;
         for (int y = 0; y < Height; y++)
         {
             Array.Copy(_grid, (y + BufferRows) * Width, vis, y * Width, Width);
             Array.Copy(_flashing, (y + BufferRows) * Width, flash, y * Width, Width);
+            if (fallVis is not null)
+                Array.Copy(_falling, (y + BufferRows) * Width, fallVis, y * Width, Width);
         }
 
+        double gravityMs = GetEffectiveGravityIntervalMs();
         ColumnsPieceState? active = null;
+        bool grounded = true;
         if (Phase == ColumnsPhase.Falling && HasActivePiece && !IsGameOver)
         {
+            int gby = ComputeGhostBottomY();
+            grounded = gby <= ActiveBottomY;
+            double fallProgress = (grounded || IsPaused)
+                ? 0.0
+                : Math.Clamp(_gravityMs / Math.Max(1.0, gravityMs), 0.0, 1.0);
             active = new ColumnsPieceState(
                 ActiveKind, GetActiveCells(),
-                ActiveX, ActiveBottomY - BufferRows, ComputeGhostBottomY() - BufferRows);
+                ActiveX, ActiveBottomY - BufferRows, gby - BufferRows,
+                fallProgress);
         }
+
+        double cascadeProg = isCascading ? Math.Clamp(_phaseTimerMs / Math.Max(1.0, CascadeStepMs), 0.0, 1.0) : 0.0;
+        bool animateTs = ((active is not null && !grounded) || isCascading) && !IsPaused && !IsGameOver;
+        long ts = animateTs ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
 
         return new ColumnsSnapshot(
             Width, Height, vis, active, GetNextQueue(), Phase,
             Phase == ColumnsPhase.ResolvingMatch ? flash : null,
-            Score, GemsCleared, MaxChain, CurrentChain, Level, PendingGarbageRows, IsGameOver, IsPaused);
+            Score, GemsCleared, MaxChain, CurrentChain, Level, PendingGarbageRows, IsGameOver, IsPaused,
+            gravityMs, ts, fallVis, cascadeProg, CascadeStepMs);
+    }
+
+    /// <summary>Computes continuous sub-row cascade progress in [0, 1] for smooth Columns chain drops.</summary>
+    public static double ComputeCascadeProgress(ColumnsSnapshot snap, long nowTimestamp)
+    {
+        if (snap.FallingVisibleMask is null || snap.Phase != ColumnsPhase.Cascading || snap.IsPaused || snap.IsGameOver)
+            return 1.0;
+        double t = Math.Clamp(snap.CascadeProgress, 0.0, 1.0);
+        if (snap.SnapshotTimestamp > 0)
+        {
+            double elapsedMs = Math.Max(0.0, (nowTimestamp - snap.SnapshotTimestamp) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+            t = Math.Clamp(t + elapsedMs / Math.Max(1.0, snap.CascadeStepIntervalMs), 0.0, 1.0);
+        }
+        return t;
+    }
+
+    /// <summary>
+    /// Computes continuous sub-row vertical offset in [0, 1] for smooth Columns falling
+    /// without altering deterministic grid collision or match resolution.
+    /// </summary>
+    public static double ComputeActiveFallOffset(ColumnsSnapshot snap, long nowTimestamp)
+    {
+        var act = snap.Active;
+        if (act is null || snap.Phase != ColumnsPhase.Falling || snap.IsPaused || snap.IsGameOver)
+            return 0.0;
+        int maxFall = act.GhostBottomY - act.BottomY;
+        if (maxFall <= 0) return 0.0;
+        double t = Math.Clamp(act.FallProgress, 0.0, 1.0);
+        if (snap.SnapshotTimestamp > 0)
+        {
+            double elapsedMs = Math.Max(0.0, (nowTimestamp - snap.SnapshotTimestamp) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+            t = Math.Clamp(t + elapsedMs / Math.Max(1.0, snap.GravityIntervalMs), 0.0, 1.0);
+        }
+        return Math.Min(t, maxFall);
     }
 
     public static (HashSet<(int X, int Y)> Matched, List<ColumnsMatchLine> Lines, HashSet<(int X, int Y)> Stones)

@@ -42,7 +42,11 @@ public sealed record GameInviteExtraDto(
     bool EnableMagicGem = true,
     bool HostIsBlack = true,
     int BoardHeight = 13,
-    int PieceShapeMode = 0);
+    int PieceShapeMode = 0,
+    int BoardWidth = 0,
+    bool SnakeWrap = false,
+    bool SnakePortals = true,
+    double SnakeSpeed = 1.20);
 
 public sealed record ColumnsPresetOption(string Id, int Width, int Height, string LabelKey)
 {
@@ -106,7 +110,6 @@ public sealed partial class GamesViewModel
     // Key hold repeat state for Puyo / Columns
     private double _mgHorizMs;
     private bool _mgHorizDas;
-    private double _mgSoftDropMs;
 
     public GameSizeOption[] GomokuSizeOptions { get; } =
     [
@@ -161,11 +164,19 @@ public sealed partial class GamesViewModel
                 OnPropertyChanged(nameof(IsGomokuSelected));
                 OnPropertyChanged(nameof(IsPuyoSelected));
                 OnPropertyChanged(nameof(IsColumnsSelected));
+                OnPropertyChanged(nameof(IsSnakeSelected));
+                OnPropertyChanged(nameof(Is2048Selected));
                 OnPropertyChanged(nameof(IsFallingGameSelected));
                 OnPropertyChanged(nameof(ShowTetrisStage));
                 OnPropertyChanged(nameof(ShowGomokuStage));
                 OnPropertyChanged(nameof(ShowPuyoStage));
                 OnPropertyChanged(nameof(ShowColumnsStage));
+                OnPropertyChanged(nameof(ShowSnakeStage));
+                OnPropertyChanged(nameof(ShowSnakeWpfStage));
+                OnPropertyChanged(nameof(ShowSnakeDx11Stage));
+                OnPropertyChanged(nameof(ShowSnakeTools));
+                OnPropertyChanged(nameof(Show2048Stage));
+                OnPropertyChanged(nameof(Show2048Tools));
                 OnPropertyChanged(nameof(SelectedGameTitle));
                 OnPropertyChanged(nameof(SelectedGameDesc));
                 OnPropertyChanged(nameof(ActiveControlsHint));
@@ -214,6 +225,8 @@ public sealed partial class GamesViewModel
                 if (_aiPlayer is not null) _aiPlayer.Difficulty = value;
                 if (_puyoAiPlayer is not null) _puyoAiPlayer.Difficulty = value;
                 if (_columnsAiPlayer is not null) _columnsAiPlayer.Difficulty = value;
+                if (_snakeEngine is not null) _snakeEngine.AiDifficulty = value;
+                if (_g2048AiPlayer is not null) _g2048AiPlayer.Difficulty = value;
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(OpponentTitle));
                 StageConfigChanged?.Invoke();
@@ -228,6 +241,8 @@ public sealed partial class GamesViewModel
         GameKind.Gomoku => LocalizationService.Instance["Games.GomokuDesc"],
         GameKind.Puyo => LocalizationService.Instance["Games.PuyoDesc"],
         GameKind.Columns => LocalizationService.Instance["Games.ColumnsDesc"],
+        GameKind.Snake => LocalizationService.Instance["Games.SnakeDesc"],
+        GameKind.Game2048 => LocalizationService.Instance["Games.Game2048Desc"],
         _ => LocalizationService.Instance["Games.TetrisDesc"]
     };
 
@@ -236,6 +251,8 @@ public sealed partial class GamesViewModel
         GameKind.Gomoku => LocalizationService.Instance["Games.GomokuControlsHint"],
         GameKind.Puyo => LocalizationService.Instance["Games.PuyoControlsHint"],
         GameKind.Columns => LocalizationService.Instance["Games.ColumnsControlsHint"],
+        GameKind.Snake => LocalizationService.Instance["Games.SnakeControlsHint"],
+        GameKind.Game2048 => LocalizationService.Instance["Games.Game2048ControlsHint"],
         _ => LocalizationService.Instance["Games.ControlsHint"]
     };
 
@@ -327,12 +344,14 @@ public sealed partial class GamesViewModel
     public event Action<int>? GomokuPreviewVfxVisual;
 
     public event Action<bool>? PuyoLockVisual;
+    public event Action<bool, PuyoPairState>? PuyoHardDropVisual;
     public event Action<bool, PuyoClearEvent, int, int>? PuyoChainPopVisual;
     public event Action<bool, int, WpfColor>? PuyoAttackBeamVisual;
     public event Action<WpfColor, WpfColor>? PuyoOffsetClashVisual;
     public event Action<int>? PuyoPreviewVfxVisual;
 
     public event Action<bool>? ColumnsCycleVisual;
+    public event Action<bool, ColumnsPieceState>? ColumnsHardDropVisual;
     public event Action<bool, ColumnsClearEvent, int, int>? ColumnsClearVisual;
     public event Action<bool, int>? ColumnsStoneRiseVisual;
     public event Action<bool, int, WpfColor>? ColumnsAttackBeamVisual;
@@ -349,6 +368,7 @@ public sealed partial class GamesViewModel
             else if (p is string s && Enum.TryParse<GameKind>(s, true, out var parsed)) SelectedGameKind = parsed;
         });
         GomokuUndoCommand = new RelayCommand(_ => ExecuteGomokuUndo());
+        InitSnake2048Commands();
     }
 
     public GomokuSnapshot? GetGomokuSnapshot() => _cachedGomokuSnap;
@@ -362,6 +382,8 @@ public sealed partial class GamesViewModel
         GameKind.Gomoku => SelectedGomokuSize,
         GameKind.Puyo => 6,
         GameKind.Columns => GetSelectedColumnsPreset().Width,
+        GameKind.Snake => GetSelectedSnakePreset().Width,
+        GameKind.Game2048 => Selected2048Size,
         _ => SelectedWidth
     };
 
@@ -370,6 +392,8 @@ public sealed partial class GamesViewModel
         GameKind.Gomoku => SelectedGomokuSize,
         GameKind.Puyo => 12,
         GameKind.Columns => GetSelectedColumnsPreset().Height,
+        GameKind.Snake => GetSelectedSnakePreset().Height,
+        GameKind.Game2048 => Selected2048Size,
         _ => 20
     };
 
@@ -379,6 +403,12 @@ public sealed partial class GamesViewModel
         OnPropertyChanged(nameof(ShowGomokuStage));
         OnPropertyChanged(nameof(ShowPuyoStage));
         OnPropertyChanged(nameof(ShowColumnsStage));
+        OnPropertyChanged(nameof(ShowSnakeStage));
+        OnPropertyChanged(nameof(ShowSnakeWpfStage));
+        OnPropertyChanged(nameof(ShowSnakeDx11Stage));
+        OnPropertyChanged(nameof(ShowSnakeTools));
+        OnPropertyChanged(nameof(Show2048Stage));
+        OnPropertyChanged(nameof(Show2048Tools));
         OnPropertyChanged(nameof(ShowGomokuUndo));
         OnPropertyChanged(nameof(ShowGomokuThreatToggle));
         OnPropertyChanged(nameof(ShowLiveOpponentAiSelector));
@@ -465,6 +495,10 @@ public sealed partial class GamesViewModel
                 _cachedPuyoLeft = _puyoEngine.CreateSnapshot();
                 _cachedPuyoRight = _puyoAiEngine?.CreateSnapshot() ?? _remotePuyoSnap;
             }
+            else if (kind is GameKind.Snake or GameKind.Game2048)
+            {
+                BeginSnakeOr2048Match(kind, boardWidth, startLevel, seed, extra);
+            }
             else if (kind == GameKind.Columns)
             {
                 _activeColumnsWidth = Math.Clamp(boardWidth, 6, 14);
@@ -537,6 +571,12 @@ public sealed partial class GamesViewModel
 
     private void TickActiveMultiGame(double deltaMs)
     {
+        if (_activeGameKind is GameKind.Snake or GameKind.Game2048)
+        {
+            TickSnakeOr2048(deltaMs);
+            return;
+        }
+
         if (_activeGameKind == GameKind.Gomoku && _gomokuEngine is not null)
         {
             if (!_gomokuEngine.IsGameOver)
@@ -691,21 +731,14 @@ public sealed partial class GamesViewModel
                 else if (_activeGameKind == GameKind.Columns) _columnsEngine?.TryMove(_horizDir, 0);
             }
         }
-        if (_keyDownHeld)
-        {
-            _mgSoftDropMs += deltaMs;
-            while (_mgSoftDropMs >= 42)
-            {
-                _mgSoftDropMs -= 42;
-                if (_activeGameKind == GameKind.Puyo) _puyoEngine?.TryMove(0, 1, isSoftDrop: true);
-                else if (_activeGameKind == GameKind.Columns) _columnsEngine?.TryMove(0, 1, isSoftDrop: true);
-            }
-        }
+        // Soft drop is handled directly inside PuyoEngine/ColumnsEngine.GetEffectiveGravityIntervalMs() for seamless smooth gliding.
     }
 
     private bool HandleMultiGameKeyDown(Key key, bool isRepeat)
     {
         if (key == Key.H && !isRepeat) { ShowAiHint = !ShowAiHint; return true; }
+        if (_activeGameKind is GameKind.Snake or GameKind.Game2048)
+            return SessionState == GameSessionState.Playing && !IsPaused && HandleSnakeOr2048KeyDown(key, isRepeat);
         if (_activeGameKind == GameKind.Gomoku) return false;
         if (SessionState != GameSessionState.Playing || IsPaused) return false;
 
@@ -733,9 +766,8 @@ public sealed partial class GamesViewModel
             case Key.S:
                 if (!isRepeat)
                 {
-                    _keyDownHeld = true; _mgSoftDropMs = 0;
-                    if (_activeGameKind == GameKind.Puyo) _puyoEngine?.TryMove(0, 1, true);
-                    else _columnsEngine?.TryMove(0, 1, true);
+                    if (_activeGameKind == GameKind.Puyo) _puyoEngine?.SetSoftDrop(true);
+                    else _columnsEngine?.SetSoftDrop(true);
                 }
                 return true;
             case Key.Up:
@@ -766,8 +798,18 @@ public sealed partial class GamesViewModel
             case Key.Space:
                 if (!isRepeat)
                 {
-                    if (_activeGameKind == GameKind.Puyo) _puyoEngine?.HardDrop();
-                    else _columnsEngine?.HardDrop();
+                    if (_activeGameKind == GameKind.Puyo)
+                    {
+                        var prePair = _puyoEngine?.CreateSnapshot().Active;
+                        if (prePair is not null) PuyoHardDropVisual?.Invoke(true, prePair);
+                        _puyoEngine?.HardDrop();
+                    }
+                    else
+                    {
+                        var preAct = _columnsEngine?.CreateSnapshot().Active;
+                        if (preAct is not null) ColumnsHardDropVisual?.Invoke(true, preAct);
+                        _columnsEngine?.HardDrop();
+                    }
                 }
                 return true;
             default:
@@ -970,7 +1012,14 @@ public sealed partial class GamesViewModel
             string mode = _isPvp ? (_usedLocalAutoPlay ? "AutoPvp" : "Pvp")
                 : (_isAiEnabledInMatch ? (_usedLocalAutoPlay ? $"AutoAi{_activeAiDiff}" : $"Ai{_activeAiDiff}") : "Solo");
             string? opp = _isPvp ? _activeOpponentName : (_isAiEnabledInMatch ? $"AI-{_activeAiDiff}" : null);
-            int widthKey = _activeGameKind == GameKind.Gomoku ? _activeGomokuSize : (_activeGameKind == GameKind.Columns ? _activeColumnsWidth : 6);
+            int widthKey = _activeGameKind switch
+            {
+                GameKind.Gomoku => _activeGomokuSize,
+                GameKind.Columns => _activeColumnsWidth,
+                GameKind.Snake => _activeSnakeWidth,
+                GameKind.Game2048 => _active2048Size,
+                _ => 6
+            };
             try
             {
                 _engine.RecordGameScore(_activeGameKind.ToProtocolName(), widthKey, mode, CurrentScore, CurrentLines, CurrentLevel, !isPureSolo && localWon && !isDraw, opp);
@@ -1024,6 +1073,7 @@ public sealed partial class GamesViewModel
     private bool HandleMultiGameStateSync(GameStateSyncPayload sync)
     {
         if (_activeGameKind == GameKind.Tetris || string.IsNullOrEmpty(sync.ExtraJson)) return false;
+        if (Handle2048StateSync(sync)) return true;
         try
         {
             if (_activeGameKind == GameKind.Puyo)
@@ -1075,6 +1125,20 @@ public sealed partial class GamesViewModel
             PuyoChainPopVisual?.Invoke(false, new PuyoClearEvent(ge.Value, ge.FinalScore, 0, 0, 0, []), 6, 12);
             return true;
         }
+        if (ge.EventType == "SnakeDir" && _activeGameKind == GameKind.Snake && _snakeEngine is not null)
+        {
+            _snakeEngine.QueueDirection(_snakeRemoteId, (SnakeDir)ge.Value);
+            return true;
+        }
+        if (ge.EventType == "SnakeSpeed" && _activeGameKind == GameKind.Snake && _snakeEngine is not null)
+        {
+            double synced = Math.Clamp(ge.Value / 100.0, 0.40, 4.00);
+            _snakeEngine.SpeedMultiplier = synced;
+            _selectedSnakeSpeed = synced;
+            OnPropertyChanged(nameof(SelectedSnakeSpeed));
+            OnPropertyChanged(nameof(SelectedSnakeSpeedLabel));
+            return true;
+        }
         if (ge.EventType == "ColumnsClear" && _activeGameKind == GameKind.Columns)
         {
             ColumnsMatchLine[] lines = [];
@@ -1116,6 +1180,15 @@ public sealed partial class GamesViewModel
             EnableMagicGem: EnableMagicGem,
             BoardHeight: GetSelectedColumnsPreset().Height,
             PieceShapeMode: (int)SelectedColumnsShapeMode)),
+        GameKind.Snake => JsonSerializer.Serialize(new GameInviteExtraDto(
+            ColorCount: SelectedSnakeAiCount,
+            HostIsBlack: !forRecipient,
+            BoardHeight: GetSelectedSnakePreset().Height,
+            BoardWidth: GetSelectedSnakePreset().Width,
+            SnakeWrap: SnakeWrapWalls,
+            SnakePortals: SnakeEnablePortals,
+            SnakeSpeed: SelectedSnakeSpeed)),
+        GameKind.Game2048 => JsonSerializer.Serialize(new GameInviteExtraDto(BoardHeight: Selected2048Size)),
         _ => string.Empty
     };
 

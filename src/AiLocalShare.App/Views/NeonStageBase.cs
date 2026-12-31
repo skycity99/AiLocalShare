@@ -110,6 +110,8 @@ public abstract class NeonStageBase : FrameworkElement
 
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private double _lastSeconds;
+    private double _nextFrameSec;
+    private TimeSpan _lastRenderTime = TimeSpan.MinValue;
     private bool _hooked;
 
     protected readonly Random Rng = new();
@@ -164,20 +166,24 @@ public abstract class NeonStageBase : FrameworkElement
     public bool EnableZAxisShards { get; set; } = true;
     public GameVfxPreset VfxPreset { get; set; } = GameVfxPreset.NeonOverdrive;
     public bool ShowAiHint { get; set; }
+    public int TargetFps { get; set; } = 60;
 
     protected NeonStageBase()
     {
         ClipToBounds = true;
         Focusable = true;
         InitShards();
-        Loaded += (_, _) => StartLoop();
+        Loaded += (_, _) => { if (IsVisible) StartLoop(); };
         Unloaded += (_, _) => StopLoop();
+        IsVisibleChanged += (_, _) => { if (IsVisible && IsLoaded) StartLoop(); else StopLoop(); };
     }
 
     private void StartLoop()
     {
         if (_hooked) return;
         _lastSeconds = _clock.Elapsed.TotalSeconds;
+        _nextFrameSec = _lastSeconds;
+        _lastRenderTime = TimeSpan.MinValue;
         CompositionTarget.Rendering += OnFrame;
         _hooked = true;
     }
@@ -438,7 +444,23 @@ public abstract class NeonStageBase : FrameworkElement
 
     private void OnFrame(object? sender, EventArgs e)
     {
+        if (!IsVisible)
+        {
+            StopLoop();
+            return;
+        }
+        if (e is RenderingEventArgs re)
+        {
+            if (re.RenderingTime == _lastRenderTime) return;
+            _lastRenderTime = re.RenderingTime;
+        }
         double now = _clock.Elapsed.TotalSeconds;
+        if (TargetFps > 0)
+        {
+            double interval = 1.0 / TargetFps;
+            if (now + 0.003 < _nextFrameSec) return;
+            _nextFrameSec = (now - _nextFrameSec > interval) ? now + interval : _nextFrameSec + interval;
+        }
         double dt = Math.Clamp(now - _lastSeconds, 0, 0.05);
         _lastSeconds = now;
 

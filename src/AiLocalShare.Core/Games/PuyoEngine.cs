@@ -37,7 +37,8 @@ public sealed record PuyoPairState(
     int PivotY,
     int Rotation, // 0=sub above, 1=sub right, 2=sub below, 3=sub left
     int GhostPivotY,
-    int GhostSubY);
+    int GhostSubY,
+    double FallProgress = 0);
 
 public sealed record PuyoNextPair(PuyoColor PivotColor, PuyoColor SubColor);
 
@@ -66,7 +67,12 @@ public sealed record PuyoSnapshot(
     int Level,
     int PendingGarbage,
     bool IsGameOver,
-    bool IsPaused);
+    bool IsPaused,
+    double GravityIntervalMs = 680.0,
+    long SnapshotTimestamp = 0,
+    bool[]? FallingVisibleMask = null,
+    double CascadeProgress = 0,
+    double CascadeStepIntervalMs = PuyoEngine.CascadeStepMs);
 
 /// <summary>
 /// Deterministic Puyo-style falling-pair color-match engine with full state machine:
@@ -79,6 +85,7 @@ public sealed class PuyoEngine
     public const int BufferRows = 2;
     public const int PopDelayMs = 240;
     public const int CascadeStepMs = 68;
+    public const double SoftDropIntervalMs = 42.0;
     public const int GarbageDropMs = 260;
 
     private static readonly int[] ChainPower = [0, 0, 8, 16, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448, 480, 512];
@@ -88,9 +95,11 @@ public sealed class PuyoEngine
 
     private byte[] _grid;
     private bool[] _flashing;
+    private bool[] _falling;
     private readonly Queue<PuyoNextPair> _nextQueue = new();
     private int _rngState;
     private double _gravityMs;
+    private bool _softDropActive;
     private double _phaseTimerMs;
     private int _garbageRemainder;
     private int _lastQuickTurnTick;
@@ -137,6 +146,7 @@ public sealed class PuyoEngine
         Seed = cfg.Seed == 0 ? Environment.TickCount : cfg.Seed;
         _grid = new byte[Width * TotalHeight];
         _flashing = new bool[Width * TotalHeight];
+        _falling = new bool[Width * TotalHeight];
         Reset(Seed, StartLevel);
     }
 
@@ -146,6 +156,7 @@ public sealed class PuyoEngine
         _rngState = s == 0 ? 0x2F6E2B1 : s;
         Array.Clear(_grid);
         Array.Clear(_flashing);
+        Array.Clear(_falling);
         _nextQueue.Clear();
         Score = 0;
         ChainsCleared = 0;
@@ -155,6 +166,7 @@ public sealed class PuyoEngine
         PendingGarbage = 0;
         _garbageRemainder = 0;
         _gravityMs = 0;
+        _softDropActive = false;
         _phaseTimerMs = 0;
         _lastQuickTurnTick = -999;
         Phase = PuyoPhase.Falling;
@@ -178,7 +190,22 @@ public sealed class PuyoEngine
         _ => (-1, 0)
     };
 
+    public bool SoftDropActive => _softDropActive;
+
     public double GetGravityIntervalMs() => Math.Max(75, 680 * Math.Pow(0.86, Level - 1));
+
+    public double GetEffectiveGravityIntervalMs()
+        => _softDropActive ? Math.Min(GetGravityIntervalMs(), SoftDropIntervalMs) : GetGravityIntervalMs();
+
+    public void SetSoftDrop(bool active)
+    {
+        if (_softDropActive == active) return;
+        double oldInterval = GetEffectiveGravityIntervalMs();
+        _softDropActive = active;
+        double newInterval = GetEffectiveGravityIntervalMs();
+        if (oldInterval > 0)
+            _gravityMs = Math.Clamp((_gravityMs / oldInterval) * newInterval, 0, Math.Max(0, newInterval - 0.01));
+    }
 
     public void ReceiveGarbage(int count)
     {
@@ -195,11 +222,11 @@ public sealed class PuyoEngine
         {
             case PuyoPhase.Falling:
                 _gravityMs += dt;
-                double interval = GetGravityIntervalMs();
+                double interval = GetEffectiveGravityIntervalMs();
                 while (_gravityMs >= interval && Phase == PuyoPhase.Falling)
                 {
                     _gravityMs -= interval;
-                    if (!TryMove(0, 1))
+                    if (!TryMove(0, 1, isSoftDrop: _softDropActive))
                     {
                         LockActivePair();
                         break;
@@ -501,6 +528,7 @@ public sealed class PuyoEngine
 
     private bool StepGravityOneRow()
     {
+        Array.Clear(_falling);
         bool moved = false;
         for (int x = 0; x < Width; x++)
         {
@@ -512,6 +540,7 @@ public sealed class PuyoEngine
                 {
                     _grid[below] = _grid[idx];
                     _grid[idx] = 0;
+                    _falling[below] = true;
                     moved = true;
                 }
             }
@@ -614,23 +643,75 @@ public sealed class PuyoEngine
     {
         var vis = new byte[Width * Height];
         var flash = new bool[Width * Height];
+        bool isCascading = Phase is PuyoPhase.SplitSettling or PuyoPhase.Cascading;
+        bool[]? fallVis = isCascading ? new bool[Width * Height] : null;
         for (int y = 0; y < Height; y++)
         {
             Array.Copy(_grid, (y + BufferRows) * Width, vis, y * Width, Width);
             Array.Copy(_flashing, (y + BufferRows) * Width, flash, y * Width, Width);
+            if (fallVis is not null)
+                Array.Copy(_falling, (y + BufferRows) * Width, fallVis, y * Width, Width);
         }
 
+        double gravityMs = GetEffectiveGravityIntervalMs();
         PuyoPairState? active = null;
+        bool grounded = true;
         if (Phase == PuyoPhase.Falling && ActivePivotColor != PuyoColor.Empty && !IsGameOver)
         {
             var (gpy, gsy) = ComputeGhostYs();
-            active = new PuyoPairState(ActivePivotColor, ActiveSubColor, PivotX, PivotY - BufferRows, Rotation, gpy - BufferRows, gsy - BufferRows);
+            var (_, sdy) = GetSubOffset(Rotation);
+            int maxFall = Math.Min(gpy - PivotY, gsy - (PivotY + sdy));
+            grounded = maxFall <= 0;
+            double fallProgress = (grounded || IsPaused)
+                ? 0.0
+                : Math.Clamp(_gravityMs / Math.Max(1.0, gravityMs), 0.0, 1.0);
+            active = new PuyoPairState(ActivePivotColor, ActiveSubColor, PivotX, PivotY - BufferRows, Rotation, gpy - BufferRows, gsy - BufferRows, fallProgress);
         }
+
+        double cascadeProg = isCascading ? Math.Clamp(_phaseTimerMs / Math.Max(1.0, CascadeStepMs), 0.0, 1.0) : 0.0;
+        bool animateTs = ((active is not null && !grounded) || isCascading) && !IsPaused && !IsGameOver;
+        long ts = animateTs ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
 
         return new PuyoSnapshot(
             Width, Height, vis, active, GetNextQueue(), Phase,
             Phase == PuyoPhase.ResolvingMatch ? flash : null,
-            Score, ChainsCleared, MaxChain, CurrentChain, Level, PendingGarbage, IsGameOver, IsPaused);
+            Score, ChainsCleared, MaxChain, CurrentChain, Level, PendingGarbage, IsGameOver, IsPaused,
+            gravityMs, ts, fallVis, cascadeProg, CascadeStepMs);
+    }
+
+    /// <summary>Computes continuous sub-row cascade progress in [0, 1] for smooth Puyo chain drops.</summary>
+    public static double ComputeCascadeProgress(PuyoSnapshot snap, long nowTimestamp)
+    {
+        if (snap.FallingVisibleMask is null || snap.Phase is not (PuyoPhase.SplitSettling or PuyoPhase.Cascading) || snap.IsPaused || snap.IsGameOver)
+            return 1.0;
+        double t = Math.Clamp(snap.CascadeProgress, 0.0, 1.0);
+        if (snap.SnapshotTimestamp > 0)
+        {
+            double elapsedMs = Math.Max(0.0, (nowTimestamp - snap.SnapshotTimestamp) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+            t = Math.Clamp(t + elapsedMs / Math.Max(1.0, snap.CascadeStepIntervalMs), 0.0, 1.0);
+        }
+        return t;
+    }
+
+    /// <summary>
+    /// Computes continuous sub-row vertical offset in [0, 1] for smooth Puyo falling
+    /// without altering deterministic grid collision or chain resolution.
+    /// </summary>
+    public static double ComputeActiveFallOffset(PuyoSnapshot snap, long nowTimestamp)
+    {
+        var p = snap.Active;
+        if (p is null || snap.Phase != PuyoPhase.Falling || snap.IsPaused || snap.IsGameOver)
+            return 0.0;
+        var (_, sdy) = GetSubOffset(p.Rotation);
+        int maxFall = Math.Min(p.GhostPivotY - p.PivotY, p.GhostSubY - (p.PivotY + sdy));
+        if (maxFall <= 0) return 0.0;
+        double t = Math.Clamp(p.FallProgress, 0.0, 1.0);
+        if (snap.SnapshotTimestamp > 0)
+        {
+            double elapsedMs = Math.Max(0.0, (nowTimestamp - snap.SnapshotTimestamp) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+            t = Math.Clamp(t + elapsedMs / Math.Max(1.0, snap.GravityIntervalMs), 0.0, 1.0);
+        }
+        return Math.Min(t, maxFall);
     }
 
     public static (List<List<(int X, int Y)>> Groups, HashSet<byte> Colors, List<(int X, int Y)> GarbageCells)

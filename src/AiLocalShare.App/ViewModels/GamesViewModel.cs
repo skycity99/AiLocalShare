@@ -46,6 +46,12 @@ public sealed record GameVfxPresetOption(GameVfxPreset Preset, string LabelKey)
     public override string ToString() => Label;
 }
 
+public sealed record GameFpsOption(int Fps, string? LabelKey = null)
+{
+    public string Label => LabelKey is not null ? LocalizationService.Instance[LabelKey] : $"{Fps} FPS";
+    public override string ToString() => Label;
+}
+
 public sealed record GameRngModeOption(PieceRngMode Mode, string LabelKey)
 {
     public string Label => LocalizationService.Instance[LabelKey];
@@ -107,11 +113,9 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
     // Keyboard DAS / ARR state
     private bool _keyLeftHeld;
     private bool _keyRightHeld;
-    private bool _keyDownHeld;
     private int _horizDir;
     private double _horizRepeatMs;
     private bool _horizDasDone;
-    private double _softDropMs;
 
     private bool _disposed;
 
@@ -152,10 +156,23 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
         new(PieceRngMode.ClassicSevenBag, "Games.RngClassicBag")
     ];
 
+    public GameFpsOption[] TargetFpsOptions { get; } =
+    [
+        new(30),
+        new(60),
+        new(90),
+        new(120),
+        new(144),
+        new(0, "Games.FpsUnlimited")
+    ];
+
     public ObservableCollection<PeerViewModel> OnlinePeers => _host.Peers;
     public ObservableCollection<GameScoreRecord> RecentScores { get; } = [];
 
     private GameSessionState _sessionState = GameSessionState.Lobby;
+    private bool _snakeRenderHooked;
+    private TimeSpan _lastSnakeRenderTime = TimeSpan.MinValue;
+
     public GameSessionState SessionState
     {
         get => _sessionState;
@@ -169,8 +186,45 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(IsMatchEnded));
                 OnPropertyChanged(nameof(ShowOpponentBoard));
                 OnPropertyChanged(nameof(ShowPureSoloCard));
+                UpdateSnakeRenderClock();
             }
         }
+    }
+
+    private void UpdateSnakeRenderClock()
+    {
+        bool shouldHook = !_disposed
+                          && _activeGameKind is GameKind.Tetris or GameKind.Puyo or GameKind.Columns or GameKind.Snake
+                          && SessionState is GameSessionState.Countdown or GameSessionState.Playing
+                          && !IsPaused;
+        if (shouldHook && !_snakeRenderHooked)
+        {
+            _lastTickSec = _stopwatch.Elapsed.TotalSeconds;
+            _lastSnakeRenderTime = TimeSpan.MinValue;
+            System.Windows.Media.CompositionTarget.Rendering += OnSnakeRenderTick;
+            _snakeRenderHooked = true;
+        }
+        else if (!shouldHook && _snakeRenderHooked)
+        {
+            System.Windows.Media.CompositionTarget.Rendering -= OnSnakeRenderTick;
+            _snakeRenderHooked = false;
+        }
+    }
+
+    private void OnSnakeRenderTick(object? sender, EventArgs e)
+    {
+        if (e is System.Windows.Media.RenderingEventArgs re)
+        {
+            if (re.RenderingTime == _lastSnakeRenderTime) return;
+            _lastSnakeRenderTime = re.RenderingTime;
+        }
+        if (_disposed || _activeGameKind is not (GameKind.Tetris or GameKind.Puyo or GameKind.Columns or GameKind.Snake) || IsPaused
+            || SessionState is not (GameSessionState.Countdown or GameSessionState.Playing))
+        {
+            UpdateSnakeRenderClock();
+            return;
+        }
+        OnGameTick(sender, e);
     }
 
     public bool IsLobby => SessionState == GameSessionState.Lobby;
@@ -264,6 +318,18 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
     {
         get => _reducedFlashing;
         set { if (SetProperty(ref _reducedFlashing, value)) StageConfigChanged?.Invoke(); }
+    }
+
+    private int _selectedTargetFps = 60;
+    public int SelectedTargetFps
+    {
+        get => _selectedTargetFps;
+        set
+        {
+            int norm = value <= 0 ? 0 : Math.Clamp(value, 15, 240);
+            if (SetProperty(ref _selectedTargetFps, norm))
+                StageConfigChanged?.Invoke();
+        }
     }
 
     private GameVfxPreset _selectedVfxPreset = GameVfxPreset.NeonOverdrive;
@@ -609,7 +675,11 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
     public bool IsPaused
     {
         get => _isPaused;
-        private set => SetProperty(ref _isPaused, value);
+        private set
+        {
+            if (SetProperty(ref _isPaused, value))
+                UpdateSnakeRenderClock();
+        }
     }
 
     private bool _rematchSent;
@@ -657,7 +727,7 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
     private int _attackSent;
     public int AttackSent { get => _attackSent; private set => SetProperty(ref _attackSent, value); }
 
-    public bool ShowOpponentBoard => IsInMatch && _activeGameKind != GameKind.Gomoku && (_isPvp || _isAiEnabledInMatch);
+    public bool ShowOpponentBoard => IsInMatch && _activeGameKind != GameKind.Gomoku && _activeGameKind != GameKind.Snake && (_isPvp || _isAiEnabledInMatch);
     public bool ShowPureSoloCard => IsInMatch && _activeGameKind == GameKind.Tetris && !_isPvp && !_isAiEnabledInMatch;
     public bool CanPause => SessionState == GameSessionState.Playing && !_isPvp && _activeGameKind != GameKind.Gomoku;
     public bool IsPvpMatch => _isPvp;
@@ -763,6 +833,7 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ColumnsBoardPresets));
         OnPropertyChanged(nameof(ColumnsShapeModes));
         OnPropertyChanged(nameof(GomokuSideOptions));
+        OnPropertyChanged(nameof(SnakeBoardPresets));
         OnPropertyChanged(nameof(OpponentTitle));
         OnPropertyChanged(nameof(SelectedGameDesc));
         OnPropertyChanged(nameof(ActiveControlsHint));
@@ -902,6 +973,9 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
             _gomokuEngine = null;
             _puyoEngine = null; _puyoAiEngine = null; _puyoAiPlayer = null;
             _columnsEngine = null; _columnsAiEngine = null; _columnsAiPlayer = null;
+            _snakeEngine?.Stop(); _snakeEngine = null; _cachedSnakeSnap = null;
+            _g2048Engine = null; _g2048AiEngine = null; _g2048AiPlayer = null; _g2048AutoPlay = null;
+            _cached2048Left = null; _cached2048Right = null; _remote2048Snap = null;
 
             var cfg = new TetrisConfig(
                 width, height, startLevel, seed,
@@ -991,6 +1065,10 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
 
     private void OnGameTick(object? sender, EventArgs e)
     {
+        // When Snake is active, CompositionTarget.Rendering drives ticks synchronously to eliminate WM_TIMER judder.
+        if (_snakeRenderHooked && ReferenceEquals(sender, _tickTimer))
+            return;
+
         double now = _stopwatch.Elapsed.TotalSeconds;
         double deltaMs = Math.Clamp((now - _lastTickSec) * 1000.0, 0, 80);
         _lastTickSec = now;
@@ -1085,15 +1163,7 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
             }
         }
 
-        if (_keyDownHeld)
-        {
-            _softDropMs += deltaMs;
-            while (_softDropMs >= 38)
-            {
-                _softDropMs -= 38;
-                _localEngine.TryMove(0, 1, isSoftDrop: true);
-            }
-        }
+        // Soft drop is handled directly inside TetrisEngine.GetEffectiveGravityIntervalMs() for seamless smooth gliding.
     }
 
     public bool HandleKeyDown(Key key, bool isRepeat)
@@ -1158,11 +1228,7 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
             case Key.Down:
             case Key.S:
                 if (!isRepeat)
-                {
-                    _keyDownHeld = true;
-                    _softDropMs = 0;
-                    _localEngine.TryMove(0, 1, isSoftDrop: true);
-                }
+                    _localEngine.SetSoftDrop(true);
                 return true;
             case Key.Up:
             case Key.X:
@@ -1228,31 +1294,40 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
                 break;
             case Key.Down:
             case Key.S:
-                _keyDownHeld = false;
-                _softDropMs = 0;
+                _localEngine?.SetSoftDrop(false);
+                _puyoEngine?.SetSoftDrop(false);
+                _columnsEngine?.SetSoftDrop(false);
                 break;
         }
     }
 
     private void ResetInputState()
     {
-        _keyLeftHeld = _keyRightHeld = _keyDownHeld = false;
+        _keyLeftHeld = _keyRightHeld = false;
         _horizDir = 0;
         _horizRepeatMs = 0;
         _horizDasDone = false;
-        _softDropMs = 0;
+        _localEngine?.SetSoftDrop(false);
+        _puyoEngine?.SetSoftDrop(false);
+        _columnsEngine?.SetSoftDrop(false);
     }
 
     public void TogglePause()
     {
         if (!CanPause) return;
         IsPaused = !IsPaused;
-        if (_localEngine is not null) _localEngine.IsPaused = IsPaused;
+        if (IsPaused) ResetInputState();
+        if (_localEngine is not null) { _localEngine.IsPaused = IsPaused; _cachedLocalSnap = _localEngine.CreateSnapshot(); }
         if (_aiEngine is not null) _aiEngine.IsPaused = IsPaused;
-        if (_puyoEngine is not null) _puyoEngine.IsPaused = IsPaused;
+        if (_puyoEngine is not null) { _puyoEngine.IsPaused = IsPaused; _cachedPuyoLeft = _puyoEngine.CreateSnapshot(); }
         if (_puyoAiEngine is not null) _puyoAiEngine.IsPaused = IsPaused;
-        if (_columnsEngine is not null) _columnsEngine.IsPaused = IsPaused;
+        if (_columnsEngine is not null) { _columnsEngine.IsPaused = IsPaused; _cachedColumnsLeft = _columnsEngine.CreateSnapshot(); }
         if (_columnsAiEngine is not null) _columnsAiEngine.IsPaused = IsPaused;
+        if (_snakeEngine is not null)
+        {
+            _snakeEngine.IsPaused = IsPaused;
+            _cachedSnakeSnap = _snakeEngine.CreateSnapshot();
+        }
         LeftStatusOverlay = IsPaused ? LocalizationService.Instance["Games.Paused"] : string.Empty;
         if (!IsPaused) FocusStageRequested?.Invoke();
     }
@@ -1425,6 +1500,8 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
         if (_activeGameKind == GameKind.Gomoku) { GomokuPreviewVfxVisual?.Invoke(lines); return; }
         if (_activeGameKind == GameKind.Puyo) { PuyoPreviewVfxVisual?.Invoke(lines); return; }
         if (_activeGameKind == GameKind.Columns) { ColumnsPreviewVfxVisual?.Invoke(lines); return; }
+        if (_activeGameKind == GameKind.Snake) { SnakePreviewVfxVisual?.Invoke(lines); return; }
+        if (_activeGameKind == GameKind.Game2048) { Game2048PreviewVfxVisual?.Invoke(lines); return; }
 
         int w = _activeBoardWidth > 0 ? _activeBoardWidth : SelectedWidth;
         var rows = new int[lines];
@@ -1588,7 +1665,7 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
         {
             long startUnix = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 2600;
             string extra = BuildCurrentExtraJson(forRecipient: true);
-            int bh = _activeGameKind switch { GameKind.Gomoku => _activeBoardWidth, GameKind.Puyo => 12, GameKind.Columns => _activeColumnsHeight, _ => 20 };
+            int bh = _activeGameKind switch { GameKind.Gomoku => _activeBoardWidth, GameKind.Puyo => 12, GameKind.Columns => _activeColumnsHeight, GameKind.Snake => _activeSnakeHeight, GameKind.Game2048 => _active2048Size, _ => 20 };
             _engine.SendGameStartAsync(_activeOpponentId, new GameStartPayload
             {
                 MatchId = _activeMatchId,
@@ -1662,12 +1739,17 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
             _puyoAiEngine?.Stop();
             _columnsEngine?.Stop();
             _columnsAiEngine?.Stop();
+            _snakeEngine?.Stop();
             _localEngine = null;
             _aiEngine = null;
             _aiPlayer = null;
             _gomokuEngine = null;
             _puyoEngine = null; _puyoAiEngine = null; _puyoAiPlayer = null;
             _columnsEngine = null; _columnsAiEngine = null; _columnsAiPlayer = null;
+            _snakeEngine = null; _cachedSnakeSnap = null;
+            _g2048Engine = null; _g2048AiEngine = null; _g2048AiPlayer = null; _g2048AutoPlay = null;
+            _cached2048Left = null; _cached2048Right = null; _remote2048Snap = null;
+            _snakeHintDir = null; _g2048HintDir = null; _g2048HintMoves = -1;
             _remoteSnapshot = null;
             _cachedLocalSnap = null;
             _cachedRightSnap = null;
@@ -1853,7 +1935,7 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
                 return;
 
             long startUnix = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 2800;
-            int bh = _activeGameKind switch { GameKind.Gomoku => _activeBoardWidth, GameKind.Puyo => 12, GameKind.Columns => _activeColumnsHeight, _ => 20 };
+            int bh = _activeGameKind switch { GameKind.Gomoku => _activeBoardWidth, GameKind.Puyo => 12, GameKind.Columns => _activeColumnsHeight, GameKind.Snake => _activeSnakeHeight, GameKind.Game2048 => _active2048Size, _ => 20 };
             _ = _engine.SendGameStartAsync(peerId, new GameStartPayload
             {
                 MatchId = accept.MatchId,
@@ -1991,6 +2073,13 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
                 _puyoEngine?.ReceiveGarbage(attack.Lines);
                 return;
             }
+            if (_activeGameKind == GameKind.Game2048)
+            {
+                Game2048AttackBeamVisual?.Invoke(false, attack.Lines, System.Windows.Media.Color.FromRgb(255, 58, 128));
+                _g2048Engine?.ReceiveIceAttack(attack.Lines);
+                return;
+            }
+
             if (_activeGameKind == GameKind.Columns)
             {
                 ColumnsAttackBeamVisual?.Invoke(false, attack.Lines, ColumnsAccentColor((byte)attack.AccentColorId));
@@ -2067,7 +2156,7 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
             _rematchReceived = true;
             _activeMatchId = rematch.NewMatchId;
             _activeSeed = rematch.Seed;
-            _activeBoardWidth = TetrisConfig.NormalizeWidth(rematch.BoardWidth);
+            _activeBoardWidth = _activeGameKind == GameKind.Tetris ? TetrisConfig.NormalizeWidth(rematch.BoardWidth) : rematch.BoardWidth;
             _activeStartLevel = Math.Clamp(rematch.StartLevel, 1, 10);
             StatusMessage = LocalizationService.Instance["Games.RematchRequested"];
             UpdateRematchButtonLabel();
@@ -2136,6 +2225,7 @@ public sealed partial class GamesViewModel : ObservableObject, IDisposable
         if (_disposed) return;
         _disposed = true;
         _tickTimer.Stop();
+        UpdateSnakeRenderClock();
         LocalizationService.Instance.LanguageChanged -= OnLanguageChanged;
         _engine.GameInviteReceived -= OnGameInviteReceived;
         _engine.GameAccepted -= OnGameAccepted;

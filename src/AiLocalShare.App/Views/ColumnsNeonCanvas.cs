@@ -27,9 +27,17 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
         [(byte)ColumnsGem.Stone] = (WpfColor.FromRgb(138, 148, 174), WpfColor.FromRgb(204, 212, 230), WpfColor.FromRgb(62, 68, 88), WpfColor.FromRgb(118, 128, 158))
     };
 
+    private sealed class HardDropSlideAnim
+    {
+        public (int X, int ToY, byte Gem)[] Cells = [];
+        public double DropRows, ElapsedSec, DurationSec;
+    }
+
     private static readonly Dictionary<byte, BitmapSource> Sprites = [];
     private double _pulseTime;
     private double _leftCycleFlash;
+    private readonly List<HardDropSlideAnim> _leftHardDropSlides = new(4);
+    private readonly List<HardDropSlideAnim> _rightHardDropSlides = new(4);
 
     public Func<ColumnsSnapshot?>? LeftSnapshotProvider { get; set; }
     public Func<ColumnsSnapshot?>? RightSnapshotProvider { get; set; }
@@ -418,6 +426,33 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
     {
         _pulseTime += dt * 7.5;
         _leftCycleFlash = Math.Max(0, _leftCycleFlash - dt * 4.5);
+        for (int i = _leftHardDropSlides.Count - 1; i >= 0; i--)
+        {
+            _leftHardDropSlides[i].ElapsedSec += dt;
+            if (_leftHardDropSlides[i].ElapsedSec >= _leftHardDropSlides[i].DurationSec) _leftHardDropSlides.RemoveAt(i);
+        }
+        for (int i = _rightHardDropSlides.Count - 1; i >= 0; i--)
+        {
+            _rightHardDropSlides[i].ElapsedSec += dt;
+            if (_rightHardDropSlides[i].ElapsedSec >= _rightHardDropSlides[i].DurationSec) _rightHardDropSlides.RemoveAt(i);
+        }
+    }
+
+    public void TriggerHardDropSlide(bool isLeft, ColumnsPieceState act)
+    {
+        double dropRows = act.GhostBottomY - (act.BottomY + act.FallProgress);
+        if (dropRows < 0.45) return;
+        var cells = new (int X, int ToY, byte Gem)[act.Cells.Length];
+        for (int i = 0; i < act.Cells.Length; i++)
+            cells[i] = (act.X + act.Cells[i].Dx, act.GhostBottomY + act.Cells[i].Dy, (byte)act.Cells[i].Gem);
+        var list = isLeft ? _leftHardDropSlides : _rightHardDropSlides;
+        list.Add(new HardDropSlideAnim
+        {
+            Cells = cells,
+            DropRows = dropRows,
+            ElapsedSec = 0,
+            DurationSec = Math.Clamp(0.042 + dropRows * 0.0025, 0.045, 0.080)
+        });
     }
 
     protected override void OnRenderStage(DrawingContext dc, double w, double h, WpfColor gridColor, WpfColor accentColor, double leftAreaW, double rightAreaW)
@@ -461,6 +496,13 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
             dc.DrawText(txt, new WpfPoint(rect.Left + (rect.Width - txt.Width) * 0.5, rect.Bottom + 4));
         }
 
+        long nowTs = System.Diagnostics.Stopwatch.GetTimestamp();
+        double cascadeLag = 1.0 - ColumnsEngine.ComputeCascadeProgress(snap, nowTs);
+        var hdSlides = isLeft ? _leftHardDropSlides : _rightHardDropSlides;
+        var boardClip = new RectangleGeometry(new Rect(rect.Left - 8, rect.Top, rect.Width + 16, rect.Height + 8));
+        boardClip.Freeze();
+        dc.PushClip(boardClip);
+
         for (int y = 0; y < snap.Height; y++)
         {
             for (int x = 0; x < snap.Width; x++)
@@ -468,11 +510,24 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
                 int idx = y * snap.Width + x;
                 byte cid = snap.VisibleCells[idx];
                 if (cid == 0) continue;
+                bool hiddenForSlide = false;
+                for (int si = 0; si < hdSlides.Count; si++)
+                {
+                    var hs = hdSlides[si];
+                    for (int ci = 0; ci < hs.Cells.Length; ci++)
+                    {
+                        if (hs.Cells[ci].X == x && hs.Cells[ci].ToY == y) { hiddenForSlide = true; break; }
+                    }
+                    if (hiddenForSlide) break;
+                }
+                if (hiddenForSlide) continue;
+                bool isFalling = snap.FallingVisibleMask is not null && idx < snap.FallingVisibleMask.Length && snap.FallingVisibleMask[idx];
+                double drawY = isFalling ? (y - cascadeLag) : y;
                 bool flashing = snap.FlashingVisibleMask is not null && idx < snap.FlashingVisibleMask.Length && snap.FlashingVisibleMask[idx];
-                DrawGem(dc, rect, cell, x, y, cid, flashing);
+                DrawGem(dc, rect, cell, x, drawY, cid, flashing);
 
                 // Subtle live ambient shimmer glint dancing across jewels!
-                if (!flashing && cid >= 1 && cid <= 6)
+                if (!isFalling && !flashing && cid >= 1 && cid <= 6)
                 {
                     double phase = (_pulseTime * 0.48 + (x * 1.7 + y * 2.3)) % 6.8;
                     if (phase < 0.72)
@@ -485,6 +540,35 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
                 }
             }
         }
+
+        // Smooth cubic ease-out Hard Drop slide gems with translucent vertical streaks
+        for (int si = 0; si < hdSlides.Count; si++)
+        {
+            var hs = hdSlides[si];
+            double u = Math.Clamp(hs.ElapsedSec / hs.DurationSec, 0, 1);
+            double ease = 1.0 - Math.Pow(1.0 - u, 3.0);
+            double yOff = -hs.DropRows * (1.0 - ease);
+            byte streakA = (byte)((1.0 - u) * 90);
+            for (int ci = 0; ci < hs.Cells.Length; ci++)
+            {
+                var (tx, ty, gem) = hs.Cells[ci];
+                if (streakA > 4)
+                {
+                    var gp = Palette.GetValueOrDefault(gem, Palette[(byte)ColumnsGem.Sapphire]);
+                    var br = new LinearGradientBrush(
+                        WpfColor.FromArgb(0, gp.Glow.R, gp.Glow.G, gp.Glow.B),
+                        WpfColor.FromArgb(streakA, gp.Light.R, gp.Light.G, gp.Light.B),
+                        new WpfPoint(0, 0), new WpfPoint(0, 1));
+                    double topY = rect.Top + Math.Max(0, ty - hs.DropRows) * cell;
+                    double botY = rect.Top + (ty + yOff + 0.85) * cell;
+                    if (botY > topY)
+                        dc.DrawRectangle(br, null, new Rect(rect.Left + tx * cell + cell * 0.18, topY, cell * 0.64, botY - topY));
+                }
+                if (ty + yOff > -1.0)
+                    DrawGem(dc, rect, cell, tx, ty + yOff, gem, false, 1.0);
+            }
+        }
+        dc.Pop();
 
         // Exact landing-spot AI HINT with luminous translucent neon gems
         if (isLeft && ShowAiHint && AiHintPlan is { } hint && hint.LandingCells.Length > 0 && !snap.IsGameOver)
@@ -533,12 +617,18 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
                     DrawBrightNeonGhostGem(dc, rect, cell, gx, gy, (byte)c.Gem, isHintGold: false);
             }
 
+            double fallOffset = ColumnsEngine.ComputeActiveFallOffset(snap, System.Diagnostics.Stopwatch.GetTimestamp());
+            var clipGeo = new RectangleGeometry(new Rect(rect.Left - 8, rect.Top, rect.Width + 16, rect.Height + 8));
+            clipGeo.Freeze();
+            dc.PushClip(clipGeo);
+
             if (isLeft && _leftCycleFlash > 0.05)
             {
                 foreach (var c in act.Cells)
                 {
-                    int ax = act.X + c.Dx, ay = act.BottomY + c.Dy;
-                    if (ay >= 0 && ay < snap.Height)
+                    int ax = act.X + c.Dx;
+                    double ay = act.BottomY + fallOffset + c.Dy;
+                    if (ay > -1.0 && ay < snap.Height)
                         dc.DrawRoundedRectangle(new SolidColorBrush(WpfColor.FromArgb((byte)(_leftCycleFlash * 135), 255, 255, 255)), null,
                             new Rect(rect.Left + ax * cell + 2, rect.Top + ay * cell + 2, cell - 4, cell - 4), 4, 4);
                 }
@@ -546,10 +636,12 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
 
             foreach (var c in act.Cells)
             {
-                int ax = act.X + c.Dx, ay = act.BottomY + c.Dy;
-                if (ay >= -1 && ay < snap.Height)
+                int ax = act.X + c.Dx;
+                double ay = act.BottomY + fallOffset + c.Dy;
+                if (ay > -1.0 && ay < snap.Height)
                     DrawGem(dc, rect, cell, ax, ay, (byte)c.Gem, false, 1.0);
             }
+            dc.Pop();
         }
 
         // Player-only NEXT 1-3 neon glass card on LEFT outer edge (large, crystal clear, never shown for opponent!)
@@ -663,7 +755,7 @@ public sealed class ColumnsNeonCanvas : NeonStageBase
         dc.Pop();
     }
 
-    private void DrawGem(DrawingContext dc, Rect rect, double cell, int x, int y, byte cid, bool flashing, double opacity = 1.0)
+    private void DrawGem(DrawingContext dc, Rect rect, double cell, int x, double y, byte cid, bool flashing, double opacity = 1.0)
         => DrawGemAtPixel(dc, rect.Left + (x + 0.5) * cell, rect.Top + (y + 0.5) * cell, cell, cid, flashing, opacity);
 
     private void DrawGemAtPixel(DrawingContext dc, double cx, double cy, double cell, byte cid, bool flashing, double opacity)

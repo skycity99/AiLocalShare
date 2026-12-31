@@ -26,10 +26,19 @@ public sealed class PuyoNeonCanvas : NeonStageBase
         [(byte)PuyoColor.Garbage] = (WpfColor.FromRgb(185, 202, 235), WpfColor.FromRgb(242, 248, 255), WpfColor.FromRgb(165, 210, 255))
     };
 
+    private sealed class HardDropSlideAnim
+    {
+        public PuyoColor PivotColor, SubColor;
+        public int PivotX, PivotToY, SubX, SubToY;
+        public double DropRows, ElapsedSec, DurationSec;
+    }
+
     private static readonly Dictionary<byte, BitmapSource> Sprites = [];
     private double _pulseTime;
     private double _leftSquash;
     private double _rightSquash;
+    private readonly List<HardDropSlideAnim> _leftHardDropSlides = new(4);
+    private readonly List<HardDropSlideAnim> _rightHardDropSlides = new(4);
 
     public Func<PuyoSnapshot?>? LeftSnapshotProvider { get; set; }
     public Func<PuyoSnapshot?>? RightSnapshotProvider { get; set; }
@@ -96,6 +105,26 @@ public sealed class PuyoNeonCanvas : NeonStageBase
         if (isLeft) _leftSquash = 1.0;
         else _rightSquash = 1.0;
         AddScreenImpact(isLeft, shake: 1.8, pulse: 0.14, flash: 0.05, hueBoostAdd: 0.1);
+    }
+
+    public void TriggerHardDropSlide(bool isLeft, PuyoPairState pair)
+    {
+        var (sdx, sdy) = PuyoEngine.GetSubOffset(pair.Rotation);
+        double dropRows = Math.Min(pair.GhostPivotY - (pair.PivotY + pair.FallProgress), pair.GhostSubY - (pair.PivotY + sdy + pair.FallProgress));
+        if (dropRows < 0.45) return;
+        var list = isLeft ? _leftHardDropSlides : _rightHardDropSlides;
+        list.Add(new HardDropSlideAnim
+        {
+            PivotColor = pair.PivotColor,
+            SubColor = pair.SubColor,
+            PivotX = pair.PivotX,
+            PivotToY = pair.GhostPivotY,
+            SubX = pair.PivotX + sdx,
+            SubToY = pair.GhostSubY,
+            DropRows = dropRows,
+            ElapsedSec = 0,
+            DurationSec = Math.Clamp(0.042 + dropRows * 0.0025, 0.045, 0.080)
+        });
     }
 
     public void TriggerChainPop(bool isLeft, PuyoClearEvent ev, int boardW, int boardH)
@@ -222,6 +251,16 @@ public sealed class PuyoNeonCanvas : NeonStageBase
         _pulseTime += dt * 7.8;
         _leftSquash = Math.Max(0, _leftSquash - dt * 5.2);
         _rightSquash = Math.Max(0, _rightSquash - dt * 5.2);
+        for (int i = _leftHardDropSlides.Count - 1; i >= 0; i--)
+        {
+            _leftHardDropSlides[i].ElapsedSec += dt;
+            if (_leftHardDropSlides[i].ElapsedSec >= _leftHardDropSlides[i].DurationSec) _leftHardDropSlides.RemoveAt(i);
+        }
+        for (int i = _rightHardDropSlides.Count - 1; i >= 0; i--)
+        {
+            _rightHardDropSlides[i].ElapsedSec += dt;
+            if (_rightHardDropSlides[i].ElapsedSec >= _rightHardDropSlides[i].DurationSec) _rightHardDropSlides.RemoveAt(i);
+        }
     }
 
     protected override void OnRenderStage(DrawingContext dc, double w, double h, WpfColor gridColor, WpfColor accentColor, double leftAreaW, double rightAreaW)
@@ -285,6 +324,13 @@ public sealed class PuyoNeonCanvas : NeonStageBase
 
         DrawFusionBridges(dc, snap, rect, cell);
 
+        long nowTs = System.Diagnostics.Stopwatch.GetTimestamp();
+        double cascadeLag = 1.0 - PuyoEngine.ComputeCascadeProgress(snap, nowTs);
+        var hdSlides = isLeft ? _leftHardDropSlides : _rightHardDropSlides;
+        var boardClip = new RectangleGeometry(new Rect(rect.Left - 8, rect.Top, rect.Width + 16, rect.Height + 8));
+        boardClip.Freeze();
+        dc.PushClip(boardClip);
+
         double scaleBounce = squash > 0 ? Math.Sin(squash * Math.PI) * 0.16 : 0;
         var flashingCenters = new List<(WpfPoint Pt, byte Color)>();
         for (int y = 0; y < snap.Height; y++)
@@ -294,11 +340,32 @@ public sealed class PuyoNeonCanvas : NeonStageBase
                 int idx = y * snap.Width + x;
                 byte cid = snap.VisibleCells[idx];
                 if (cid == 0) continue;
+                bool hiddenForSlide = false;
+                for (int si = 0; si < hdSlides.Count; si++)
+                {
+                    var hs = hdSlides[si];
+                    if ((hs.PivotX == x && hs.PivotToY == y) || (hs.SubX == x && hs.SubToY == y)) { hiddenForSlide = true; break; }
+                }
+                if (hiddenForSlide) continue;
+                bool isFalling = snap.FallingVisibleMask is not null && idx < snap.FallingVisibleMask.Length && snap.FallingVisibleMask[idx];
+                double drawY = isFalling ? (y - cascadeLag) : y;
                 bool flashing = snap.FlashingVisibleMask is not null && idx < snap.FlashingVisibleMask.Length && snap.FlashingVisibleMask[idx];
-                DrawPuyoOrb(dc, rect, cell, x, y, cid, flashing, y >= snap.Height - 2 ? scaleBounce : 0);
-                if (flashing) flashingCenters.Add((new WpfPoint(rect.Left + (x + 0.5) * cell, rect.Top + (y + 0.5) * cell), cid));
+                DrawPuyoOrb(dc, rect, cell, x, drawY, cid, flashing, y >= snap.Height - 2 ? scaleBounce : 0);
+                if (flashing) flashingCenters.Add((new WpfPoint(rect.Left + (x + 0.5) * cell, rect.Top + (drawY + 0.5) * cell), cid));
             }
         }
+
+        // Smooth cubic ease-out Hard Drop slide orbs with translucent vertical streaks
+        for (int si = 0; si < hdSlides.Count; si++)
+        {
+            var hs = hdSlides[si];
+            double u = Math.Clamp(hs.ElapsedSec / hs.DurationSec, 0, 1);
+            double ease = 1.0 - Math.Pow(1.0 - u, 3.0);
+            double yOff = -hs.DropRows * (1.0 - ease);
+            DrawPuyoHardDropOrb(dc, rect, cell, hs.PivotX, hs.PivotToY, yOff, hs.DropRows, u, (byte)hs.PivotColor);
+            DrawPuyoHardDropOrb(dc, rect, cell, hs.SubX, hs.SubToY, yOff, hs.DropRows, u, (byte)hs.SubColor);
+        }
+        dc.Pop();
         for (int i = 0; i + 1 < flashingCenters.Count; i++)
         {
             var (p1, c1) = flashingCenters[i];
@@ -348,10 +415,15 @@ public sealed class PuyoNeonCanvas : NeonStageBase
             if (pair.GhostSubY >= 0 && pair.GhostSubY < snap.Height)
                 DrawBrightNeonGhostOrb(dc, rect, cell, pair.PivotX + sdx, pair.GhostSubY, (byte)pair.SubColor, isHintGold: false);
 
-            if (pair.PivotY >= -1)
-                DrawPuyoOrb(dc, rect, cell, pair.PivotX, pair.PivotY, (byte)pair.PivotColor, false, 0);
-            if (pair.PivotY + sdy >= -1)
-                DrawPuyoOrb(dc, rect, cell, pair.PivotX + sdx, pair.PivotY + sdy, (byte)pair.SubColor, false, 0);
+            double fallOffset = PuyoEngine.ComputeActiveFallOffset(snap, System.Diagnostics.Stopwatch.GetTimestamp());
+            var clipGeo = new RectangleGeometry(new Rect(rect.Left - 8, rect.Top, rect.Width + 16, rect.Height + 8));
+            clipGeo.Freeze();
+            dc.PushClip(clipGeo);
+            if (pair.PivotY + fallOffset > -1.0)
+                DrawPuyoOrb(dc, rect, cell, pair.PivotX, pair.PivotY + fallOffset, (byte)pair.PivotColor, false, 0);
+            if (pair.PivotY + fallOffset + sdy > -1.0)
+                DrawPuyoOrb(dc, rect, cell, pair.PivotX + sdx, pair.PivotY + fallOffset + sdy, (byte)pair.SubColor, false, 0);
+            dc.Pop();
         }
 
         // Player-only NEXT 1-3 neon glass card on LEFT outer edge (large, crystal clear, never shown for opponent!)
@@ -457,18 +529,40 @@ public sealed class PuyoNeonCanvas : NeonStageBase
             {
                 byte cid = snap.VisibleCells[y * snap.Width + x];
                 if (cid == 0 || cid == (byte)PuyoColor.Garbage) continue;
+                if (snap.FallingVisibleMask is not null && snap.FallingVisibleMask[y * snap.Width + x]) continue;
                 var pal = Palette.GetValueOrDefault(cid, Palette[(byte)PuyoColor.Blue]);
                 var bBrush = new SolidColorBrush(WpfColor.FromArgb(215, pal.Base.R, pal.Base.G, pal.Base.B));
 
-                if (x + 1 < snap.Width && snap.VisibleCells[y * snap.Width + x + 1] == cid)
+                if (x + 1 < snap.Width && snap.VisibleCells[y * snap.Width + x + 1] == cid
+                    && (snap.FallingVisibleMask is null || !snap.FallingVisibleMask[y * snap.Width + x + 1]))
                     dc.DrawRoundedRectangle(bBrush, null, new Rect(rect.Left + (x + 0.5) * cell, rect.Top + (y + 0.24) * cell, cell, cell * 0.52), 4, 4);
-                if (y + 1 < snap.Height && snap.VisibleCells[(y + 1) * snap.Width + x] == cid)
+                if (y + 1 < snap.Height && snap.VisibleCells[(y + 1) * snap.Width + x] == cid
+                    && (snap.FallingVisibleMask is null || !snap.FallingVisibleMask[(y + 1) * snap.Width + x]))
                     dc.DrawRoundedRectangle(bBrush, null, new Rect(rect.Left + (x + 0.24) * cell, rect.Top + (y + 0.5) * cell, cell * 0.52, cell), 4, 4);
             }
         }
     }
 
-    private void DrawPuyoOrb(DrawingContext dc, Rect rect, double cell, int x, int y, byte cid, bool flashing, double squash)
+    private void DrawPuyoHardDropOrb(DrawingContext dc, Rect rect, double cell, int x, int toY, double yOff, double dropRows, double u, byte cid)
+    {
+        var pal = Palette.GetValueOrDefault(cid, Palette[(byte)PuyoColor.Blue]);
+        byte streakA = (byte)((1.0 - u) * 95);
+        if (streakA > 4)
+        {
+            var br = new LinearGradientBrush(
+                WpfColor.FromArgb(0, pal.Neon.R, pal.Neon.G, pal.Neon.B),
+                WpfColor.FromArgb(streakA, pal.Light.R, pal.Light.G, pal.Light.B),
+                new WpfPoint(0, 0), new WpfPoint(0, 1));
+            double topY = rect.Top + Math.Max(0, toY - dropRows) * cell;
+            double botY = rect.Top + (toY + yOff + 0.85) * cell;
+            if (botY > topY)
+                dc.DrawRectangle(br, null, new Rect(rect.Left + x * cell + cell * 0.16, topY, cell * 0.68, botY - topY));
+        }
+        if (toY + yOff > -1.0)
+            DrawPuyoOrb(dc, rect, cell, x, toY + yOff, cid, false, 0);
+    }
+
+    private void DrawPuyoOrb(DrawingContext dc, Rect rect, double cell, int x, double y, byte cid, bool flashing, double squash)
         => DrawPuyoOrbAtPixel(dc, rect.Left + (x + 0.5) * cell, rect.Top + (y + 0.5) * cell, cell, cid, flashing, squash);
 
     private void DrawPuyoOrbAtPixel(DrawingContext dc, double cx, double cy, double cell, byte cid, bool flashing, double squash)

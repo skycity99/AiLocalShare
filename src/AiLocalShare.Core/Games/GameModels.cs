@@ -5,7 +5,9 @@ public enum GameKind
     Tetris = 0,
     Gomoku = 1,
     Puyo = 2,
-    Columns = 3
+    Columns = 3,
+    Snake = 4,
+    Game2048 = 5
 }
 
 public static class GameKindHelper
@@ -15,6 +17,8 @@ public static class GameKindHelper
         "Gomoku" or "1" => GameKind.Gomoku,
         "Puyo" or "2" => GameKind.Puyo,
         "Columns" or "3" => GameKind.Columns,
+        "Snake" or "4" => GameKind.Snake,
+        "Game2048" or "2048" or "5" => GameKind.Game2048,
         _ => GameKind.Tetris
     };
 
@@ -23,6 +27,8 @@ public static class GameKindHelper
         GameKind.Gomoku => "Gomoku",
         GameKind.Puyo => "Puyo",
         GameKind.Columns => "Columns",
+        GameKind.Snake => "Snake",
+        GameKind.Game2048 => "Game2048",
         _ => "Tetris"
     };
 
@@ -31,6 +37,8 @@ public static class GameKindHelper
         GameKind.Gomoku => "Neon Gomoku",
         GameKind.Puyo => "Neon Puyo",
         GameKind.Columns => "Neon Columns",
+        GameKind.Snake => "Neon Snake 3D",
+        GameKind.Game2048 => "Neon 2048",
         _ => "Neon Tetris"
     };
 }
@@ -132,7 +140,8 @@ public sealed record ActivePieceState(
     int Y,
     int GhostY,
     SpecialCellKind SpecialKind = SpecialCellKind.None,
-    int SpecialCellIndex = -1);
+    int SpecialCellIndex = -1,
+    double FallProgress = 0);
 
 public sealed record ShiftBlockMove(
     int FromX,
@@ -177,7 +186,9 @@ public sealed record TetrisSnapshot(
     double BlindNextSec = 0,
     double HoldLockedSec = 0,
     int LastChainCount = 0,
-    int ShiftsRemaining = 3);
+    int ShiftsRemaining = 3,
+    double GravityIntervalMs = 820.0,
+    long SnapshotTimestamp = 0);
 
 public sealed record TetrisClearedLineEvent(
     int[] VisibleRows,

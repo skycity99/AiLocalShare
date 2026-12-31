@@ -11,6 +11,7 @@ public sealed class TetrisEngine
 {
     public const int BufferRows = 4;
     public const int LockDelayMs = 500;
+    public const double SoftDropIntervalMs = 38.0;
     public const int MaxLockResets = 15;
     public const int NextPreviewCount = 5;
     public const int HardDroughtPity = 10;
@@ -32,6 +33,7 @@ public sealed class TetrisEngine
     private readonly Queue<(int Lines, int[] Holes)> _garbageQueue = new();
 
     private double _gravityTimerMs;
+    private bool _softDropActive;
     private double _lockTimerMs;
     private int _lockResets;
     private bool _isGrounded;
@@ -155,6 +157,7 @@ public sealed class TetrisEngine
         ActiveSpecialCellIndex = -1;
         _holdUsedThisTurn = false;
         _gravityTimerMs = 0;
+        _softDropActive = false;
         _lockTimerMs = 0;
         _lockResets = 0;
         _isGrounded = false;
@@ -203,12 +206,27 @@ public sealed class TetrisEngine
         return gy;
     }
 
+    public bool SoftDropActive => _softDropActive;
+
     public double GetGravityIntervalMs()
     {
         double baseMs = Math.Max(48, 820 * Math.Pow(0.84, Level - 1));
         if (SpeedSpikeSec > 0)
             baseMs = Math.Max(28, baseMs / 3.0);
         return baseMs;
+    }
+
+    public double GetEffectiveGravityIntervalMs()
+        => _softDropActive ? Math.Min(GetGravityIntervalMs(), SoftDropIntervalMs) : GetGravityIntervalMs();
+
+    public void SetSoftDrop(bool active)
+    {
+        if (_softDropActive == active) return;
+        double oldInterval = GetEffectiveGravityIntervalMs();
+        _softDropActive = active;
+        double newInterval = GetEffectiveGravityIntervalMs();
+        if (oldInterval > 0)
+            _gravityTimerMs = Math.Clamp((_gravityTimerMs / oldInterval) * newInterval, 0, Math.Max(0, newInterval - 0.01));
     }
 
     public void Tick(double deltaMs)
@@ -232,7 +250,7 @@ public sealed class TetrisEngine
             return;
         }
 
-        double gravityMs = GetGravityIntervalMs();
+        double gravityMs = GetEffectiveGravityIntervalMs();
         _gravityTimerMs += clamped;
         while (_gravityTimerMs >= gravityMs)
         {
@@ -243,6 +261,7 @@ public sealed class TetrisEngine
                 _isGrounded = false;
                 _lockTimerMs = 0;
                 _lastActionWasRotate = false;
+                if (_softDropActive) Score += 1;
             }
             else
             {
@@ -390,6 +409,7 @@ public sealed class TetrisEngine
         ZoneTimeRemainingSec = ZoneDurationSec;
         ZoneBankedLines = 0;
         _gravityTimerMs = 0;
+        _softDropActive = false;
         _lockTimerMs = 0;
         ZoneStateChanged?.Invoke(true, 0);
         return true;
@@ -1529,7 +1549,17 @@ public sealed class TetrisEngine
         Array.Copy(_grid, BufferRows * Width, visible, 0, visible.Length);
         Array.Copy(_specialGrid, BufferRows * Width, specials, 0, specials.Length);
 
-        ActivePieceState? active = ActiveKind == TetrominoKind.None || IsGameOver
+        double gravityMs = GetEffectiveGravityIntervalMs();
+        bool hasActive = ActiveKind != TetrominoKind.None && !IsGameOver;
+        bool grounded = !hasActive || !CanPlace(ActiveKind, ActiveRotation, ActiveX, ActiveY + 1);
+        double fallProgress = (grounded || IsZoneActive || IsPaused)
+            ? 0.0
+            : Math.Clamp(_gravityTimerMs / Math.Max(1.0, gravityMs), 0.0, 1.0);
+        long ts = (grounded || IsZoneActive || IsPaused)
+            ? 0
+            : System.Diagnostics.Stopwatch.GetTimestamp();
+
+        ActivePieceState? active = !hasActive
             ? null
             : new ActivePieceState(
                 ActiveKind,
@@ -1538,7 +1568,8 @@ public sealed class TetrisEngine
                 ActiveY - BufferRows,
                 ComputeGhostY() - BufferRows,
                 ActiveSpecialKind,
-                ActiveSpecialCellIndex);
+                ActiveSpecialCellIndex,
+                fallProgress);
 
         return new TetrisSnapshot(
             Width,
@@ -1565,7 +1596,27 @@ public sealed class TetrisEngine
             BlindNextSec,
             HoldLockedSec,
             LastChainCount,
-            ShiftsRemaining);
+            ShiftsRemaining,
+            gravityMs,
+            ts);
+    }
+
+    /// <summary>
+    /// Computes continuous sub-row vertical offset in [0, 1] for smooth Tetris falling
+    /// without altering deterministic grid collision, ghost placement, or lock delay.
+    /// </summary>
+    public static double ComputeActiveFallOffset(TetrisSnapshot snap, long nowTimestamp)
+    {
+        var a = snap.Active;
+        if (a is null || a.Y >= a.GhostY || snap.IsPaused || snap.IsGameOver || snap.IsZoneActive)
+            return 0.0;
+        double t = Math.Clamp(a.FallProgress, 0.0, 1.0);
+        if (snap.SnapshotTimestamp > 0)
+        {
+            double elapsedMs = Math.Max(0.0, (nowTimestamp - snap.SnapshotTimestamp) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+            t = Math.Clamp(t + elapsedMs / Math.Max(1.0, snap.GravityIntervalMs), 0.0, 1.0);
+        }
+        return Math.Min(t, a.GhostY - a.Y);
     }
 
     private static (int X, int Y)[] GetKickOffsets(TetrominoKind kind, int fromRot, int toRot)

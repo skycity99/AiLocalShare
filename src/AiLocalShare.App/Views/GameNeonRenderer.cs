@@ -79,6 +79,16 @@ public sealed class TetrisNeonCanvas : FrameworkElement
         public WpfColor Color;
     }
 
+    private sealed class HardDropSlideAnim
+    {
+        public byte ColorId;
+        public double DropRows;
+        public double ElapsedSec;
+        public double DurationSec;
+        public (int X, int Y)[] TargetCells = [];
+        public HashSet<(int X, int Y)> TargetSet = [];
+    }
+
     private sealed class ActiveShiftAnimation
     {
         public required ShiftBlockMove[] Moves;
@@ -129,6 +139,8 @@ public sealed class TetrisNeonCanvas : FrameworkElement
 
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private double _lastSeconds;
+    private double _nextFrameSec;
+    private TimeSpan _lastRenderTime = TimeSpan.MinValue;
     private bool _hooked;
     private readonly Random _rng = new();
 
@@ -140,6 +152,8 @@ public sealed class TetrisNeonCanvas : FrameworkElement
     private readonly List<DropTrail> _dropTrails = new(128);
     private readonly List<AttackBeam> _beams = new(32);
     private readonly List<FloatingText> _popups = new(24);
+    private readonly List<HardDropSlideAnim> _leftHardDropSlides = new(4);
+    private readonly List<HardDropSlideAnim> _rightHardDropSlides = new(4);
 
     private ActivePieceState? _prevLeftActive;
     private ActivePieceState? _prevRightActive;
@@ -199,6 +213,7 @@ public sealed class TetrisNeonCanvas : FrameworkElement
     public TetrominoKind AiSuggestHoldKind { get; set; }
     public double AiSuggestHoldDelta { get; set; }
     public bool EnableSkillsUi { get; set; } = true;
+    public int TargetFps { get; set; } = 60;
 
     public TetrisNeonCanvas()
     {
@@ -206,14 +221,17 @@ public sealed class TetrisNeonCanvas : FrameworkElement
         Focusable = true;
         EnsureSpritesBaked();
         InitShards();
-        Loaded += (_, _) => StartLoop();
+        Loaded += (_, _) => { if (IsVisible) StartLoop(); };
         Unloaded += (_, _) => StopLoop();
+        IsVisibleChanged += (_, _) => { if (IsVisible && IsLoaded) StartLoop(); else StopLoop(); };
     }
 
     private void StartLoop()
     {
         if (_hooked) return;
         _lastSeconds = _clock.Elapsed.TotalSeconds;
+        _nextFrameSec = _lastSeconds;
+        _lastRenderTime = TimeSpan.MinValue;
         CompositionTarget.Rendering += OnFrame;
         _hooked = true;
     }
@@ -487,6 +505,26 @@ public sealed class TetrisNeonCanvas : FrameworkElement
         else _rightShake = Math.Min(8, _rightShake + shake * 0.7);
 
         var pal = BlockPalette.GetValueOrDefault((byte)ev.Kind, BlockPalette[(byte)TetrominoKind.I]);
+        var prevAct = isLeft ? _prevLeftActive : _prevRightActive;
+        if (prevAct is not null && prevAct.Kind == ev.Kind && ev.VisibleCells.Length > 0)
+        {
+            double dropRows = Math.Max(0.0, prevAct.GhostY - (prevAct.Y + prevAct.FallProgress));
+            if (dropRows >= 0.45)
+            {
+                var set = new HashSet<(int X, int Y)>(ev.VisibleCells.Length);
+                foreach (var c in ev.VisibleCells) set.Add(c);
+                var list = isLeft ? _leftHardDropSlides : _rightHardDropSlides;
+                list.Add(new HardDropSlideAnim
+                {
+                    ColorId = (byte)ev.Kind,
+                    DropRows = dropRows,
+                    ElapsedSec = 0,
+                    DurationSec = Math.Clamp(0.042 + dropRows * 0.0022, 0.045, 0.078),
+                    TargetCells = ev.VisibleCells,
+                    TargetSet = set
+                });
+            }
+        }
         int count = Math.Clamp((int)Math.Round(2 * VfxIntensity), 1, 4);
         foreach (var (x, y) in ev.VisibleCells)
         {
@@ -634,7 +672,23 @@ public sealed class TetrisNeonCanvas : FrameworkElement
 
     private void OnFrame(object? sender, EventArgs e)
     {
+        if (!IsVisible)
+        {
+            StopLoop();
+            return;
+        }
+        if (e is RenderingEventArgs re)
+        {
+            if (re.RenderingTime == _lastRenderTime) return;
+            _lastRenderTime = re.RenderingTime;
+        }
         double now = _clock.Elapsed.TotalSeconds;
+        if (TargetFps > 0)
+        {
+            double interval = 1.0 / TargetFps;
+            if (now + 0.003 < _nextFrameSec) return;
+            _nextFrameSec = (now - _nextFrameSec > interval) ? now + interval : _nextFrameSec + interval;
+        }
         double dt = Math.Clamp(now - _lastSeconds, 0.001, 0.05);
         _lastSeconds = now;
 
@@ -708,6 +762,20 @@ public sealed class TetrisNeonCanvas : FrameworkElement
             tr.Life += dt;
             if (tr.Life >= tr.MaxLife) _dropTrails.RemoveAt(i);
             else _dropTrails[i] = tr;
+        }
+
+        // Smooth Hard Drop slide animations
+        for (int i = _leftHardDropSlides.Count - 1; i >= 0; i--)
+        {
+            var s = _leftHardDropSlides[i];
+            s.ElapsedSec += dt;
+            if (s.ElapsedSec >= s.DurationSec) _leftHardDropSlides.RemoveAt(i);
+        }
+        for (int i = _rightHardDropSlides.Count - 1; i >= 0; i--)
+        {
+            var s = _rightHardDropSlides[i];
+            s.ElapsedSec += dt;
+            if (s.ElapsedSec >= s.DurationSec) _rightHardDropSlides.RemoveAt(i);
         }
 
         // Shatter particles
@@ -1208,6 +1276,7 @@ public sealed class TetrisNeonCanvas : FrameworkElement
         double bloomPad = cell * (6.0 / 36.0);
         double spriteDrawSize = cell + bloomPad * 2;
         var activeShift = isLeftBoard ? _leftShiftAnim : _rightShiftAnim;
+        var hdSlides = isLeftBoard ? _leftHardDropSlides : _rightHardDropSlides;
         if (activeShift is null)
         {
             for (int y = 0; y < snap.Height; y++)
@@ -1219,12 +1288,59 @@ public sealed class TetrisNeonCanvas : FrameworkElement
                     int idx = rowStart + x;
                     byte cid = snap.VisibleCells[idx];
                     if (cid == 0) continue;
+                    bool hiddenForSlide = false;
+                    for (int si = 0; si < hdSlides.Count; si++)
+                    {
+                        if (hdSlides[si].TargetSet.Contains((x, y))) { hiddenForSlide = true; break; }
+                    }
+                    if (hiddenForSlide) continue;
                     double px = boardRect.Left + x * cell - bloomPad;
                     if (SpriteCache.TryGetValue(cid, out var sprite))
                         dc.DrawImage(sprite, new Rect(px, py, spriteDrawSize, spriteDrawSize));
                     if (snap.SpecialCells is not null && idx < snap.SpecialCells.Length && snap.SpecialCells[idx] != 0)
                         DrawSpecialIcon(dc, new Rect(boardRect.Left + x * cell, boardRect.Top + y * cell, cell, cell), (SpecialCellKind)snap.SpecialCells[idx]);
                 }
+            }
+
+            // Render crisp cubic ease-out Hard Drop slides with translucent speed streaks
+            if (hdSlides.Count > 0)
+            {
+                var hdClip = new RectangleGeometry(new Rect(boardRect.Left - bloomPad, boardRect.Top, boardRect.Width + bloomPad * 2, boardRect.Height + bloomPad));
+                hdClip.Freeze();
+                dc.PushClip(hdClip);
+                for (int si = 0; si < hdSlides.Count; si++)
+                {
+                    var s = hdSlides[si];
+                    double u = Math.Clamp(s.ElapsedSec / s.DurationSec, 0, 1);
+                    double ease = 1.0 - Math.Pow(1.0 - u, 3.0);
+                    double yOffset = -s.DropRows * (1.0 - ease);
+                    var hdPal = BlockPalette.GetValueOrDefault(s.ColorId, BlockPalette[(byte)TetrominoKind.I]);
+                    byte streakA = (byte)((1.0 - u) * 95);
+                    if (streakA > 4)
+                    {
+                        var streakBrush = new LinearGradientBrush(
+                            WpfColor.FromArgb(0, hdPal.Base.R, hdPal.Base.G, hdPal.Base.B),
+                            WpfColor.FromArgb(streakA, hdPal.Light.R, hdPal.Light.G, hdPal.Light.B),
+                            new WpfPoint(0, 0), new WpfPoint(0, 1));
+                        foreach (var (tx, ty) in s.TargetCells)
+                        {
+                            double topY = boardRect.Top + Math.Max(0, ty - s.DropRows) * cell;
+                            double botY = boardRect.Top + (ty + yOffset + 1.0) * cell;
+                            if (botY > topY)
+                                dc.DrawRectangle(streakBrush, null, new Rect(boardRect.Left + tx * cell + 2, topY, Math.Max(2, cell - 4), botY - topY));
+                        }
+                    }
+                    if (SpriteCache.TryGetValue(s.ColorId, out var hdSprite))
+                    {
+                        foreach (var (tx, ty) in s.TargetCells)
+                        {
+                            double dy = ty + yOffset;
+                            if (dy <= -1.0 || dy >= snap.Height) continue;
+                            dc.DrawImage(hdSprite, new Rect(boardRect.Left + tx * cell - bloomPad, boardRect.Top + dy * cell - bloomPad, spriteDrawSize, spriteDrawSize));
+                        }
+                    }
+                }
+                dc.Pop();
             }
         }
         else
@@ -1274,12 +1390,20 @@ public sealed class TetrisNeonCanvas : FrameworkElement
 
             if (SpriteCache.TryGetValue((byte)snap.Active.Kind, out var activeSprite))
             {
+                double fallOffset = TetrisEngine.ComputeActiveFallOffset(snap, Stopwatch.GetTimestamp());
+                var clipGeo = new RectangleGeometry(new Rect(
+                    boardRect.Left - bloomPad,
+                    boardRect.Top,
+                    boardRect.Width + bloomPad * 2,
+                    boardRect.Height + bloomPad));
+                clipGeo.Freeze();
+                dc.PushClip(clipGeo);
                 for (int ci = 0; ci < cells.Length; ci++)
                 {
                     var (cx, cy) = cells[ci];
                     int ax = snap.Active.X + cx;
-                    int ay = snap.Active.Y + cy;
-                    if (ax < 0 || ax >= snap.Width || ay < 0 || ay >= snap.Height) continue;
+                    double ay = snap.Active.Y + fallOffset + cy;
+                    if (ax < 0 || ax >= snap.Width || ay <= -1.0 || ay >= snap.Height) continue;
                     dc.DrawImage(activeSprite, new Rect(
                         boardRect.Left + ax * cell - bloomPad,
                         boardRect.Top + ay * cell - bloomPad,
@@ -1287,6 +1411,7 @@ public sealed class TetrisNeonCanvas : FrameworkElement
                     if (snap.Active.SpecialKind != SpecialCellKind.None && ci == snap.Active.SpecialCellIndex)
                         DrawSpecialIcon(dc, new Rect(boardRect.Left + ax * cell, boardRect.Top + ay * cell, cell, cell), snap.Active.SpecialKind);
                 }
+                dc.Pop();
             }
         }
 

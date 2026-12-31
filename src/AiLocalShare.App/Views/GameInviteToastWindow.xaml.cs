@@ -21,8 +21,7 @@ public partial class GameInviteToastWindow : Window
         DetailsText.Text = gameKind switch
         {
             "Gomoku" => LocalizationService.Instance.Format("Games.InviteDetailsGomoku", displayName, boardWidth),
-            "Puyo" => LocalizationService.Instance.Format("Games.InviteDetailsGrid", displayName, boardWidth),
-            "Columns" => LocalizationService.Instance.Format("Games.InviteDetailsGrid", displayName, boardWidth),
+            "Puyo" or "Columns" or "Snake" or "Game2048" => LocalizationService.Instance.Format("Games.InviteDetailsGrid", displayName, boardWidth),
             _ => LocalizationService.Instance.Format("Games.InviteDetails", boardWidth)
         };
 
